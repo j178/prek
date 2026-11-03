@@ -72,7 +72,7 @@ serde_json = { version = "1.0.132", features = ["arbitrary_precision", "preserve
 serde_stacker = { version = "0.1.12" }
 shlex = { version = "2.0.0" }
 simdutf8 = { version = "0.1.5" }
-ssl-certs = { version = "0.1.1" }
+ssl-certs = { version = "0.2.0" }
 strum = { version = "0.28.0", features = ["derive"] }
 tar = { version = "0.4.46", default-features = false }
 target-lexicon = { version = "0.13.0" }
