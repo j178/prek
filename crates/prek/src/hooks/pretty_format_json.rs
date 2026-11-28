@@ -9,7 +9,7 @@ use serde_json::Value;
 use serde_json::ser::{Formatter, PrettyFormatter};
 
 use crate::hook::Hook;
-use crate::hooks::{HookOutput, parse_hook_args, run_blocking_file_checks};
+use crate::hooks::{AfterRun, HookOutput, parse_hook_args, run_blocking_file_checks};
 
 #[derive(Parser, Debug)]
 #[command(disable_help_subcommand = true)]
@@ -103,7 +103,18 @@ fn check_file(file_path: &Path, display_path: &Path, args: &PreparedArgs) -> Res
                 let output = with_original_line_ending(&prettified_json, &original_content);
                 fs_err::write(file_path, output.as_bytes())?;
                 let message = format!("Fixing file {}\n", display_path.display());
-                Ok(HookOutput::known(1, message.into_bytes(), true))
+                // Arbitrary indentation strings are accepted for upstream compatibility;
+                // only JSON whitespace is guaranteed to produce valid JSON.
+                let after = if args.indent_bytes.iter().all(|b| matches!(b, b' ' | b'\t')) {
+                    AfterRun::Satisfied
+                } else {
+                    AfterRun::NeedsReview
+                };
+                Ok(HookOutput::written(
+                    display_path,
+                    message.into_bytes(),
+                    after,
+                ))
             } else {
                 let message = format!("{}: not pretty-formatted.\n", display_path.display());
                 Ok(HookOutput::unchanged(1, message.into_bytes()))

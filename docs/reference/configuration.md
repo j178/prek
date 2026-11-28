@@ -1403,6 +1403,36 @@ Force a hook to run without parallel batches (one in-flight process for that hoo
 
 This is useful for tools that use global caches/locks or otherwise can’t handle concurrent execution.
 
+### `stage_fixed`
+
+Set `stage_fixed = true` on a formatter to include its fixes in the current
+commit without running `git add` and `git commit` again. It defaults to
+`false` and is only read from the project's hook configuration.
+
+```toml
+[[repos]]
+repo = "builtin"
+hooks = [{ id = "end-of-file-fixer", stage_fixed = true }]
+```
+
+Only the installed Git `pre-commit` hook can stage fixes. Manual runs, commits
+completing an in-progress merge, and commits with a temporary index (such as
+`git commit --only -- path` or `git commit -a`) keep the usual review behavior.
+Partially staged files are supported: prek sets aside your unstaged edits and
+restores them afterward. If restoration conflicts, it reverts the fixes and
+stops the commit.
+
+During a commit with auto-staging enabled, workspace projects run one at a
+time. Ordinary checks within a project can still run in parallel. Each opted-in
+hook runs alone and can stage changes only to its matching staged files. If it
+starts with tracked unstaged edits, for example from an earlier hook, its fixes
+stay in the worktree for review.
+
+Builtin hooks report whether they resolved every finding. If an external hook
+changes files and exits nonzero, prek runs it once more: it must pass without
+further edits. A subsequent failing check still blocks the commit; fixes
+already staged remain in the index.
+
 ### `priority`
 
 <a id="prek-only-priority"></a>
@@ -1508,7 +1538,7 @@ Example:
 
 !!! note "Hooks modifying files without a non-zero exit code"
 
-    If a hook modifies files without emitting a non-zero exit code (e.g. `ruff format`), the priority group as a whole will fail.
+    By default, if a hook modifies files without emitting a non-zero exit code (e.g. `ruff format`), the priority group as a whole will fail. A hook configured with [`stage_fixed`](#stage_fixed) can instead accept its own fixes during a commit.
     It is not possible for prek to attribute the failure to a specific hook in the group which modified files.
     Use separate priorities for clearer failure attribution.
 

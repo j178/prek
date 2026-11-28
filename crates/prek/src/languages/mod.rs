@@ -17,6 +17,7 @@ use crate::fs::PathClean;
 use crate::git::GitCommandExt;
 use crate::hook::{Hook, HookEffect, InstallInfo, InstalledHook, Repo};
 use crate::hook_entry::PreparedHookEntry;
+use crate::hooks::HookOutput;
 use crate::process::{Cmd, with_command_env};
 use crate::store::{CacheBucket, Store, ToolBucket};
 
@@ -114,7 +115,7 @@ trait LanguageBackend: Sync {
         hook: &InstalledHook,
         filenames: &[&Path],
         reporter: &HookRunReporter,
-    ) -> Result<(i32, Vec<u8>)> {
+    ) -> Result<HookOutput> {
         let progress = reporter.on_run_start(hook, filenames.len());
 
         let mut environment = self.execution_environment(store, hook)?;
@@ -562,7 +563,7 @@ impl Language {
         hook: &InstalledHook,
         filenames: &[&Path],
         reporter: &HookRunReporter,
-    ) -> Result<(i32, Vec<u8>)> {
+    ) -> Result<HookOutput> {
         self.backend().run(store, hook, filenames, reporter).await
     }
 

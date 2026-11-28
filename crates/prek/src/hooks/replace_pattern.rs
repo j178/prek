@@ -8,7 +8,7 @@ use memchr::memchr_iter;
 
 use super::pattern::{regex_options, trim_line_ending};
 use crate::hook::Hook;
-use crate::hooks::{HookOutput, looks_binary, parse_hook_args, run_blocking_file_checks};
+use crate::hooks::{AfterRun, HookOutput, looks_binary, parse_hook_args, run_blocking_file_checks};
 
 #[derive(Parser)]
 #[command(disable_help_subcommand = true)]
@@ -106,6 +106,7 @@ pub(crate) async fn run(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput> 
     let replacement = parse_replacement(&args.replacement, &regex)
         .with_context(|| format!("Invalid replacement template `{}`", args.replacement))?;
 
+    let certify = hook.stage_fixed;
     run_blocking_file_checks(
         hook.project().relative_path(),
         &[],
@@ -118,6 +119,7 @@ pub(crate) async fn run(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput> 
                 &replacement,
                 args.multiline,
                 args.check,
+                certify,
             )
         },
     )
@@ -131,6 +133,7 @@ fn fix_file(
     replacement: &[ReplacementPart],
     multiline: bool,
     check: bool,
+    certify: bool,
 ) -> Result<HookOutput> {
     let contents = fs_err::read(file_path)?;
     if looks_binary(&contents) {
@@ -182,14 +185,40 @@ fn fix_file(
         return Ok(HookOutput::unchanged(1, diagnostics));
     }
 
-    // A later match can fail (for example, on the backtracking limit). Only
-    // write once all matches in this file have been processed successfully.
+    // A replacement can introduce new matches. Certify the output without writing it twice.
+    let after = if certify && is_stable(&output, regex, replacement, multiline) {
+        AfterRun::Satisfied
+    } else {
+        AfterRun::NeedsReview
+    };
     fs_err::write(file_path, output)?;
-    Ok(HookOutput::known(
-        1,
+    Ok(HookOutput::written(
+        display_path,
         format!("Fixing {}\n", display_path.display()).into_bytes(),
-        true,
+        after,
     ))
+}
+
+fn is_stable(
+    contents: &[u8],
+    regex: &Regex,
+    replacement: &[ReplacementPart],
+    multiline: bool,
+) -> bool {
+    let mut scratch = Vec::new();
+    let mut unchanged = |text: &[u8]| {
+        scratch.clear();
+        replace(text, regex, replacement, &mut scratch).is_ok() && scratch == text
+    };
+
+    if multiline {
+        unchanged(contents)
+    } else {
+        contents
+            .split_inclusive(|&b| b == b'\n')
+            .map(trim_line_ending)
+            .all(unchanged)
+    }
 }
 
 fn replace(
@@ -254,7 +283,7 @@ mod tests {
             fs_err::write(&path, input)?;
             let regex = regex_options(false, multiline).build(pattern.to_owned())?;
             let replacement = parse_replacement(template, &regex)?;
-            fix_file(&path, &path, &regex, &replacement, multiline, false)?;
+            fix_file(&path, &path, &regex, &replacement, multiline, false, false)?;
             assert_eq!(
                 fs_err::read(&path)?,
                 expected,

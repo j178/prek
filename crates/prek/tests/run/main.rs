@@ -14,3 +14,4 @@ mod repositories;
 mod scheduling;
 mod selection;
 mod skipped_hooks;
+mod stage_fixed;

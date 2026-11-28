@@ -292,41 +292,80 @@ impl From<PathBuf> for FileEntry {
 }
 
 fn diff_files_cmd(include_deleted: bool) -> Result<Cmd, Error> {
-    let mut cmd = git_cmd()?;
-    // Each raw record must have one path. Renames become additions and deletions,
-    // so old paths can trigger hooks independently of Git's similarity heuristics.
-    cmd.args(["diff", "--raw", "--no-renames", "--no-relative", "-z"])
-        .hidden_args(["--no-ext-diff"]);
+    let mut cmd = raw_diff_cmd()?;
     if !include_deleted {
         cmd.arg("--diff-filter=d");
     }
     Ok(cmd)
 }
 
-/// Parse raw diff records without changing the paths' spelling or base directory.
-/// Output from `diff_files_cmd` contains repository-relative paths.
-fn parse_diff_files(output: &[u8]) -> Result<Vec<FileEntry>, Error> {
-    let mut fields = output.split(|&byte| byte == b'\0');
-    let mut files = Vec::new();
-    while let Some(header) = fields.next().filter(|header| !header.is_empty()) {
-        let deleted_mode = if header.ends_with(b" D") {
-            Some(match header.split(|&byte| byte == b' ').next() {
-                Some(b":100644") => FileMode::Regular,
-                Some(b":100755") => FileMode::Executable,
-                Some(b":120000") => FileMode::Symlink,
-                Some(b":160000") => FileMode::Submodule,
-                _ => return Err(Error::InvalidDiffFile),
-            })
-        } else {
-            None
-        };
-        let path = fields
-            .next()
+pub(crate) fn raw_diff_cmd() -> Result<Cmd, Error> {
+    let mut cmd = git_cmd()?;
+    // Each record has one repository-relative path. Renames become independent
+    // additions and deletions, regardless of Git's similarity heuristics.
+    cmd.args(["diff", "--raw", "--no-renames", "--no-relative", "-z"])
+        .hidden_args(["--no-ext-diff"]);
+    Ok(cmd)
+}
+
+/// One header/path pair from `git diff --raw -z --no-renames`.
+pub(crate) struct RawDiffRecord<'a> {
+    header: &'a [u8],
+    pub(crate) path: PathBuf,
+}
+
+impl<'a> RawDiffRecord<'a> {
+    fn parse(header: &'a [u8], path: Option<&[u8]>) -> Result<Self, Error> {
+        let header = header.strip_prefix(b":").ok_or(Error::InvalidDiffFile)?;
+        let path = path
             .filter(|path| !path.is_empty())
             .ok_or(Error::InvalidDiffFile)?;
-        files.push(FileEntry {
+        Ok(Self {
+            header,
             path: path_from_bytes(path)?,
-            deleted_mode,
+        })
+    }
+
+    pub(crate) fn is_gitlink(&self) -> bool {
+        self.header
+            .split(|&b| b == b' ')
+            .take(2)
+            .any(|mode| mode == b"160000")
+    }
+
+    fn deleted_mode(&self) -> Result<Option<FileMode>, Error> {
+        if !self.header.ends_with(b" D") {
+            return Ok(None);
+        }
+
+        match self.header.split(|&b| b == b' ').next() {
+            Some(b"100644") => Ok(Some(FileMode::Regular)),
+            Some(b"100755") => Ok(Some(FileMode::Executable)),
+            Some(b"120000") => Ok(Some(FileMode::Symlink)),
+            Some(b"160000") => Ok(Some(FileMode::Submodule)),
+            _ => Err(Error::InvalidDiffFile),
+        }
+    }
+}
+
+pub(crate) fn raw_diff_records(
+    output: &[u8],
+) -> impl Iterator<Item = Result<RawDiffRecord<'_>, Error>> {
+    let mut fields = output.split(|&byte| byte == b'\0');
+    std::iter::from_fn(move || {
+        let header = fields.next().filter(|header| !header.is_empty())?;
+        Some(RawDiffRecord::parse(header, fields.next()))
+    })
+}
+
+/// Output from `diff_files_cmd` contains repository-relative paths.
+fn parse_diff_files(output: &[u8]) -> Result<Vec<FileEntry>, Error> {
+    let mut files = Vec::new();
+    for record in raw_diff_records(output) {
+        let record = record?;
+        files.push(FileEntry {
+            deleted_mode: record.deleted_mode()?,
+            path: record.path,
         });
     }
     Ok(files)

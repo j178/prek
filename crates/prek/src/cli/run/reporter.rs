@@ -73,7 +73,7 @@ use crate::printer::Printer;
 use crate::process::OutputSink;
 use crate::workspace;
 
-use super::{FAILED, PASSED};
+use super::run::RunStatus;
 
 /// UI state for one hook run.
 ///
@@ -522,6 +522,13 @@ impl HookRunReporter {
         if let Entry::Vacant(entry) = groups.entry(project_idx) {
             entry.insert(HookGroup::new(order, self.project_header(hook)));
         }
+        // A formatter's verification run replaces its first, still unreported row.
+        if let Some(previous) = groups
+            .get_mut(&project_idx)
+            .and_then(|group| group.completed.remove_hook(hook.key()))
+        {
+            self.remove_hook_bar(previous);
+        }
         for completed in
             self.collapse_to_fit_new_progress(&mut groups, Self::running_lines(&running), 1)
         {
@@ -675,21 +682,23 @@ impl HookRunReporter {
         }
     }
 
-    pub fn on_run_result(&self, hook: &Hook, passed: bool) {
+    pub(super) fn on_run_result(&self, hook: &Hook, status: RunStatus) {
         let hook_key = hook.key();
         let progress = {
             let mut groups = self.groups.lock().unwrap();
             let Some(group) = groups.get_mut(&hook_key.project_idx) else {
                 return;
             };
-            group.completed.record_result(hook_key, passed)
+            group
+                .completed
+                .record_result(hook_key, !status.is_failure())
         };
         let Some(progress) = progress else {
             return;
         };
 
         let label = progress.message();
-        let status = if passed { PASSED } else { FAILED };
+        let status = status.label();
         let dots = self
             .dots
             .saturating_add("Passed".width())

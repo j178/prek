@@ -41,7 +41,7 @@ use thiserror::Error;
 use tokio::io::AsyncReadExt;
 use tracing::{enabled, trace};
 
-use crate::concurrency::HookRunOutput;
+use crate::hooks::HookOutput;
 #[cfg(not(windows))]
 use crate::terminal::USE_COLOR;
 
@@ -144,9 +144,9 @@ pub(crate) struct MergedOutput {
     bytes: Vec<u8>,
 }
 
-impl From<MergedOutput> for HookRunOutput {
+impl From<MergedOutput> for HookOutput {
     fn from(output: MergedOutput) -> Self {
-        Self::new(output.status.code().unwrap_or(1), output.bytes)
+        Self::from_process(output.status.code(), output.bytes)
     }
 }
 

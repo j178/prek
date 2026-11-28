@@ -22,7 +22,7 @@ use super::run::{
     HookRunResult, ModificationScope, PriorityGroupResult, ProjectRunResult, RunStatus, RunSummary,
     ScheduledHook, SkipReason,
 };
-use super::{DRY_RUN, FAILED, HookRunReporter, PASSED, SKIPPED, project_status_marker};
+use super::{DRY_RUN, FAILED, FIXED, HookRunReporter, PASSED, SKIPPED, project_status_marker};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ReportTiming {
@@ -103,11 +103,12 @@ impl RunReport {
         for result in &group.results {
             let status = result.status;
             match status {
-                RunStatus::Passed | RunStatus::Failed if filter.shows(status) => {
-                    self.progress
-                        .on_run_result(&result.hook, status == RunStatus::Passed);
+                RunStatus::Passed | RunStatus::Fixed | RunStatus::Failed
+                    if filter.shows(status) =>
+                {
+                    self.progress.on_run_result(&result.hook, status);
                 }
-                RunStatus::Passed | RunStatus::Failed => {
+                RunStatus::Passed | RunStatus::Fixed | RunStatus::Failed => {
                     self.progress.hide_run_result(&result.hook);
                 }
                 RunStatus::DryRun | RunStatus::Skipped(_) => {}
@@ -444,16 +445,17 @@ impl<'a> ReportFilter<'a> {
 impl RunStatus {
     fn hide_status(self) -> Option<HideStatus> {
         match self {
-            Self::Passed => Some(HideStatus::Passed),
+            Self::Passed | Self::Fixed => Some(HideStatus::Passed),
             Self::Failed => Some(HideStatus::Failed),
             Self::Skipped(_) => Some(HideStatus::Skipped),
             Self::DryRun => None,
         }
     }
 
-    fn label(self) -> Styled<&'static str> {
+    pub(super) fn label(self) -> Styled<&'static str> {
         match self {
             Self::Passed => PASSED,
+            Self::Fixed => FIXED,
             Self::Failed => FAILED,
             Self::DryRun => DRY_RUN,
             Self::Skipped(_) => SKIPPED,
@@ -463,7 +465,11 @@ impl RunStatus {
     fn suffix(self) -> &'static str {
         match self {
             Self::Skipped(SkipReason::NoFiles) => "(no files to check)",
-            Self::Passed | Self::Failed | Self::DryRun | Self::Skipped(SkipReason::Explicit) => "",
+            Self::Passed
+            | Self::Fixed
+            | Self::Failed
+            | Self::DryRun
+            | Self::Skipped(SkipReason::Explicit) => "",
         }
     }
 }

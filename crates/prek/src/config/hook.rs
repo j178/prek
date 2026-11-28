@@ -592,6 +592,8 @@ struct HookWire {
     entry: Option<String>,
     language: Option<Language>,
     priority: Option<Priority>,
+    #[serde(default)]
+    stage_fixed: bool,
     #[serde(default, deserialize_with = "deserialize_groups")]
     groups: Option<Vec<String>>,
     alias: Option<String>,
@@ -724,6 +726,9 @@ pub(crate) struct RemoteHook {
     /// This is only allowed in project config files (e.g. `.pre-commit-config.yaml`).
     /// It is not allowed in manifests (e.g. `.pre-commit-hooks.yaml`).
     pub priority: Option<Priority>,
+    /// Stage verified fixes to matching staged files during Git pre-commit.
+    #[cfg_attr(feature = "schemars", schemars(default))]
+    pub stage_fixed: bool,
     /// User-defined hook groups used by `prek run --group` and `--no-group`.
     /// Group names cannot be empty, contain whitespace, or start with `@`.
     #[cfg_attr(feature = "schemars", schemars(inner(regex(pattern = r"^[^@\s]\S*$"))))]
@@ -741,6 +746,7 @@ impl From<HookWire> for RemoteHook {
             entry: hook.entry,
             language: hook.language,
             priority: hook.priority,
+            stage_fixed: hook.stage_fixed,
             groups: hook.groups,
             options,
         }
@@ -766,6 +772,9 @@ pub(crate) struct LocalHook {
     /// Priority used by the scheduler to determine ordering and concurrency.
     /// Hooks with the same priority can run in parallel.
     pub priority: Option<Priority>,
+    /// Stage verified fixes to matching staged files during Git pre-commit.
+    #[cfg_attr(feature = "schemars", schemars(default))]
+    pub stage_fixed: bool,
     /// User-defined hook groups used by `prek run --group` and `--no-group`.
     /// Group names cannot be empty, contain whitespace, or start with `@`.
     #[cfg_attr(feature = "schemars", schemars(inner(regex(pattern = r"^[^@\s]\S*$"))))]
@@ -790,6 +799,7 @@ impl TryFrom<RemoteHook> for LocalHook {
                 .language
                 .ok_or_else(|| Self::Error::missing_field("language"))?,
             priority: hook.priority,
+            stage_fixed: hook.stage_fixed,
             groups: hook.groups,
             options: hook.options,
         })
@@ -809,6 +819,8 @@ pub(crate) struct MetaHook {
     /// Priority used by the scheduler to determine ordering and concurrency.
     /// Hooks with the same priority can run in parallel.
     pub priority: Option<Priority>,
+    /// Stage verified fixes to matching staged files during Git pre-commit.
+    pub stage_fixed: bool,
     /// User-defined hook groups used by `prek run --group` and `--no-group`.
     /// Group names cannot be empty, contain whitespace, or start with `@`.
     pub groups: Option<Vec<String>>,
@@ -873,6 +885,7 @@ impl TryFrom<RemoteHook> for MetaHook {
         if hook_options.priority.is_some() {
             meta_hook.priority = hook_options.priority;
         }
+        meta_hook.stage_fixed = hook_options.stage_fixed;
         if hook_options.groups.is_some() {
             meta_hook.groups = hook_options.groups;
         }
@@ -898,6 +911,8 @@ pub(crate) struct BuiltinHook {
     /// Priority used by the scheduler to determine ordering and concurrency.
     /// Hooks with the same priority can run in parallel.
     pub priority: Option<Priority>,
+    /// Stage verified fixes to matching staged files during Git pre-commit.
+    pub stage_fixed: bool,
     /// User-defined hook groups used by `prek run --group` and `--no-group`.
     /// Group names cannot be empty, contain whitespace, or start with `@`.
     pub groups: Option<Vec<String>>,
@@ -935,6 +950,7 @@ impl TryFrom<RemoteHook> for BuiltinHook {
         if hook_options.priority.is_some() {
             builtin_hook.priority = hook_options.priority;
         }
+        builtin_hook.stage_fixed = hook_options.stage_fixed;
         if hook_options.groups.is_some() {
             builtin_hook.groups = hook_options.groups;
         }

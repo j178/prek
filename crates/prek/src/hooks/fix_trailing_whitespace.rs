@@ -156,10 +156,9 @@ fn fix_file(
     content.copy_within(copied.., written);
     content.truncate(written + content.len() - copied);
     fs_err::write(file_path, &content)?;
-    Ok(HookOutput::known(
-        1,
+    Ok(HookOutput::fixed(
+        display_path,
         format!("Fixing {}\n", display_path.display()).into_bytes(),
-        true,
     ))
 }
 

@@ -77,37 +77,37 @@ impl MetaHook {
         let config_file_glob =
             FilePattern::glob(CONFIG_FILENAMES.iter().map(ToString::to_string).collect()).unwrap();
 
-        Ok(match hook_id {
-            MetaHooks::CheckHooksApply => MetaHook {
-                id: "check-hooks-apply".to_string(),
-                name: "Check hooks apply".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+        let (name, options) = match hook_id {
+            MetaHooks::CheckHooksApply => (
+                "Check hooks apply",
+                HookOptions {
                     files: Some(config_file_glob),
                     ..Default::default()
                 },
-            },
-            MetaHooks::CheckUselessExcludes => MetaHook {
-                id: "check-useless-excludes".to_string(),
-                name: "Check useless excludes".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            MetaHooks::CheckUselessExcludes => (
+                "Check useless excludes",
+                HookOptions {
                     files: Some(config_file_glob),
                     ..Default::default()
                 },
-            },
-            MetaHooks::Identity => MetaHook {
-                id: "identity".to_string(),
-                name: "identity".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            MetaHooks::Identity => (
+                "identity",
+                HookOptions {
                     verbose: Some(true),
                     ..Default::default()
                 },
-            },
+            ),
+        };
+
+        Ok(Self {
+            id: hook_id.to_string(),
+            name: name.to_owned(),
+            priority: None,
+            stage_fixed: false,
+            groups: None,
+            options,
         })
     }
 }

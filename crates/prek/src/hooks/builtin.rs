@@ -19,7 +19,6 @@ use crate::hooks::{
     forbid_new_submodules, mixed_line_ending, no_commit_to_branch, normalize_indentation, pattern,
     pretty_format_json, replace_pattern, requirements_txt_fixer,
 };
-use crate::store::Store;
 
 #[derive(
     Debug,
@@ -184,7 +183,6 @@ impl BuiltinHooks {
 
     pub(crate) async fn run(
         self,
-        _store: &Store,
         hook: &Hook,
         filenames: &[&Path],
         reporter: &HookRunReporter,
@@ -253,40 +251,28 @@ impl BuiltinHooks {
 impl BuiltinHook {
     pub(crate) fn from_id(id: &str) -> Result<Self, ()> {
         let hook_id = BuiltinHooks::from_str(id).map_err(|_| ())?;
-        Ok(match hook_id {
-            BuiltinHooks::CheckAddedLargeFiles => BuiltinHook {
-                id: "check-added-large-files".to_string(),
-                name: "check for added large files".to_string(),
-                entry: "check-added-large-files".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+        let (name, options) = match hook_id {
+            BuiltinHooks::CheckAddedLargeFiles => (
+                "check for added large files",
+                HookOptions {
                     description: Some("Prevents giant files from being committed.".to_string()),
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckCaseConflict => BuiltinHook {
-                id: "check-case-conflict".to_string(),
-                name: "check for case conflicts".to_string(),
-                entry: "check-case-conflict".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckCaseConflict => (
+                "check for case conflicts",
+                HookOptions {
                     description: Some(
                         "Checks for files that would conflict in case-insensitive filesystems."
                             .to_string(),
                     ),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckCommitTrailers => BuiltinHook {
-                id: "check-commit-trailers".to_string(),
-                name: "check commit trailers".to_string(),
-                entry: "check-commit-trailers".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckCommitTrailers => (
+                "check commit trailers",
+                HookOptions {
                     description: Some(
                         "Checks required and denied commit trailers."
                             .to_string(),
@@ -295,14 +281,10 @@ impl BuiltinHook {
                     always_run: Some(true),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckExecutablesHaveShebangs => BuiltinHook {
-                id: "check-executables-have-shebangs".to_string(),
-                name: "check that executables have shebangs".to_string(),
-                entry: "check-executables-have-shebangs".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckExecutablesHaveShebangs => (
+                "check that executables have shebangs",
+                HookOptions {
                     description: Some(
                         "Ensures that (non-binary) executables have a shebang.".to_string(),
                     ),
@@ -310,14 +292,10 @@ impl BuiltinHook {
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckIllegalWindowsNames => BuiltinHook {
-                id: "check-illegal-windows-names".to_string(),
-                name: "check illegal windows names".to_string(),
-                entry: "check-illegal-windows-names".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckIllegalWindowsNames => (
+                "check illegal windows names",
+                HookOptions {
                     description: Some(
                         "Checks for filenames which cannot be created on Windows.".to_string(),
                     ),
@@ -329,64 +307,44 @@ impl BuiltinHook {
                     ),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckJson => BuiltinHook {
-                id: "check-json".to_string(),
-                name: "check json".to_string(),
-                entry: "check-json".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckJson => (
+                "check json",
+                HookOptions {
                     description: Some("Checks JSON files for parseable syntax.".to_string()),
                     types: Some(tags::TAG_SET_JSON),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckJson5 => BuiltinHook {
-                id: "check-json5".to_string(),
-                name: "check json5".to_string(),
-                entry: "check-json5".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckJson5 => (
+                "check json5",
+                HookOptions {
                     description: Some("Checks JSON5 files for parseable syntax.".to_string()),
                     types: Some(tags::TAG_SET_JSON5),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckJsonc => BuiltinHook {
-                id: "check-jsonc".to_string(),
-                name: "check jsonc".to_string(),
-                entry: "check-jsonc".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckJsonc => (
+                "check jsonc",
+                HookOptions {
                     description: Some("Checks JSONC files for parseable syntax.".to_string()),
                     types: Some(tags::TAG_SET_JSONC),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckMergeConflict => BuiltinHook {
-                id: "check-merge-conflict".to_string(),
-                name: "check for merge conflicts".to_string(),
-                entry: "check-merge-conflict".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckMergeConflict => (
+                "check for merge conflicts",
+                HookOptions {
                     description: Some(
                         "Checks for files that contain merge conflict strings.".to_string(),
                     ),
                     types: Some(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckShebangScriptsAreExecutable => BuiltinHook {
-                id: "check-shebang-scripts-are-executable".to_string(),
-                name: "check that scripts with shebangs are executable".to_string(),
-                entry: "check-shebang-scripts-are-executable".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckShebangScriptsAreExecutable => (
+                "check that scripts with shebangs are executable",
+                HookOptions {
                     description: Some(
                         "Ensures that (non-binary) files with a shebang are executable."
                             .to_string(),
@@ -395,14 +353,10 @@ impl BuiltinHook {
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckSignedCommit => BuiltinHook {
-                id: "check-signed-commit".to_string(),
-                name: "check for commit signatures".to_string(),
-                entry: "check-signed-commit".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckSignedCommit => (
+                "check for commit signatures",
+                HookOptions {
                     description: Some(
                         "Ensures commits are signed with a valid GPG/SSH signature before they're pushed."
                             .to_string(),
@@ -412,106 +366,74 @@ impl BuiltinHook {
                     stages: Some([Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckSymlinks => BuiltinHook {
-                id: "check-symlinks".to_string(),
-                name: "check for broken symlinks".to_string(),
-                entry: "check-symlinks".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckSymlinks => (
+                "check for broken symlinks",
+                HookOptions {
                     description: Some(
                         "Checks for symlinks which do not point to anything.".to_string(),
                     ),
                     types: Some(tags::TAG_SET_SYMLINK),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckToml => BuiltinHook {
-                id: "check-toml".to_string(),
-                name: "check toml".to_string(),
-                entry: "check-toml".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckToml => (
+                "check toml",
+                HookOptions {
                     description: Some("Checks TOML files for parseable syntax.".to_string()),
                     types: Some(tags::TAG_SET_TOML),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckVcsPermalinks => BuiltinHook {
-                id: "check-vcs-permalinks".to_string(),
-                name: "check vcs permalinks".to_string(),
-                entry: "check-vcs-permalinks".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckVcsPermalinks => (
+                "check vcs permalinks",
+                HookOptions {
                     description: Some(
                         "Ensures that links to VCS websites are permalinks.".to_string(),
                     ),
                     types: Some(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckXml => BuiltinHook {
-                id: "check-xml".to_string(),
-                name: "check xml".to_string(),
-                entry: "check-xml".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckXml => (
+                "check xml",
+                HookOptions {
                     description: Some("Checks XML files for parseable syntax.".to_string()),
                     types: Some(tags::TAG_SET_XML),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::CheckYaml => BuiltinHook {
-                id: "check-yaml".to_string(),
-                name: "check yaml".to_string(),
-                entry: "check-yaml".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::CheckYaml => (
+                "check yaml",
+                HookOptions {
                     description: Some("Checks YAML files for parseable syntax.".to_string()),
                     types: Some(tags::TAG_SET_YAML),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::DenyFilenamePattern => BuiltinHook {
-                id: "deny-filename-pattern".to_string(),
-                name: "deny filename patterns".to_string(),
-                entry: "deny-filename-pattern".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::DenyFilenamePattern => (
+                "deny filename patterns",
+                HookOptions {
                     description: Some(
                         "Fails if any selected filename matches a regular expression."
                             .to_string(),
                     ),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::DenyPattern => BuiltinHook {
-                id: "deny-pattern".to_string(),
-                name: "deny patterns".to_string(),
-                entry: "deny-pattern".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::DenyPattern => (
+                "deny patterns",
+                HookOptions {
                     description: Some(
                         "Fails if any file contains a matching regular expression.".to_string(),
                     ),
                     types: Some(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::DestroyedSymlinks => BuiltinHook {
-                id: "destroyed-symlinks".to_string(),
-                name: "detect destroyed symlinks".to_string(),
-                entry: "destroyed-symlinks".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::DestroyedSymlinks => (
+                "detect destroyed symlinks",
+                HookOptions {
                     description: Some(
                         "Detects symlinks that were replaced with regular files whose contents are the original symlink target path.".to_string(),
                     ),
@@ -519,26 +441,18 @@ impl BuiltinHook {
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::DetectPrivateKey => BuiltinHook {
-                id: "detect-private-key".to_string(),
-                name: "detect private key".to_string(),
-                entry: "detect-private-key".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::DetectPrivateKey => (
+                "detect private key",
+                HookOptions {
                     description: Some("Detects the presence of private keys.".to_string()),
                     types: Some(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::EndOfFileFixer => BuiltinHook {
-                id: "end-of-file-fixer".to_string(),
-                name: "fix end of files".to_string(),
-                entry: "end-of-file-fixer".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::EndOfFileFixer => (
+                "fix end of files",
+                HookOptions {
                     description: Some(
                         "Ensures that a file is either empty, or ends with one newline."
                             .to_string(),
@@ -547,14 +461,10 @@ impl BuiltinHook {
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::FileContentsSorter => BuiltinHook {
-                id: "file-contents-sorter".to_string(),
-                name: "file contents sorter".to_string(),
-                entry: "file-contents-sorter".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::FileContentsSorter => (
+                "file contents sorter",
+                HookOptions {
                     description: Some(
                         "Sorts the lines in specified files (defaults to alphabetical)."
                             .to_string(),
@@ -562,50 +472,34 @@ impl BuiltinHook {
                     files: Some(FilePattern::Never),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::FixByteOrderMarker => BuiltinHook {
-                id: "fix-byte-order-marker".to_string(),
-                name: "fix utf-8 byte order marker".to_string(),
-                entry: "fix-byte-order-marker".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::FixByteOrderMarker => (
+                "fix utf-8 byte order marker",
+                HookOptions {
                     description: Some("Removes UTF-8 byte order marker.".to_string()),
                     types: Some(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::ForbidNewSubmodules => BuiltinHook {
-                 id: "forbid-new-submodules".to_string(),
-                 name: "forbid new submodules".to_string(),
-                 entry: "forbid-new-submodules".to_string(),
-                 priority: None,
-                 groups: None,
-                 options: HookOptions {
+            ),
+            BuiltinHooks::ForbidNewSubmodules => (
+                "forbid new submodules",
+                HookOptions {
                     description: Some("Prevents the addition of new Git submodules.".to_string()),
                     types: Some(tags::TAG_SET_DIRECTORY),
                     ..Default::default()
                  },
-            },
-            BuiltinHooks::MixedLineEnding => BuiltinHook {
-                id: "mixed-line-ending".to_string(),
-                name: "mixed line ending".to_string(),
-                entry: "mixed-line-ending".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::MixedLineEnding => (
+                "mixed line ending",
+                HookOptions {
                     description: Some("Replaces or checks mixed line endings.".to_string()),
                     types: Some(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::NoCommitToBranch => BuiltinHook {
-                id: "no-commit-to-branch".to_string(),
-                name: "don't commit to branch".to_string(),
-                entry: "no-commit-to-branch".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::NoCommitToBranch => (
+                "don't commit to branch",
+                HookOptions {
                     description: Some(
                         "Protects specific branches from direct commits.".to_string(),
                     ),
@@ -613,14 +507,10 @@ impl BuiltinHook {
                     always_run: Some(true),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::NormalizeIndentation => BuiltinHook {
-                id: "normalize-indentation".to_string(),
-                name: "normalize indentation".to_string(),
-                entry: "normalize-indentation".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::NormalizeIndentation => (
+                "normalize indentation",
+                HookOptions {
                     description: Some(
                         "Converts leading indentation to spaces or tabs.".to_string(),
                     ),
@@ -628,27 +518,19 @@ impl BuiltinHook {
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::PrettyFormatJson => BuiltinHook {
-                id: "pretty-format-json".to_string(),
-                name: "pretty format json".to_string(),
-                entry: "pretty-format-json".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::PrettyFormatJson => (
+                "pretty format json",
+                HookOptions {
                     description: Some("Checks that JSON files are pretty-formatted.".to_string()),
                     types: Some(tags::TAG_SET_JSON),
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::ReplacePattern => BuiltinHook {
-                id: "replace-pattern".to_string(),
-                name: "replace patterns".to_string(),
-                entry: "replace-pattern".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::ReplacePattern => (
+                "replace patterns",
+                HookOptions {
                     description: Some(
                         "Replaces regular expression matches in text files.".to_string(),
                     ),
@@ -656,28 +538,20 @@ impl BuiltinHook {
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::RequireFilenamePattern => BuiltinHook {
-                id: "require-filename-pattern".to_string(),
-                name: "require filename patterns".to_string(),
-                entry: "require-filename-pattern".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::RequireFilenamePattern => (
+                "require filename patterns",
+                HookOptions {
                     description: Some(
                         "Fails if any selected filename does not match a regular expression."
                             .to_string(),
                     ),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::RequirePattern => BuiltinHook {
-                id: "require-pattern".to_string(),
-                name: "require patterns".to_string(),
-                entry: "require-pattern".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::RequirePattern => (
+                "require patterns",
+                HookOptions {
                     description: Some(
                         "Fails if any file does not contain a matching regular expression."
                             .to_string(),
@@ -685,14 +559,10 @@ impl BuiltinHook {
                     types: Some(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::RequirementsTxtFixer => BuiltinHook {
-                id: "requirements-txt-fixer".to_string(),
-                name: "fix requirements.txt".to_string(),
-                entry: "requirements-txt-fixer".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::RequirementsTxtFixer => (
+                "fix requirements.txt",
+                HookOptions {
                     description: Some("Sorts entries in requirements.txt.".to_string()),
                     files: Some(
                         FilePattern::regex(r"(requirements|constraints).*\.txt$")
@@ -700,20 +570,31 @@ impl BuiltinHook {
                     ),
                     ..Default::default()
                 },
-            },
-            BuiltinHooks::TrailingWhitespace => BuiltinHook {
-                id: "trailing-whitespace".to_string(),
-                name: "trim trailing whitespace".to_string(),
-                entry: "trailing-whitespace-fixer".to_string(),
-                priority: None,
-                groups: None,
-                options: HookOptions {
+            ),
+            BuiltinHooks::TrailingWhitespace => (
+                "trim trailing whitespace",
+                HookOptions {
                     description: Some("Trims trailing whitespace.".to_string()),
                     types: Some(tags::TAG_SET_TEXT),
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
-            },
+            ),
+        };
+
+        let id = hook_id.as_ref();
+        let entry = match hook_id {
+            BuiltinHooks::TrailingWhitespace => "trailing-whitespace-fixer",
+            _ => id,
+        };
+        Ok(Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            entry: entry.to_owned(),
+            priority: None,
+            stage_fixed: false,
+            groups: None,
+            options,
         })
     }
 }

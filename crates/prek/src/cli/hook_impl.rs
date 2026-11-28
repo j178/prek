@@ -131,6 +131,7 @@ pub(crate) async fn hook_impl(
             stage: Some(hook_type.into()),
             ..RunArgs::default()
         },
+        cli::RunOrigin::GitHook,
         false,
         false,
         printer,

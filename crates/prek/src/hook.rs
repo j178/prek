@@ -64,6 +64,7 @@ pub(crate) struct HookSpec {
     entry_overridden: bool,
     language_overridden: bool,
     priority: Option<config::Priority>,
+    stage_fixed: bool,
     groups: Option<Vec<String>>,
     options: HookOptions,
 }
@@ -83,6 +84,7 @@ impl HookSpec {
             spec.language.clone_from(language);
             spec.language_overridden = true;
         }
+        spec.stage_fixed = config.stage_fixed;
         if config.priority.is_some() {
             spec.priority.clone_from(&config.priority);
         }
@@ -186,6 +188,7 @@ impl From<ManifestHook> for HookSpec {
             entry_overridden: false,
             language_overridden: false,
             priority: None,
+            stage_fixed: false,
             groups: None,
             options: hook.options,
         }
@@ -202,6 +205,7 @@ impl From<LocalHook> for HookSpec {
             entry_overridden: false,
             language_overridden: false,
             priority: hook.priority,
+            stage_fixed: hook.stage_fixed,
             groups: hook.groups,
             options: hook.options,
         }
@@ -218,6 +222,7 @@ impl From<MetaHook> for HookSpec {
             entry_overridden: false,
             language_overridden: false,
             priority: hook.priority,
+            stage_fixed: hook.stage_fixed,
             groups: hook.groups,
             options: hook.options,
         }
@@ -234,6 +239,7 @@ impl From<BuiltinHook> for HookSpec {
             entry_overridden: false,
             language_overridden: false,
             priority: hook.priority,
+            stage_fixed: hook.stage_fixed,
             groups: hook.groups,
             options: hook.options,
         }
@@ -510,6 +516,7 @@ pub(crate) struct Hook {
     pub verbose: bool,
     /// An explicit priority, or `None` to schedule by configuration order.
     pub priority: Option<u32>,
+    pub stage_fixed: bool,
     pub groups: BTreeSet<String>,
 }
 
@@ -546,6 +553,7 @@ impl Hook {
             entry_overridden: _,
             language_overridden: _,
             priority,
+            stage_fixed,
             groups,
             options,
         } = hook_spec;
@@ -641,6 +649,7 @@ impl Hook {
             stages: stages.unwrap_or(Stages::ALL),
             verbose: verbose.unwrap_or(false),
             priority,
+            stage_fixed,
             groups,
         };
 
@@ -846,18 +855,9 @@ impl InstalledHook {
         cache: &FileReadCache,
     ) -> Result<HookOutput> {
         match self.implementation {
-            HookImpl::Builtin(builtin) => {
-                builtin.run(store, self, filenames, reporter, cache).await
-            }
+            HookImpl::Builtin(builtin) => builtin.run(self, filenames, reporter, cache).await,
             HookImpl::Meta(meta) => meta.run(store, self, filenames, reporter).await,
-            HookImpl::Language(language) => {
-                let (exit_status, output) = language.run(store, self, filenames, reporter).await?;
-                if self.is_workspace_read_only() {
-                    Ok(HookOutput::unchanged(exit_status, output))
-                } else {
-                    Ok(HookOutput::unknown(exit_status, output))
-                }
-            }
+            HookImpl::Language(language) => language.run(store, self, filenames, reporter).await,
         }
     }
 
@@ -1094,6 +1094,7 @@ mod tests {
             entry: Some("python3 -c 'print(2)'".to_string()),
             language: None,
             priority: Some(Priority::Number(42)),
+            stage_fixed: false,
             groups: Some(vec!["ci".to_string(), "format".to_string()]),
             options: HookOptions {
                 alias: Some("alias-1".to_string()),
@@ -1211,6 +1212,7 @@ mod tests {
             priority: Some(
                 42,
             ),
+            stage_fixed: false,
             groups: {
                 "ci",
                 "format",
@@ -1241,6 +1243,7 @@ mod tests {
             entry_overridden: false,
             language_overridden: false,
             priority: None,
+            stage_fixed: false,
             groups: None,
             options: HookOptions {
                 stages: Some(Stages::from([])),
@@ -1266,6 +1269,7 @@ mod tests {
             entry_overridden: false,
             language_overridden: false,
             priority: None,
+            stage_fixed: false,
             groups: None,
             options: HookOptions::default(),
         };
@@ -1295,6 +1299,7 @@ mod tests {
             entry_overridden: false,
             language_overridden: false,
             priority: None,
+            stage_fixed: false,
             groups: None,
             options: HookOptions {
                 language_version: Some(language_version),
@@ -1331,6 +1336,7 @@ mod tests {
             entry_overridden: false,
             language_overridden: false,
             priority: None,
+            stage_fixed: false,
             groups: None,
             options: HookOptions::default(),
         };
@@ -1361,6 +1367,7 @@ mod tests {
             entry_overridden: false,
             language_overridden: false,
             priority: None,
+            stage_fixed: false,
             groups: None,
             options: HookOptions::default(),
         };
@@ -1392,6 +1399,7 @@ mod tests {
             entry_overridden: false,
             language_overridden: false,
             priority: None,
+            stage_fixed: false,
             groups: None,
             options: HookOptions {
                 stages: Some(Stages::from([])),
@@ -1430,6 +1438,7 @@ mod tests {
             entry_overridden: false,
             language_overridden: false,
             priority: None,
+            stage_fixed: false,
             groups: None,
             options: HookOptions {
                 additional_dependencies: Some(additional_dependencies.clone()),
@@ -1587,6 +1596,7 @@ mod tests {
             entry_overridden: false,
             language_overridden: false,
             priority: None,
+            stage_fixed: false,
             groups: None,
             options: HookOptions {
                 language_version: language_version.map(LanguageVersion::from),

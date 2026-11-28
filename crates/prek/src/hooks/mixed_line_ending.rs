@@ -111,10 +111,9 @@ fn fix_file(file_path: &Path, display_path: &Path, fix_mode: FixMode) -> Result<
 
     let contents = normalize_line_endings(contents, target_ending, &counts);
     fs_err::write(file_path, &contents)?;
-    Ok(HookOutput::known(
-        1,
+    Ok(HookOutput::fixed(
+        display_path,
         format!("Fixing {}\n", display_path.display()).into_bytes(),
-        true,
     ))
 }
 

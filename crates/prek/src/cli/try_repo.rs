@@ -320,6 +320,7 @@ pub(crate) async fn try_repo(
             stage,
             ..RunArgs::default()
         },
+        crate::cli::RunOrigin::Command,
         refresh,
         verbose,
         printer,

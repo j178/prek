@@ -13,6 +13,7 @@ Config {
                         id: "check-hooks-apply",
                         name: "Check hooks apply",
                         priority: None,
+                        stage_fixed: false,
                         groups: None,
                         options: HookOptions {
                             alias: None,
@@ -56,6 +57,7 @@ Config {
                         id: "check-useless-excludes",
                         name: "Check useless excludes",
                         priority: None,
+                        stage_fixed: false,
                         groups: None,
                         options: HookOptions {
                             alias: None,
@@ -99,6 +101,7 @@ Config {
                         id: "identity",
                         name: "identity",
                         priority: None,
+                        stage_fixed: false,
                         groups: None,
                         options: HookOptions {
                             alias: None,

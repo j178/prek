@@ -131,10 +131,9 @@ fn fix_file(
     }
     output.extend_from_slice(&contents[copied..]);
     fs_err::write(file_path, &output)?;
-    Ok(HookOutput::known(
-        1,
+    Ok(HookOutput::fixed(
+        display_path,
         format!("Fixing {}\n", display_path.display()).into_bytes(),
-        true,
     ))
 }
 
