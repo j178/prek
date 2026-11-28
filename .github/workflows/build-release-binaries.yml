@@ -52,7 +52,7 @@ jobs:
   native:
     name: ${{ matrix.platform.target }}
     runs-on: ${{ matrix.platform.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -63,6 +63,9 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
             manylinux: "2_28"
+          - target: riscv64gc-unknown-linux-gnu
+            runner: ubuntu-24.04-riscv
+            manylinux: "2_39"
           - target: x86_64-apple-darwin
             runner: macos-15-intel
           - target: aarch64-apple-darwin
