@@ -237,8 +237,8 @@ fn additional_dependency_install_code(env_path: &Path) -> String {
 }
 
 fn r_hook_entry(hook: &InstalledHook) -> Result<Vec<OsString>> {
-    let entry = hook.entry.expect_argv_entry().split()?;
-    validate_r_entry(&entry)?;
+    let entry = hook.entry.argv()?;
+    validate_r_entry(entry)?;
 
     let mut cmd = Vec::with_capacity(entry.len() + 4);
     cmd.push(entry[0].clone());

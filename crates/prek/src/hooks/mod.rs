@@ -151,10 +151,8 @@ pub(crate) fn contents_equal<'a>(
 }
 
 fn parse_hook_args<T: Parser>(hook: &Hook) -> anyhow::Result<T> {
-    let entry = hook.entry.expect_argv_entry();
-    let argv = entry.split_expanded(hook.repo_path().unwrap_or(hook.work_dir()))?;
     Ok(T::try_parse_from(
-        argv.into_iter().chain(hook.args.iter().cloned()),
+        hook.entry.argv()?.iter().chain(&hook.args),
     )?)
 }
 

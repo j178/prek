@@ -157,7 +157,8 @@ The linked language sections describe the complete backend-specific behavior.
 ### Hook path placeholders
 
 Every hook can use two prek-only placeholders in its configured `args`.
-Direct commands and `language: script` also support them in argv-style `entry` values.
+They also work in any `entry` that is split into command arguments. Shell scripts,
+`fail` messages, and `pygrep` patterns keep their literal text.
 
 - `{config_dir}` is the absolute directory containing the project's prek
   configuration file. With `-c`, it is the directory of the specified config.
@@ -206,9 +207,9 @@ repository:
 
 prek expands each argument individually, so directories with spaces stay in one
 argument. Quote YAML strings that begin with a placeholder. With `shell`, the
-script receives expanded `args` as positional arguments. The script source and
-filenames keep their literal values. Docker hooks receive host paths in `args`,
-while the project is mounted at `/src` inside the container.
+script receives expanded `args` as positional arguments. Filenames keep
+their literal values. Docker hooks receive host paths in both `entry` and `args`.
+The project is mounted at `/src` inside the container.
 
 !!! warning "pre-commit compatibility"
 

@@ -36,9 +36,9 @@ impl LanguageBackend for Fail {
         filenames: &[&Path],
         _reporter: &HookRunReporter,
     ) -> Result<(i32, Vec<u8>)> {
-        let entry = hook.entry.expect_argv_entry();
+        let entry = hook.entry.literal()?;
         let mut out = Vec::new();
-        writeln!(out, "{}\n", entry.raw())?;
+        writeln!(out, "{entry}\n")?;
         for f in filenames {
             out.extend(f.to_string_lossy().as_bytes());
             out.push(b'\n');

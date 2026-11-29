@@ -450,8 +450,8 @@ impl HookImpl {
             Repo::Local => None,
         };
 
-        // TODO: Decide whether fast-path hooks should honor or ignore a configured `shell`.
         if !*NO_FAST_PATH
+            && spec.options.shell.is_none()
             && !spec.language_overridden
             && let Some(remote) = remote
             && remote.matches("github.com", "pre-commit/pre-commit-hooks")
@@ -592,12 +592,15 @@ impl Hook {
             .context("Configuration file must have a parent directory")
             .map_err(|error| hook_error(&id, error))?;
         let hook_repo = repo.path().unwrap_or(project.path());
-        let args = args
-            .unwrap_or_default()
-            .into_iter()
-            .map(|arg| expand_arg(arg, hook_repo, config_dir))
-            .collect();
-        let entry = HookEntry::new(id.clone(), raw_entry, shell, config_dir);
+        let expand = |arg| expand_arg(arg, hook_repo, config_dir);
+        let args = args.unwrap_or_default().into_iter().map(expand).collect();
+        let entry = match (shell, implementation) {
+            (Some(shell), _) => HookEntry::shell(id.clone(), raw_entry, shell),
+            (None, HookImpl::Meta(_) | HookImpl::Language(Language::Fail | Language::Pygrep)) => {
+                HookEntry::Literal(raw_entry)
+            }
+            (None, _) => HookEntry::command(&id, &raw_entry, expand),
+        };
 
         let mut hook = Self {
             project,

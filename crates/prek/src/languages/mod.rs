@@ -87,10 +87,8 @@ trait LanguageBackend: Sync {
         hook: &InstalledHook,
         environment: &ExecutionEnvironment,
     ) -> Result<PreparedHookEntry> {
-        let repo_path = hook.repo_path().unwrap_or(hook.work_dir());
-        Ok(hook
-            .entry
-            .resolve(repo_path, environment.path(hook), hook.work_dir(), store)?)
+        hook.entry
+            .resolve(None, environment.path(hook), hook.work_dir(), store)
     }
 
     /// Applies asynchronous or working-directory-dependent changes to `environment`.

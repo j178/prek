@@ -39,8 +39,11 @@ impl LanguageBackend for Script {
         // For remote hooks, the path is relative to the repo root.
         // For local hooks, the path is relative to the current working directory.
         let repo_path = hook.repo_path().unwrap_or(hook.work_dir());
-        Ok(hook
-            .entry
-            .resolve_script(repo_path, environment.path(hook), hook.work_dir(), store)?)
+        hook.entry.resolve(
+            Some(repo_path),
+            environment.path(hook),
+            hook.work_dir(),
+            store,
+        )
     }
 }

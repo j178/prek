@@ -105,11 +105,11 @@ fn fast_path_checks_filenames_from_entry_and_args() {
 }
 
 /// Equivalent Git URLs select the native checker. Other repositories, local paths,
-/// explicit language overrides, opt-outs, and unsupported hooks keep their pinned command.
+/// language or shell overrides, opt-outs, and unsupported hooks run their configured command.
 #[test]
 fn remote_hook_implementation() {
     const REPO: Option<&str> = Some("https://github.com/pre-commit/pre-commit-hooks");
-    for (url, id, language, no_fast_path, fast_path) in [
+    for (url, id, options, no_fast_path, fast_path) in [
         (REPO, "check-json", "", false, true),
         (
             Some("https://GitHub.com/pre-commit/pre-commit-hooks.git/"),
@@ -133,6 +133,14 @@ fn remote_hook_implementation() {
             true,
         ),
         (REPO, "check-json", "language: system", false, false),
+        #[cfg(unix)]
+        (
+            REPO,
+            "check-json",
+            "shell: sh, entry: 'echo pinned command && exit 1'",
+            false,
+            false,
+        ),
         (REPO, "check-json", "", true, false),
         (REPO, "pretty-format-json", "", false, false),
         (
@@ -199,12 +207,11 @@ fn remote_hook_implementation() {
                   - repo: '{source}'
                     rev: v1.0.0
                     hooks:
-                      - id: {id}
-                        {language}
+                      - {{ id: {id}, {options} }}
                 "},
                 source = url.unwrap_or(&repo),
                 id = id,
-                language = language
+                options = options
             ))
             .init_git();
 
@@ -339,7 +346,7 @@ fn local_python_hook() {
     ");
 }
 
-/// Invalid `entry`
+/// An invalid command can be listed, and reports its quoting error when run.
 #[test]
 fn invalid_entry() {
     let context = TestEnv::new()
@@ -353,6 +360,15 @@ fn invalid_entry() {
                 entry: '"'
     "#})
         .init_git();
+
+    cmd_snapshot!(context, context.list(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    .:entry
+
+    ----- stderr -----
+    ");
 
     cmd_snapshot!(context, context.run(), @r#"
     success: false

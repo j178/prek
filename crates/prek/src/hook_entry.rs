@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 
 use tempfile::TempDir;
 
@@ -67,149 +68,66 @@ impl Deref for PreparedHookEntry {
 
 #[derive(Debug, Clone)]
 pub(crate) enum HookEntry {
-    Argv(ArgvHookEntry),
+    // Commands such as `prek list` can use a hook without executing its entry.
+    Argv(Result<Vec<OsString>, Arc<Error>>),
+    Literal(String),
     Shell(ShellHookEntry),
 }
 
 impl HookEntry {
-    pub(crate) fn new(
-        hook: String,
-        entry: String,
-        shell: Option<Shell>,
-        config_dir: &Path,
-    ) -> Self {
-        match shell {
-            Some(shell) => Self::Shell(ShellHookEntry { hook, entry, shell }),
-            None => Self::Argv(ArgvHookEntry {
-                hook,
-                entry,
-                config_dir: config_dir.to_path_buf(),
-            }),
+    pub(crate) fn command(hook: &str, entry: &str, expand: impl FnMut(String) -> OsString) -> Self {
+        let mut words = shlex::Shlex::new(entry);
+        let argv: Vec<_> = words.by_ref().map(expand).collect();
+        let error = if words.had_error {
+            anyhow::anyhow!("Failed to parse entry `{entry}` as commands")
+        } else if argv.is_empty() {
+            anyhow::anyhow!("Failed to parse entry: entry is empty")
+        } else {
+            return Self::Argv(Ok(argv));
+        };
+        Self::Argv(Err(Arc::new(Error::Hook {
+            hook: hook.to_owned(),
+            error,
+        })))
+    }
+
+    pub(crate) fn shell(hook: String, entry: String, shell: Shell) -> Self {
+        Self::Shell(ShellHookEntry { hook, entry, shell })
+    }
+
+    pub(crate) fn argv(&self) -> anyhow::Result<&[OsString]> {
+        match self {
+            Self::Argv(argv) => Ok(argv.as_deref().map_err(Arc::clone)?),
+            _ => anyhow::bail!("Expected a command entry"),
         }
     }
 
-    /// Split the entry and resolve the command by parsing its shebang.
+    pub(crate) fn literal(&self) -> anyhow::Result<&str> {
+        match self {
+            Self::Literal(text) => Ok(text),
+            _ => anyhow::bail!("Expected a literal entry"),
+        }
+    }
+
+    /// Resolve the executable in the hook environment. For `language: script`,
+    /// the executable path is relative to the hook repository.
     pub(crate) fn resolve(
         &self,
-        repo_path: &Path,
+        script_dir: Option<&Path>,
         env_path: Option<&OsStr>,
         cwd: &Path,
         store: &Store,
-    ) -> Result<PreparedHookEntry, Error> {
-        match self {
-            Self::Argv(entry) => entry.resolve(repo_path, env_path, cwd),
-            Self::Shell(entry) => entry.resolve(env_path, cwd, store),
+    ) -> anyhow::Result<PreparedHookEntry> {
+        if let Self::Shell(entry) = self {
+            return Ok(entry.resolve(env_path, cwd, store)?);
         }
-    }
-
-    /// Resolve a `language: script` entry.
-    ///
-    /// Without `shell`, the first token is a repository-relative script path. With `shell`,
-    /// the entry is shell source and is not rewritten as a script path.
-    pub(crate) fn resolve_script(
-        &self,
-        repo_path: &Path,
-        env_path: Option<&OsStr>,
-        cwd: &Path,
-        store: &Store,
-    ) -> Result<PreparedHookEntry, Error> {
-        match self {
-            Self::Argv(entry) => entry.resolve_script(repo_path, env_path, cwd),
-            Self::Shell(entry) => entry.resolve(env_path, cwd, store),
+        let mut argv = self.argv()?.to_vec();
+        if let Some(dir) = script_dir {
+            argv[0] = dir.join(&argv[0]).into_os_string();
         }
-    }
-
-    /// Return the argv-style entry, or `None` when `entry` is shell source.
-    pub(crate) fn as_argv_entry(&self) -> Option<&ArgvHookEntry> {
-        match self {
-            Self::Argv(entry) => Some(entry),
-            Self::Shell(_) => None,
-        }
-    }
-
-    /// Return the argv-style entry after its execution path has rejected `shell`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if this entry is shell source.
-    pub(crate) fn expect_argv_entry(&self) -> &ArgvHookEntry {
-        match self {
-            Self::Argv(entry) => entry,
-            Self::Shell(entry) => panic!(
-                "hook `{}` uses `shell` in an argv-only execution path",
-                entry.hook
-            ),
-        }
-    }
-}
-
-/// An entry that can be interpreted as an argument vector without shell evaluation.
-#[derive(Debug, Clone)]
-pub(crate) struct ArgvHookEntry {
-    hook: String,
-    entry: String,
-    config_dir: PathBuf,
-}
-
-impl ArgvHookEntry {
-    /// Split the entry and resolve the command by parsing its shebang.
-    pub(crate) fn resolve(
-        &self,
-        repo_path: &Path,
-        env_path: Option<&OsStr>,
-        cwd: &Path,
-    ) -> Result<PreparedHookEntry, Error> {
-        let argv = self.split_expanded(repo_path)?;
-        let argv = resolve_command(argv, env_path, cwd);
-
-        Ok(PreparedHookEntry::argv(argv))
-    }
-
-    /// Resolve an argv-style `language: script` entry.
-    fn resolve_script(
-        &self,
-        repo_path: &Path,
-        env_path: Option<&OsStr>,
-        cwd: &Path,
-    ) -> Result<PreparedHookEntry, Error> {
-        let mut argv = self.split_expanded(repo_path)?;
-        argv[0] = repo_path.join(&argv[0]).into_os_string();
-        let argv = resolve_command(argv, env_path, cwd);
-
-        Ok(PreparedHookEntry::argv(argv))
-    }
-
-    /// Split the entry into an argument vector.
-    pub(crate) fn split(&self) -> Result<Vec<OsString>, Error> {
-        self.split_with(OsString::from)
-    }
-
-    /// Expand path placeholders after splitting so directories with spaces stay in one argument.
-    pub(crate) fn split_expanded(&self, repo_path: &Path) -> Result<Vec<OsString>, Error> {
-        self.split_with(|arg| expand_arg(arg, repo_path, &self.config_dir))
-    }
-
-    fn split_with(&self, convert: impl FnMut(String) -> OsString) -> Result<Vec<OsString>, Error> {
-        let mut words = shlex::Shlex::new(&self.entry);
-        let argv: Vec<_> = words.by_ref().map(convert).collect();
-        if words.had_error {
-            return Err(Error::Hook {
-                hook: self.hook.clone(),
-                error: anyhow::anyhow!("Failed to parse entry `{}` as commands", self.entry),
-            });
-        }
-        if argv.is_empty() {
-            return Err(Error::Hook {
-                hook: self.hook.clone(),
-                error: anyhow::anyhow!("Failed to parse entry: entry is empty"),
-            });
-        }
-        Ok(argv)
-    }
-
-    /// Get the original entry string.
-    pub(crate) fn raw(&self) -> &str {
-        &self.entry
+        Ok(PreparedHookEntry::argv(resolve_command(
+            argv, env_path, cwd,
+        )))
     }
 }
 

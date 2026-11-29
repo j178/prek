@@ -515,15 +515,13 @@ impl LanguageBackend for Rust {
             });
 
         // Use the hook entry as the binary name to find the package, this could be improved by allowing an explicit binary name in the hook config.
-        let hook_entry = hook.entry.expect_argv_entry().split()?;
-        let hook_bin = hook_entry[0]
-            .to_str()
-            .context("Rust hook entry binary must be valid UTF-8")?;
+        let hook_entry = hook.entry.argv()?;
+        let hook_bin = hook_entry[0].to_string_lossy();
 
         // Install library dependencies and local project
         if let Some(repo) = hook.repo_path() {
             install_local_project(
-                hook_bin,
+                &hook_bin,
                 repo,
                 &info,
                 &lib_deps,

@@ -109,7 +109,7 @@ impl LanguageBackend for Julia {
 
         let env_dir = hook.env_path().expect("Julia must have env path");
 
-        let mut entry = hook.entry.expect_argv_entry().split()?;
+        let mut entry = hook.entry.argv()?.to_vec();
         if let Some(repo_path) = hook.repo_path() {
             let jl_path = repo_path.join(&entry[0]);
             if jl_path.exists() {

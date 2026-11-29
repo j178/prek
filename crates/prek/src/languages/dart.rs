@@ -169,15 +169,15 @@ impl LanguageBackend for Dart {
 
     fn prepare_hook_entry(
         &self,
-        _store: &Store,
+        store: &Store,
         hook: &InstalledHook,
         environment: &ExecutionEnvironment,
     ) -> Result<PreparedHookEntry> {
         let env_dir = hook.env_path().expect("Dart must have env path");
         let packages_path = package_config_path(env_dir);
-        let repo_path = hook.repo_path().unwrap_or(hook.work_dir());
-        let argv_entry = hook.entry.expect_argv_entry();
-        let mut entry = argv_entry.resolve(repo_path, environment.path(hook), hook.work_dir())?;
+        let mut entry = hook
+            .entry
+            .resolve(None, environment.path(hook), hook.work_dir(), store)?;
         // `dart pub get` writes the hook env's dependency graph here. Dart's
         // VM-level `--packages` flag makes `Platform.packageConfig` and package
         // imports resolve against this env instead of the hook work dir.

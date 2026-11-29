@@ -29,6 +29,7 @@ use serde::Deserialize;
 use tracing::trace;
 
 use crate::hook::Hook;
+use crate::hook_entry::HookEntry;
 use crate::languages::version::VersionRequest;
 
 static FINDER: LazyLock<Finder> = LazyLock::new(|| Finder::new(b"# /// script"));
@@ -134,12 +135,12 @@ impl Pep723Metadata {
 /// Effectively, we are implementing a new `python-script` language which works like `script`.
 /// But we don't want to introduce a new language just for this for now.
 pub(crate) async fn extract_pep723_metadata(hook: &mut Hook) -> Result<()> {
-    let Some(entry) = hook.entry.as_argv_entry() else {
+    if matches!(hook.entry, HookEntry::Shell(_)) {
         trace!(
             "Skipping reading PEP 723 metadata for hook `{hook}` because `shell` treats `entry` as shell source",
         );
         return Ok(());
-    };
+    }
 
     if !hook.additional_dependencies.is_empty() {
         trace!(
@@ -150,7 +151,7 @@ pub(crate) async fn extract_pep723_metadata(hook: &mut Hook) -> Result<()> {
 
     let repo_path = hook.repo_path().unwrap_or(hook.work_dir());
 
-    let argv = entry.split_expanded(repo_path)?;
+    let argv = hook.entry.argv()?;
     let file = repo_path.join(&argv[0]);
 
     let Some(metadata) = Pep723Metadata::read(&file).await? else {
