@@ -1150,45 +1150,6 @@ pub(crate) async fn is_ancestor(ancestor: &str, commit: &str) -> Result<bool, Er
     Ok(false)
 }
 
-/// Return commits that are ancestors of the given commit but not in the specified remote.
-pub(crate) async fn ancestors_not_in_remote(
-    local_sha: &str,
-    remote_name: &str,
-) -> Result<Vec<String>, Error> {
-    let output = git_cmd()?
-        .arg("rev-list")
-        .arg(local_sha)
-        .arg("--topo-order")
-        .arg("--reverse")
-        .arg("--not")
-        .arg(format!("--remotes={remote_name}"))
-        .check(true)
-        .output()
-        .await?;
-    Ok(str::from_utf8(&output.stdout)?
-        .trim_ascii()
-        .lines()
-        .map(ToString::to_string)
-        .collect())
-}
-
-/// Return the parent commit of the given commit.
-pub(crate) async fn parent_commit(commit: &str) -> Result<Option<String>, Error> {
-    let output = git_cmd()?
-        .arg("rev-parse")
-        .arg(format!("{commit}^"))
-        .check(false)
-        .output()
-        .await?;
-    if output.status.success() {
-        Ok(Some(
-            str::from_utf8(&output.stdout)?.trim_ascii().to_string(),
-        ))
-    } else {
-        Ok(None)
-    }
-}
-
 /// Return absolute submodule paths by joining their configured paths to `git_root`.
 /// `git_root` must be the absolute repository root.
 #[instrument(level = "trace")]

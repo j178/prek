@@ -234,6 +234,9 @@ fn hook_impl_pre_push_uses_first_ref_with_commits() -> anyhow::Result<()> {
         .git()
         .run(["update-ref", "refs/remotes/origin/master", &base]);
 
+    // The hook must include files from both commits on the new branch.
+    context.write_file("early.txt", "early");
+    context.git().add(".").commit("Add early file");
     context.write_file("a.txt", "a");
     context.git().add(".").commit("Add a").branch("a");
     let a = context.git().rev_parse("HEAD")?;
@@ -253,7 +256,7 @@ fn hook_impl_pre_push_uses_first_ref_with_commits() -> anyhow::Result<()> {
     );
     cmd_snapshot!(context, context.command()
         .args(["hook-impl", "--hook-type", "pre-push", "--", "origin", "unused"])
-        .pass_stdin(stdin), @r#"
+        .pass_stdin(stdin), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -265,10 +268,10 @@ fn hook_impl_pre_push_uses_first_ref_with_commits() -> anyhow::Result<()> {
       refs/heads/a -> refs/heads/remote-a
       FROM_REF: Initial commit
       TO_REF: Add a
-      files: a.txt
+      files: a.txt, early.txt
 
     ----- stderr -----
-    "#);
+    ");
 
     Ok(())
 }
