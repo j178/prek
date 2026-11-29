@@ -9,7 +9,6 @@ Ok(
         repos: [
             Local(
                 LocalRepo {
-                    repo: "local",
                     hooks: [
                         LocalHook {
                             id: "hook-1",
@@ -45,7 +44,7 @@ Ok(
                                 require_serial: None,
                                 stages: None,
                                 verbose: None,
-                                minimum_prek_version: None,
+                                minimum_prek_version: (),
                                 _unused_keys: {},
                             },
                         },
@@ -83,7 +82,7 @@ Ok(
                                 require_serial: None,
                                 stages: None,
                                 verbose: None,
-                                minimum_prek_version: None,
+                                minimum_prek_version: (),
                                 _unused_keys: {},
                             },
                         },
@@ -123,7 +122,7 @@ Ok(
                                 require_serial: None,
                                 stages: None,
                                 verbose: None,
-                                minimum_prek_version: None,
+                                minimum_prek_version: (),
                                 _unused_keys: {},
                             },
                         },
@@ -140,7 +139,7 @@ Ok(
         exclude: None,
         fail_fast: None,
         hide_status: None,
-        minimum_prek_version: None,
+        _minimum_prek_version: (),
         orphan: None,
         _unused_keys: {},
     },

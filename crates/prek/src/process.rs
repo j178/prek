@@ -34,7 +34,7 @@ use std::io::PipeReader;
 use std::ops::Range;
 use std::path::Path;
 use std::process::Output;
-use std::process::{CommandArgs, CommandEnvs, ExitStatus, Stdio};
+use std::process::{CommandArgs, ExitStatus, Stdio};
 
 use owo_colors::OwoColorize;
 use thiserror::Error;
@@ -209,17 +209,6 @@ impl Cmd {
 
 /// Builder APIs
 impl Cmd {
-    /// Pipe stdout into stderr
-    ///
-    /// This is useful for cases where you want your program to livestream
-    /// the output of a command to give your user realtime feedback, but the command
-    /// randomly writes some things to stdout, and you don't want your own stdout tainted.
-    pub fn stdout_to_stderr(&mut self) -> &mut Self {
-        self.inner.stdout(std::io::stderr());
-
-        self
-    }
-
     /// Set whether `ExitStatus::success` should be checked after executions
     /// (except `spawn`, which doesn't yet have an exit status to check).
     ///
@@ -507,12 +496,6 @@ impl Cmd {
         self
     }
 
-    /// Forwards to [`std::process::Command::env_clear`].
-    pub fn env_clear(&mut self) -> &mut Self {
-        self.inner.env_clear();
-        self
-    }
-
     /// Forwards to [`std::process::Command::current_dir`].
     pub fn current_dir<P: AsRef<Path>>(&mut self, dir: P) -> &mut Self {
         self.inner.current_dir(dir);
@@ -545,11 +528,6 @@ impl Cmd {
     /// Forwards to [`std::process::Command::get_args`].
     pub fn get_args(&self) -> CommandArgs<'_> {
         self.inner.as_std().get_args()
-    }
-
-    /// Forwards to [`std::process::Command::get_envs`].
-    pub fn get_envs(&self) -> CommandEnvs<'_> {
-        self.inner.as_std().get_envs()
     }
 
     /// Forwards to [`std::process::Command::get_current_dir`].

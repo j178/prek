@@ -430,7 +430,9 @@ mod tests {
     }
 
     fn env_map(cmd: &crate::process::Cmd) -> HashMap<String, Option<String>> {
-        cmd.get_envs()
+        cmd.inner
+            .as_std()
+            .get_envs()
             .map(|(key, val)| {
                 (
                     key.to_string_lossy().into_owned(),

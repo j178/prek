@@ -1,7 +1,5 @@
 //! Parallel directory discovery for prek. See [`walk`] for its traversal contract.
 
-#![warn(dead_code)]
-
 use std::path::{Path, PathBuf};
 
 pub use walk::{WalkState, walk};

@@ -21,7 +21,6 @@
 // SOFTWARE.
 
 use std::path::Path;
-use std::str::FromStr;
 use std::sync::LazyLock;
 
 use anyhow::Result;
@@ -34,70 +33,18 @@ use crate::languages::version::VersionRequest;
 
 static FINDER: LazyLock<Finder> = LazyLock::new(|| Finder::new(b"# /// script"));
 
-/// A PEP 723 script, including its [`Pep723Metadata`].
-#[derive(Debug, Clone)]
-pub struct Pep723Script {
-    /// The parsed [`Pep723Metadata`] table from the script.
-    pub metadata: Pep723Metadata,
-    /// The content of the script before the metadata table.
-    pub prelude: String,
-    /// The content of the script after the metadata table.
-    pub postlude: String,
-}
-
-impl Pep723Script {
-    /// Read the PEP 723 `script` metadata from a Python file, if it exists.
-    ///
-    /// Returns `None` if the file is missing a PEP 723 metadata block.
-    ///
-    /// See: <https://peps.python.org/pep-0723/>
-    pub async fn read(file: impl AsRef<Path>) -> Result<Option<Self>, Pep723Error> {
-        let contents = fs_err::tokio::read(&file).await?;
-
-        // Extract the `script` tag.
-        let ScriptTag {
-            prelude,
-            metadata,
-            postlude,
-        } = match ScriptTag::parse(&contents) {
-            Ok(Some(tag)) => tag,
-            Ok(None) => return Ok(None),
-            Err(err) => return Err(err),
-        };
-
-        // Parse the metadata.
-        let metadata = Pep723Metadata::from_str(&metadata)?;
-
-        Ok(Some(Self {
-            metadata,
-            prelude,
-            postlude,
-        }))
-    }
-}
-
 /// PEP 723 metadata as parsed from a `script` comment block.
 ///
-/// See: <https://peps.python.org/pep-0723/>
-#[derive(Debug, Deserialize, Clone)]
+/// <https://peps.python.org/pep-0723/>
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub struct Pep723Metadata {
-    pub dependencies: Option<Vec<String>>,
-    pub requires_python: Option<String>,
-}
-
-impl FromStr for Pep723Metadata {
-    type Err = toml::de::Error;
-
-    /// Parse `Pep723Metadata` from a raw TOML string.
-    fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        let metadata = toml::from_str(raw)?;
-        Ok(metadata)
-    }
+struct Pep723Metadata {
+    dependencies: Option<Vec<String>>,
+    requires_python: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum Pep723Error {
+enum Pep723Error {
     #[error(
         "An opening tag (`# /// script`) was found without a closing tag (`# ///`). Ensure that every line between the opening and closing tags (including empty lines) starts with a leading `#`."
     )]
@@ -110,48 +57,13 @@ pub enum Pep723Error {
     Toml(#[from] toml::de::Error),
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub struct ScriptTag {
-    /// The content of the script before the metadata block.
-    prelude: String,
-    /// The metadata block.
-    metadata: String,
-    /// The content of the script after the metadata block.
-    postlude: String,
-}
+impl Pep723Metadata {
+    /// Read inline metadata from a Python script, if present.
+    async fn read(file: &Path) -> Result<Option<Self>, Pep723Error> {
+        let contents = fs_err::tokio::read(file).await?;
 
-impl ScriptTag {
-    /// Given the contents of a Python file, extract the `script` metadata block with leading
-    /// comment hashes removed, any preceding shebang or content (prelude), and the remaining Python
-    /// script.
-    ///
-    /// Given the following input string representing the contents of a Python script:
-    ///
-    /// ```python
-    /// #!/usr/bin/env python3
-    /// # /// script
-    /// # requires-python = '>=3.11'
-    /// # dependencies = [
-    /// #   'requests<3',
-    /// #   'rich',
-    /// # ]
-    /// # ///
-    ///
-    /// import requests
-    ///
-    /// print("Hello, World!")
-    /// ```
-    ///
-    /// This function would return:
-    ///
-    /// - Preamble: `#!/usr/bin/env python3\n`
-    /// - Metadata: `requires-python = '>=3.11'\ndependencies = [\n  'requests<3',\n  'rich',\n]`
-    /// - Postlude: `import requests\n\nprint("Hello, World!")\n`
-    ///
-    /// See: <https://peps.python.org/pep-0723/>
-    pub fn parse(contents: &[u8]) -> Result<Option<Self>, Pep723Error> {
         // Identify the opening pragma.
-        let Some(index) = FINDER.find(contents) else {
+        let Some(index) = FINDER.find(&contents) else {
             return Ok(None);
         };
 
@@ -160,14 +72,9 @@ impl ScriptTag {
             return Ok(None);
         }
 
-        // Extract the preceding content.
-        let prelude = std::str::from_utf8(&contents[..index])?;
-
-        // Decode as UTF-8.
-        let contents = &contents[index..];
-        let contents = std::str::from_utf8(contents)?;
-
-        let mut lines = contents.lines();
+        let (prelude, block) = contents.split_at(index);
+        std::str::from_utf8(prelude)?;
+        let mut lines = std::str::from_utf8(block)?.lines();
 
         // Ensure that the first line is exactly `# /// script`.
         if lines.next().is_none_or(|line| line != "# /// script") {
@@ -214,40 +121,11 @@ impl ScriptTag {
         // ```
         //
         // The latter `///` is the closing pragma
-        let Some(index) = toml.iter().rev().position(|line| *line == "///") else {
+        let Some(end) = toml.iter().rposition(|line| *line == "///") else {
             return Err(Pep723Error::UnclosedBlock);
         };
-        let index = toml.len() - index;
-
-        // Discard any lines after the closing `# ///`.
-        //
-        // For example, given:
-        // ```python
-        // # /// script
-        // #
-        // # ///
-        // #
-        // #
-        // ```
-        //
-        // We need to discard the last two lines.
-        toml.truncate(index - 1);
-
-        // Join the lines into a single string.
-        let prelude = prelude.to_string();
-        let metadata = toml.join("\n") + "\n";
-        let postlude = contents
-            .lines()
-            .skip(index + 1)
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-
-        Ok(Some(Self {
-            prelude,
-            metadata,
-            postlude,
-        }))
+        let metadata = toml[..end].join("\n") + "\n";
+        Ok(Some(toml::from_str(&metadata)?))
     }
 }
 
@@ -275,14 +153,14 @@ pub(crate) async fn extract_pep723_metadata(hook: &mut Hook) -> Result<()> {
     let argv = entry.split_expanded(repo_path)?;
     let file = repo_path.join(&argv[0]);
 
-    let Some(script) = Pep723Script::read(&file).await? else {
+    let Some(metadata) = Pep723Metadata::read(&file).await? else {
         return Ok(());
     };
 
-    if let Some(dependencies) = script.metadata.dependencies {
+    if let Some(dependencies) = metadata.dependencies {
         hook.additional_dependencies = dependencies;
     }
-    if let Some(language_request) = script.metadata.requires_python {
+    if let Some(language_request) = metadata.requires_python {
         if !hook.language_request.is_any() {
             trace!(
                 "The `language_version` constraint is replaced by `requires_python` from PEP 723 metadata"

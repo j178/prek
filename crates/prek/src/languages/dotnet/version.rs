@@ -44,8 +44,8 @@ impl FromStr for DotnetVersion {
             .map_err(|_| Error::InvalidVersion(version.to_string()))?;
 
         match parts.as_slice() {
-            [major, minor] => Ok(Self(semver::Version::new(*major, *minor, 0))),
-            [major, minor, patch] => Ok(Self(semver::Version::new(*major, *minor, *patch))),
+            [major, minor] => Ok(Self::new(*major, *minor, 0)),
+            [major, minor, patch] => Ok(Self::new(*major, *minor, *patch)),
             _ => Err(Error::InvalidVersion(version.to_string())),
         }
     }
@@ -53,7 +53,7 @@ impl FromStr for DotnetVersion {
 
 impl DotnetVersion {
     /// Creates a new parsed SDK version.
-    pub(crate) fn new(major: u64, minor: u64, patch: u64) -> Self {
+    fn new(major: u64, minor: u64, patch: u64) -> Self {
         Self(semver::Version::new(major, minor, patch))
     }
 

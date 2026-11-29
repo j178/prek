@@ -9,6 +9,7 @@ pub(crate) enum InstallSource {
     UvTool,
     Pipx,
     Asdf,
+    #[cfg(feature = "self-update")]
     StandaloneInstaller,
 }
 
@@ -73,6 +74,7 @@ impl InstallSource {
             Self::UvTool => "uv tool",
             Self::Pipx => "pipx",
             Self::Asdf => "asdf",
+            #[cfg(feature = "self-update")]
             Self::StandaloneInstaller => "the standalone installer",
         }
     }
@@ -85,6 +87,7 @@ impl InstallSource {
             Self::UvTool => "uv tool upgrade prek",
             Self::Pipx => "pipx upgrade prek",
             Self::Asdf => "asdf install prek latest",
+            #[cfg(feature = "self-update")]
             Self::StandaloneInstaller => "prek self update",
         }
     }

@@ -8,7 +8,6 @@ Config {
     repos: [
         Local(
             LocalRepo {
-                repo: "local",
                 hooks: [
                     LocalHook {
                         id: "test-yaml",
@@ -44,7 +43,7 @@ Config {
                                 Stages(pre-commit),
                             ),
                             verbose: None,
-                            minimum_prek_version: None,
+                            minimum_prek_version: (),
                             _unused_keys: {},
                         },
                     },
@@ -61,7 +60,7 @@ Config {
     exclude: None,
     fail_fast: None,
     hide_status: None,
-    minimum_prek_version: None,
+    _minimum_prek_version: (),
     orphan: None,
     _unused_keys: {
         "local": Object {

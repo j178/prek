@@ -66,9 +66,6 @@ pub(crate) enum ExitStatus {
     /// The command failed with an unexpected error.
     Error,
 
-    /// The command was interrupted.
-    Interrupted,
-
     /// The command's exit status is propagated from an external command.
     External(u8),
 }
@@ -79,7 +76,6 @@ impl From<ExitStatus> for ExitCode {
             ExitStatus::Success => Self::from(0),
             ExitStatus::Failure => Self::from(1),
             ExitStatus::Error => Self::from(2),
-            ExitStatus::Interrupted => Self::from(130),
             ExitStatus::External(code) => Self::from(code),
         }
     }
@@ -1352,9 +1348,6 @@ mod _gen {
 
         /// Don't write to the file, check if the file is up-to-date and error if not.
         Check,
-
-        /// Write the generated help to stdout.
-        DryRun,
     }
 
     fn generate(mut cmd: Command) -> String {
@@ -1642,9 +1635,6 @@ mod _gen {
             .join("cli.md");
 
         match mode {
-            Mode::DryRun => {
-                anstream::println!("{reference_string}");
-            }
             Mode::Check => match fs_err::read_to_string(&reference_path) {
                 Ok(current) => {
                     if current == reference_string {

@@ -9,9 +9,9 @@ use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize};
 use strum::EnumCount;
 
-use super::deserialize_and_validate_minimum_version;
 use super::pattern::FilePattern;
 use super::priority::{Priority, deserialize_groups};
+use super::validate_minimum_version;
 
 #[derive(
     Debug,
@@ -522,7 +522,8 @@ pub(crate) struct HookOptions {
     /// Default is false.
     pub verbose: Option<bool>,
     /// The minimum version of prek required to run this hook.
-    pub minimum_prek_version: Option<String>,
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    pub minimum_prek_version: (),
 
     #[cfg_attr(feature = "schemars", schemars(skip))]
     pub _unused_keys: BTreeMap<String, serde_json::Value>,
@@ -559,7 +560,6 @@ impl HookOptions {
             require_serial,
             stages,
             verbose,
-            minimum_prek_version,
         );
 
         if let Some(other_language_version) = &other.language_version {
@@ -614,8 +614,8 @@ struct HookWire {
     require_serial: Option<bool>,
     stages: Option<Stages>,
     verbose: Option<bool>,
-    #[serde(deserialize_with = "deserialize_and_validate_minimum_version", default)]
-    minimum_prek_version: Option<String>,
+    #[serde(default, deserialize_with = "validate_minimum_version")]
+    minimum_prek_version: (),
     #[serde(flatten)]
     _unused_keys: BTreeMap<String, serde_json::Value>,
 }
@@ -643,7 +643,7 @@ impl HookWire {
             require_serial: self.require_serial.take(),
             stages: self.stages.take(),
             verbose: self.verbose.take(),
-            minimum_prek_version: self.minimum_prek_version.take(),
+            minimum_prek_version: self.minimum_prek_version,
             _unused_keys: std::mem::take(&mut self._unused_keys),
         }
     }

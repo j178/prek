@@ -4,16 +4,7 @@ use crate::config::{
 };
 use std::borrow::Cow;
 
-#[derive(Debug, Clone)]
-struct RemoveNullTypes;
-
-impl schemars::transform::Transform for RemoveNullTypes {
-    fn transform(&mut self, schema: &mut schemars::Schema) {
-        strip_null_acceptance(schema);
-        schemars::transform::transform_subschemas(self, schema);
-    }
-}
-
+#[cfg(all(unix, test))]
 fn strip_null_acceptance(schema: &mut schemars::Schema) {
     use serde_json::Value;
 
@@ -436,15 +427,14 @@ mod _gen {
 
         /// Don't write to the file, check if the file is up-to-date and error if not.
         Check,
-
-        /// Write the generated help to stdout.
-        DryRun,
     }
 
     fn generate<T: schemars::JsonSchema>() -> String {
         let settings = schemars::generate::SchemaSettings::draft07()
             .with_transform(schemars::transform::RestrictFormats::default())
-            .with_transform(super::RemoveNullTypes);
+            .with_transform(schemars::transform::RecursiveTransform(
+                super::strip_null_acceptance,
+            ));
         let generator = schemars::SchemaGenerator::new(settings);
         let schema = generator.into_root_schema_for::<T>();
         serde_json::to_string_pretty(&schema).unwrap() + "\n"
@@ -467,9 +457,6 @@ mod _gen {
             let schema_path = PathBuf::from(ROOT_DIR).join(filename);
 
             match mode {
-                Mode::DryRun => {
-                    anstream::println!("{schema_string}");
-                }
                 Mode::Check => match fs_err::read_to_string(schema_path) {
                     Ok(current) => {
                         if current == schema_string {

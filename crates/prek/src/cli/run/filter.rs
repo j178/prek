@@ -295,10 +295,6 @@ impl<'a> ProjectFiles<'a> {
         self.files.len()
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &ProjectFile<'a>> {
-        self.files.iter()
-    }
-
     /// Filter filenames by file patterns and tags for a specific hook.
     #[instrument(level = "trace", skip_all, fields(hook = ?hook.id))]
     pub(crate) fn matching_filenames(
