@@ -1431,11 +1431,10 @@ Partially staged files are supported: prek sets aside your unstaged edits and
 restores them afterward. If restoration conflicts, it reverts the fixes and
 stops the commit.
 
-During a commit with auto-staging enabled, workspace projects run one at a
-time. Ordinary checks within a project can still run in parallel. Each opted-in
-hook runs alone and can stage changes only to its matching staged files. If it
-starts with tracked unstaged edits, for example from an earlier hook, its fixes
-stay in the worktree for review.
+Each opted-in hook runs alone within its project and can stage fixes only to
+its matching staged files. Projects at the same depth can still run in parallel.
+If the project has tracked unstaged edits when the hook starts, for example
+from an earlier hook, its fixes stay in the worktree for review.
 
 ### `priority`
 
@@ -1456,9 +1455,9 @@ Scope:
 - Numeric priorities and aliases can be mixed. Aliases resolve to their declared integer before scheduling.
 
 Hooks run in ascending priority order: **lower `priority` values run earlier**. Hooks that share the same `priority` value run concurrently, subject to `PREK_CONCURRENT_HOOKS`.
-During a commit, a hook that can [stage its fixes](#stage_fixed) runs alone even
-if other hooks share its priority. Other hooks in that group can still run
-together before or after it.
+During a commit, a hook that can [stage its fixes](#stage_fixed) runs alone
+within its project even if other hooks share its priority. Other hooks in that
+group can still run together before or after it.
 
 When `priority` is omitted, `prek` assigns an implicit value based on hook order.
 

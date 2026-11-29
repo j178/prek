@@ -1,4 +1,3 @@
-use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -37,14 +36,15 @@ pub(super) fn supports_current_commit() -> Result<bool> {
         && (parent == git_dir || same_file::is_same_file(parent, git_dir).unwrap_or(false)))
 }
 
-/// The scheduler runs this hook alone until its fixes have been staged.
+/// The scheduler runs this hook alone in its project until its fixes have been staged.
 pub(super) async fn run(
     hook: &Hook,
     matching: &[&Path],
     reporter: &HookRunReporter,
     execute: impl AsyncFn() -> Result<HookOutput>,
 ) -> Result<(HookOutput, RunChanges)> {
-    let before = Snapshot::read().await?;
+    let project = hook.project().path();
+    let before = Snapshot::read(project).await?;
     let mut output = execute().await?;
 
     let written = if let HookReport::Known { written, after } = &output.report {
@@ -59,24 +59,24 @@ pub(super) async fn run(
         None
     };
 
-    let after = Snapshot::read().await?;
+    let after = Snapshot::read(project).await?;
     if before.index != after.index {
         return Ok(review(output, "the hook changed the index itself"));
     }
-    if before.diff == after.diff {
+    if before.worktree == after.worktree {
         if output.report.modified() {
             return Ok(review(output, "no Git-visible fix"));
         }
         return Ok((output, RunChanges::Unchanged));
     }
-    if !before.diff.is_empty() {
+    if !before.worktree.is_empty() {
         return Ok(review(output, "there were already unstaged changes"));
     }
     if output.report == HookReport::Interrupted {
         return Ok(review(output, "the hook was interrupted"));
     }
 
-    let Some(patch) = after.patch_for(hook.project().path(), matching, written)? else {
+    let Some(patch) = after.patch_for(project, matching, written)? else {
         return Ok(review(
             output,
             "the changes are not confined to the hook's staged files",
@@ -95,7 +95,7 @@ pub(super) async fn run(
         output.output.extend_from_slice(&verification.output);
         output.exit_status = verification.exit_status;
 
-        if output.exit_status != 0 || Snapshot::read().await? != after {
+        if output.exit_status != 0 || Snapshot::read(project).await? != after {
             return Ok(review(
                 output,
                 "the verification run did not pass without further changes",
@@ -103,30 +103,24 @@ pub(super) async fn run(
         }
     }
 
-    stage(patch).await?;
+    git::stage_patch(patch)
+        .await
+        .context("Failed to stage hook fixes")?;
     Ok((output, RunChanges::Staged))
 }
 
 #[derive(PartialEq, Eq)]
 struct Snapshot {
-    index: String,
-    diff: Vec<u8>,
+    index: Vec<u8>,
+    worktree: Vec<u8>,
 }
 
 impl Snapshot {
-    async fn read() -> Result<Self> {
-        let index = git::write_tree()?;
-        // A user's diff.context may be zero. git apply needs context for interior hunks.
-        let diff = git::raw_diff_cmd()?
-            .current_dir(git::root()?)
-            .args(["--unified=3", "--binary", "--no-textconv", "--no-color"])
-            .args(["--src-prefix=a/", "--dst-prefix=b/"])
-            .args(["--submodule=short", "--ignore-submodules=none"])
-            .output()
-            .await?
-            .stdout;
-
-        Ok(Self { index, diff })
+    async fn read(project: &Path) -> Result<Self> {
+        Ok(Self {
+            index: git::staged_diff(project).await?,
+            worktree: git::worktree_patch(project).await?,
+        })
     }
 
     /// Validate paths from the very same diff that will be applied to the index.
@@ -147,7 +141,7 @@ impl Snapshot {
 
         // Git separates its NUL-delimited raw records from the binary patch with an empty field.
         let (raw, patch) = self
-            .diff
+            .worktree
             .split_once_str(b"\0\0")
             .context("Missing Git patch after raw diff")?;
         let root = git::root()?;
@@ -163,22 +157,6 @@ impl Snapshot {
         }
         Ok(Some(patch))
     }
-}
-
-/// Apply the inspected bytes, not a fresh read of the working files.
-async fn stage(bytes: &[u8]) -> Result<()> {
-    let mut file = tempfile::tempfile()?;
-    file.write_all(bytes)?;
-    file.rewind()?;
-
-    git::git_cmd()?
-        .current_dir(git::root()?)
-        .args(["apply", "--cached", "--whitespace=nowarn", "-p1", "-"])
-        .stdin(file)
-        .output()
-        .await
-        .context("Failed to stage hook fixes")?;
-    Ok(())
 }
 
 fn review(mut output: HookOutput, reason: &str) -> (HookOutput, RunChanges) {

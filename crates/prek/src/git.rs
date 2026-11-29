@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::io::{Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::str::Utf8Error;
@@ -10,6 +11,7 @@ use prek_consts::env_vars::{EnvVars, EnvVarsRead};
 use rustc_hash::FxHashSet;
 use same_file::is_same_file;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::RwLock;
 use tracing::{debug, instrument, warn};
 
 use crate::fs::{PathClean, path_from_bytes};
@@ -299,7 +301,7 @@ fn diff_files_cmd(include_deleted: bool) -> Result<Cmd, Error> {
     Ok(cmd)
 }
 
-pub(crate) fn raw_diff_cmd() -> Result<Cmd, Error> {
+fn raw_diff_cmd() -> Result<Cmd, Error> {
     let mut cmd = git_cmd()?;
     // Each record has one repository-relative path. Renames become independent
     // additions and deletions, regardless of Git's similarity heuristics.
@@ -583,12 +585,17 @@ async fn parse_merge_msg_for_conflicts() -> Result<Vec<PathBuf>> {
     Ok(conflicts)
 }
 
+// Projects share the repository's index. Worktree diffs may refresh its stat
+// cache, so they may run together, but not while prek applies a staged fix.
+static HOOK_INDEX: RwLock<()> = RwLock::const_new(());
+
 /// Return a patch for unstaged changes under the absolute directory `path`.
 ///
 /// File names are repository-relative by default, or relative to `path` when
 /// `diff.relative=true`. Git's patch prefixes are retained.
 #[instrument(level = "trace")]
 pub(crate) async fn diff_worktree(path: &Path) -> Result<Vec<u8>, Error> {
+    let _guard = HOOK_INDEX.read().await;
     let output = git_cmd()?
         .current_dir(path)
         .arg("diff")
@@ -617,6 +624,48 @@ pub(crate) async fn diff_worktree(path: &Path) -> Result<Vec<u8>, Error> {
         );
     }
     Ok(output.stdout)
+}
+
+/// Capture staged changes under `project` by mode, path and full object ID.
+pub(crate) async fn staged_diff(project: &Path) -> Result<Vec<u8>, Error> {
+    let output = raw_diff_cmd()?
+        .current_dir(project)
+        .args(["--cached", "--no-abbrev", "--ignore-submodules=none"])
+        .args(["--", "."])
+        .output()
+        .await?;
+    Ok(output.stdout)
+}
+
+/// Return repository-relative raw records and an applicable patch for one project.
+pub(crate) async fn worktree_patch(project: &Path) -> Result<Vec<u8>, Error> {
+    let _guard = HOOK_INDEX.read().await;
+    // A user's diff.context may be zero. git apply needs context for interior hunks.
+    let output = raw_diff_cmd()?
+        .current_dir(project)
+        .args(["--unified=3", "--binary", "--no-abbrev"])
+        .args(["--no-textconv", "--no-color"])
+        .args(["--src-prefix=a/", "--dst-prefix=b/"])
+        .args(["--submodule=short", "--ignore-submodules=none", "--", "."])
+        .output()
+        .await?;
+    Ok(output.stdout)
+}
+
+/// Stage the inspected patch, not a fresh read of the working files.
+pub(crate) async fn stage_patch(bytes: &[u8]) -> Result<()> {
+    let mut file = tempfile::tempfile()?;
+    file.write_all(bytes)?;
+    file.rewind()?;
+
+    let _guard = HOOK_INDEX.write().await;
+    git_cmd()?
+        .current_dir(root()?)
+        .args(["apply", "--cached", "--whitespace=nowarn", "-p1", "-"])
+        .stdin(file)
+        .output()
+        .await?;
+    Ok(())
 }
 
 /// Create a tree object from the current index.

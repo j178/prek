@@ -359,6 +359,63 @@ fn external_without_filenames() {
     assert_eq!(context.read("left/other.bin"), "fixed\0");
 }
 
+/// Right stages its fix while left's formatter is still running. Neither
+/// project should mistake the other's worktree or index changes for its own.
+#[test]
+fn sibling_can_stage_while_formatter_runs() {
+    let context = TestEnv::new()
+        .with_workspace(
+            ["left", "right"],
+            indoc::indoc! {r"
+                repos:
+                  - repo: local
+                    hooks:
+                      - id: format
+                        name: format
+                        language: system
+                        entry: python3 ../format.py
+                        files: ^input$
+                        stage_fixed: true
+            "},
+        )
+        .with_file("left/input", "left")
+        .with_file("right/input", "right")
+        .with_file(
+            "format.py",
+            indoc::indoc! {r"
+                from pathlib import Path
+                import subprocess
+                import time
+
+                Path('input').write_bytes(b'fixed')
+                deadline = time.monotonic() + 10
+                while True:
+                    if Path.cwd().name == 'left':
+                        other = subprocess.check_output(['git', 'show', ':right/input'], cwd='..')
+                    else:
+                        other = Path('../left/input').read_bytes()
+                    if other == b'fixed':
+                        break
+                    if time.monotonic() >= deadline:
+                        raise SystemExit('timed out waiting for the sibling formatter')
+                    time.sleep(0.02)
+            "},
+        )
+        .init_git();
+    context.install().assert().success();
+
+    context
+        .git()
+        .command()
+        .args(["commit", "-m", "fix both projects"])
+        .env("PREK_CONCURRENT_HOOKS", "2")
+        .env_remove("PREK_NO_CONCURRENCY")
+        .assert()
+        .success();
+    assert_blob(&context, "HEAD:left/input", "fixed");
+    assert_blob(&context, "HEAD:right/input", "fixed");
+}
+
 /// A pathspec commit uses a second index. Falling back must not leave a
 /// reverse staged diff or accidentally complete that commit.
 #[test]

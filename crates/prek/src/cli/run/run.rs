@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use asyncband::semaphore::Semaphore;
+use futures_util::TryStreamExt;
+use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
-use futures_util::{StreamExt, TryStreamExt};
 use owo_colors::OwoColorize;
 use prek_consts::env_vars::{EnvVars, EnvVarsRead};
 use prek_identify::{TagSet, tags_from_path};
@@ -744,31 +745,20 @@ impl HookRunner<'_> {
         clean_baseline: bool,
     ) -> Result<Vec<ProjectRunResult<'project>>> {
         let semaphore = Rc::new(Semaphore::new(*HOOK_CONCURRENCY));
-        // A formatter can change files outside its project. Isolate projects
-        // during auto-staging so no sibling's writes can enter its patch.
-        let concurrency = if self.stage_fixes {
-            1
-        } else {
-            project_runs.len()
-        };
-        let mut results: Vec<_> = futures_util::stream::iter(project_runs.into_iter().enumerate())
-            .map(|(idx, project_run)| {
-                let semaphore = Rc::clone(&semaphore);
-                async move {
-                    let result = self
-                        .run_project(project_run, input, file_index, clean_baseline, semaphore)
-                        .await?;
-                    self.report.on_project_complete(&result);
-                    anyhow::Ok((idx, result))
-                }
-            })
-            .buffer_unordered(concurrency)
-            .try_collect()
-            .await?;
+        let runs = project_runs.into_iter().map(|project_run| {
+            let semaphore = Rc::clone(&semaphore);
+            async move {
+                let result = self
+                    .run_project(project_run, input, file_index, clean_baseline, semaphore)
+                    .await?;
+                self.report.on_project_complete(&result);
+                Ok(result)
+            }
+        });
 
-        // Surface errors as soon as they occur, but keep successful reports in project order.
-        results.sort_unstable_by_key(|(idx, _)| *idx);
-        Ok(results.into_iter().map(|(_, result)| result).collect())
+        // Keep reports in project order. Even on error, let siblings finish
+        // staging before the caller restores unstaged edits.
+        join_all(runs).await.into_iter().collect()
     }
 
     async fn run_project<'project, 'paths>(
@@ -786,12 +776,7 @@ impl HookRunner<'_> {
             project_input.len()
         );
 
-        // Only the start of a parallel depth level has a shared clean baseline.
-        // A serial project can inherit worktree edits from an earlier sibling.
-        let mut diff_tracker = DiffTracker::new(
-            project_run.project.path(),
-            clean_baseline && !self.stage_fixes,
-        );
+        let mut diff_tracker = DiffTracker::new(project_run.project.path(), clean_baseline);
 
         let mut groups = Vec::new();
         let mut stop_after_level = false;
