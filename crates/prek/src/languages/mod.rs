@@ -42,7 +42,6 @@ mod python;
 mod r;
 mod ruby;
 mod rust;
-mod script;
 mod swift;
 mod system;
 pub(crate) mod version;
@@ -88,7 +87,7 @@ trait LanguageBackend: Sync {
         environment: &ExecutionEnvironment,
     ) -> Result<PreparedHookEntry> {
         hook.entry
-            .resolve(None, environment.path(hook), hook.work_dir(), store)
+            .resolve(environment.path(hook), hook.work_dir(), store)
     }
 
     /// Applies asynchronous or working-directory-dependent changes to `environment`.
@@ -300,9 +299,8 @@ impl Language {
             Self::R => &r::R,
             Self::Ruby => &ruby::Ruby,
             Self::Rust => &rust::Rust,
-            Self::Script => &script::Script,
             Self::Swift => &swift::Swift,
-            Self::System => &system::System,
+            Self::Script | Self::System => &system::System,
         }
     }
 

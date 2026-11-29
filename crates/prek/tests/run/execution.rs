@@ -346,7 +346,7 @@ fn local_python_hook() {
     ");
 }
 
-/// An invalid command can be listed, and reports its quoting error when run.
+/// Listing hooks reports malformed quoting during initialization.
 #[test]
 fn invalid_entry() {
     let context = TestEnv::new()
@@ -361,22 +361,13 @@ fn invalid_entry() {
     "#})
         .init_git();
 
-    cmd_snapshot!(context, context.list(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    .:entry
-
-    ----- stderr -----
-    ");
-
-    cmd_snapshot!(context, context.run(), @r#"
+    cmd_snapshot!(context, context.list(), @r#"
     success: false
     exit_code: 2
     ----- stdout -----
 
     ----- stderr -----
-    error: Failed to run hook `entry`
+    error: Failed to init hooks
       caused by: Invalid hook `entry`
       caused by: Failed to parse entry `"` as commands
     "#);
@@ -548,7 +539,7 @@ fn system_language_version() {
     "#);
 }
 
-/// Tests that empty `entry` field.
+/// An empty command fails hook initialization.
 #[test]
 fn empty_entry() {
     let context = TestEnv::new()
@@ -564,14 +555,13 @@ fn empty_entry() {
        "})
         .init_git();
 
-    // Go and Node can't be found, `system` must fail.
-    cmd_snapshot!(context, context.run(), @r"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 2
     ----- stdout -----
 
     ----- stderr -----
-    error: Failed to run hook `local`
+    error: Failed to init hooks
       caused by: Invalid hook `local`
       caused by: Failed to parse entry: entry is empty
     ");

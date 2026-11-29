@@ -21,7 +21,7 @@ use crate::config::{
     self, BuiltinHook, Config, FilePattern, HookOptions, Language, LocalHook, ManifestHook,
     MetaHook, PassFilenames, RemoteHook, Stages, read_manifest,
 };
-use crate::hook_entry::{HookEntry, expand_arg};
+use crate::hook_entry::{HookEntry, expand_arg, parse_command};
 use crate::hooks::{self, BuiltinHooks, FileReadCache, HookOutput, MetaHooks};
 use crate::languages::version::LanguageRequest;
 use crate::languages::{ShellSupport, extract_metadata};
@@ -599,7 +599,14 @@ impl Hook {
             (None, HookImpl::Meta(_) | HookImpl::Language(Language::Fail | Language::Pygrep)) => {
                 HookEntry::Literal(raw_entry)
             }
-            (None, _) => HookEntry::command(&id, &raw_entry, expand),
+            (None, _) => {
+                let mut argv =
+                    parse_command(&raw_entry, expand).map_err(|error| hook_error(&id, error))?;
+                if matches!(implementation, HookImpl::Language(Language::Script)) {
+                    argv[0] = hook_repo.join(&argv[0]).into_os_string();
+                }
+                HookEntry::Argv(argv)
+            }
         };
 
         let mut hook = Self {

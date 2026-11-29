@@ -1,8 +1,8 @@
 use std::ffi::{OsStr, OsString};
 use std::ops::Deref;
 use std::path::Path;
-use std::sync::Arc;
 
+use anyhow::Context;
 use tempfile::TempDir;
 
 use crate::config::Shell;
@@ -30,6 +30,18 @@ pub(crate) fn expand_arg(arg: String, hook_repo: &Path, config_dir: &Path) -> Os
     }
     expanded.push(&arg[end..]);
     expanded
+}
+
+pub(crate) fn parse_command(
+    entry: &str,
+    expand: impl FnMut(String) -> OsString,
+) -> anyhow::Result<Vec<OsString>> {
+    let words = shlex::split(entry)
+        .with_context(|| format!("Failed to parse entry `{entry}` as commands"))?;
+    if words.is_empty() {
+        anyhow::bail!("Failed to parse entry: entry is empty");
+    }
+    Ok(words.into_iter().map(expand).collect())
 }
 
 #[derive(Debug)]
@@ -68,36 +80,19 @@ impl Deref for PreparedHookEntry {
 
 #[derive(Debug, Clone)]
 pub(crate) enum HookEntry {
-    // Commands such as `prek list` can use a hook without executing its entry.
-    Argv(Result<Vec<OsString>, Arc<Error>>),
+    Argv(Vec<OsString>),
     Literal(String),
     Shell(ShellHookEntry),
 }
 
 impl HookEntry {
-    pub(crate) fn command(hook: &str, entry: &str, expand: impl FnMut(String) -> OsString) -> Self {
-        let mut words = shlex::Shlex::new(entry);
-        let argv: Vec<_> = words.by_ref().map(expand).collect();
-        let error = if words.had_error {
-            anyhow::anyhow!("Failed to parse entry `{entry}` as commands")
-        } else if argv.is_empty() {
-            anyhow::anyhow!("Failed to parse entry: entry is empty")
-        } else {
-            return Self::Argv(Ok(argv));
-        };
-        Self::Argv(Err(Arc::new(Error::Hook {
-            hook: hook.to_owned(),
-            error,
-        })))
-    }
-
     pub(crate) fn shell(hook: String, entry: String, shell: Shell) -> Self {
         Self::Shell(ShellHookEntry { hook, entry, shell })
     }
 
     pub(crate) fn argv(&self) -> anyhow::Result<&[OsString]> {
         match self {
-            Self::Argv(argv) => Ok(argv.as_deref().map_err(Arc::clone)?),
+            Self::Argv(argv) => Ok(argv),
             _ => anyhow::bail!("Expected a command entry"),
         }
     }
@@ -109,11 +104,9 @@ impl HookEntry {
         }
     }
 
-    /// Resolve the executable in the hook environment. For `language: script`,
-    /// the executable path is relative to the hook repository.
+    /// Resolve the executable in the hook environment.
     pub(crate) fn resolve(
         &self,
-        script_dir: Option<&Path>,
         env_path: Option<&OsStr>,
         cwd: &Path,
         store: &Store,
@@ -121,13 +114,8 @@ impl HookEntry {
         if let Self::Shell(entry) = self {
             return Ok(entry.resolve(env_path, cwd, store)?);
         }
-        let mut argv = self.argv()?.to_vec();
-        if let Some(dir) = script_dir {
-            argv[0] = dir.join(&argv[0]).into_os_string();
-        }
-        Ok(PreparedHookEntry::argv(resolve_command(
-            argv, env_path, cwd,
-        )))
+        let argv = resolve_command(self.argv()?.to_vec(), env_path, cwd);
+        Ok(PreparedHookEntry::argv(argv))
     }
 }
 

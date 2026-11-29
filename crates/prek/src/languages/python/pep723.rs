@@ -135,12 +135,12 @@ impl Pep723Metadata {
 /// Effectively, we are implementing a new `python-script` language which works like `script`.
 /// But we don't want to introduce a new language just for this for now.
 pub(crate) async fn extract_pep723_metadata(hook: &mut Hook) -> Result<()> {
-    if matches!(hook.entry, HookEntry::Shell(_)) {
+    let HookEntry::Argv(argv) = &hook.entry else {
         trace!(
             "Skipping reading PEP 723 metadata for hook `{hook}` because `shell` treats `entry` as shell source",
         );
         return Ok(());
-    }
+    };
 
     if !hook.additional_dependencies.is_empty() {
         trace!(
@@ -151,7 +151,6 @@ pub(crate) async fn extract_pep723_metadata(hook: &mut Hook) -> Result<()> {
 
     let repo_path = hook.repo_path().unwrap_or(hook.work_dir());
 
-    let argv = hook.entry.argv()?;
     let file = repo_path.join(&argv[0]);
 
     let Some(metadata) = Pep723Metadata::read(&file).await? else {
