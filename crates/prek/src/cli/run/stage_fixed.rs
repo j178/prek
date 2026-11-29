@@ -30,10 +30,10 @@ pub(super) fn supports_current_commit() -> Result<bool> {
     };
     let git_dir = git::git_dir()?;
 
-    // Git replaces the index by renaming its lockfile. Two hard links to the
-    // same inode are different write destinations: compare the directory entry.
+    // Git reports a canonical git dir. Resolve directory aliases, not the
+    // index itself: Git replaces this name even if the file has hard links.
     Ok(active.ends_with("index")
-        && (parent == git_dir || same_file::is_same_file(parent, git_dir).unwrap_or(false)))
+        && (parent == git_dir || dunce::canonicalize(parent).is_ok_and(|dir| dir == git_dir)))
 }
 
 /// The scheduler runs this hook alone in its project until its fixes have been staged.
