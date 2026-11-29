@@ -17,8 +17,9 @@ case "$TARGET" in
     *-linux-*)
         linker_bin="$(rustc --print sysroot)/lib/rustlib/$(rustc --print host-tuple)/bin"
 
-        if [ "$TARGET" = powerpc64le-unknown-linux-gnu ]; then
-            # GCC 4.8 cannot use -fuse-ld=lld, so expose LLD as ld through -B.
+        if [ "$TARGET" = powerpc64le-unknown-linux-gnu ] ||
+            [ "$TARGET" = riscv64gc-unknown-linux-gnu ]; then
+            # GCC 4.8 (ppc64le) and 7.5 (riscv64) predate -fuse-ld=lld.
             lld_dir="$(mktemp -d)"
             ln -s "$linker_bin/rust-lld" "$lld_dir/ld"
             test -x "$lld_dir/ld"
