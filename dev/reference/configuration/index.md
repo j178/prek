@@ -848,7 +848,7 @@ If set, you can run the hook via either [`prek run <id>`](<https://prek.j178.dev
 
 ### `args`
 
-Extra arguments appended to the hook’s `entry`.
+Extra arguments appended to the hook’s `entry`. prek expands `{config_dir}` and `{hook_repo}` in each configured argument for all hooks. See [Hook path placeholders](<https://prek.j178.dev/dev/internals/index.md#hook-path-placeholders>).
 
 - Type: list of strings
 

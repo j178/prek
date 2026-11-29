@@ -49,7 +49,7 @@ See the [built-in hook reference](<https://prek.j178.dev/dev/reference/built-in-
 
 ## Use the automatic fast path
 
-For supported hooks from `https://github.com/pre-commit/pre-commit-hooks`, prek runs the built-in implementation automatically. Your existing remote config can stay compatible with upstream pre-commit. The `rev` field does not affect fast-path detection. It still selects the manifest that prek reads and the repository implementation used for fallback.
+For supported hooks from `https://github.com/pre-commit/pre-commit-hooks`, prek runs the built-in implementation automatically. Your existing remote config can stay compatible with upstream pre-commit. The `rev` field does not affect fast-path detection. It still selects the manifest that prek reads and the repository implementation used for fallback. If a hook specifies `shell`, prek runs its entry with that shell.
 
 ```toml
 [[repos]]

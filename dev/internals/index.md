@@ -94,7 +94,25 @@ Most languages use the direct command rules above, with their installed tools av
 
 The linked language sections describe the complete backend-specific behavior.
 
-### Referencing files from the hook repository
+### Hook path placeholders
+
+Every hook can use two prek-only placeholders in its configured `args`. They also work in any `entry` that is split into command arguments. Shell scripts, `fail` messages, and `pygrep` patterns keep their literal text.
+
+- `{config_dir}` is the absolute directory containing the project's prek configuration file. With `-c`, it is the directory of the specified config. In a workspace, each hook uses its own project's config.
+- `{hook_repo}` is the cached checkout of the pinned revision for a remote hook. For hooks without a checkout, it is the project directory.
+
+A shared config can pass its own rules to an upstream hook through `args`:
+
+.pre-commit-config.yaml
+
+```yaml
+repos:
+  - repo: https://github.com/priv-kweihmann/oelint-adv
+    rev: 9.10.3
+    hooks:
+      - id: oelint-adv
+        args: [--quiet, --rulefile, "{config_dir}/.oelint-rules.json"]
+```
 
 `language: script` already resolves its script path from the remote hook checkout:
 
@@ -128,10 +146,10 @@ For a command-style language, use the prek-only `{hook_repo}` placeholder when t
   entry: tool --config "{hook_repo}/config/default.toml"
 ```
 
-The placeholder is expanded independently inside each `entry` argument, after command-line splitting. Quote an `entry` that begins with `{hook_repo}` so YAML treats it as a string. For remote hooks it expands to the cached checkout; for local hooks it expands to the project directory. It does not change the working directory. Expansion applies only to direct command entries and `language: script`, not to `args`, filenames, `shell` source, or other backend-specific entry forms.
+prek expands each argument individually, so directories with spaces stay in one argument. Quote YAML strings that begin with a placeholder. With `shell`, the script receives expanded `args` as positional arguments. Filenames keep their literal values. Docker hooks receive host paths in both `entry` and `args`. The project is mounted at `/src` inside the container.
 
 > [!WARNING]
 >
 > **pre-commit compatibility**
 >
-> Upstream `pre-commit` passes the placeholder through literally. Published hooks that depend on it should declare an appropriate `minimum_prek_version`.
+> Upstream `pre-commit` passes these placeholders through literally. Published hooks that depend on them should declare an appropriate `minimum_prek_version`.
