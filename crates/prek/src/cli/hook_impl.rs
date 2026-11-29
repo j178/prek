@@ -339,15 +339,21 @@ async fn pre_push_run_options(
     {
         Some(remote_sha.to_string())
     } else {
-        // New refs, missing remote objects, and rebased force-pushes use the
-        // parent of the first remote-unknown commit to exclude upstream changes.
-        let ancestors = git::ancestors_not_in_remote(local_sha, remote_name).await?;
-        let Some(first_ancestor) = ancestors.first() else {
+        // Exclude commits already on the remote, including upstream changes in a rebased branch.
+        let output = git::git_cmd()?
+            .args(["rev-list", "--topo-order", "--parents", local_sha, "--not"])
+            .arg(format!("--remotes={remote_name}"))
+            .output()
+            .await?;
+
+        // Git lists children before parents. The last outgoing commit's first parent
+        // is the diff base. A root has no parent, so the hook checks the full tree.
+        let commits = str::from_utf8(&output.stdout)?;
+        let Some(oldest_outgoing) = commits.lines().next_back() else {
             return Ok(None);
         };
-        // A root commit has no parent, so the push has no diff base and checks the
-        // full tracked tree. Asking for the parent avoids walking the whole history.
-        git::parent_commit(first_ancestor).await?
+        let first_parent = oldest_outgoing.split_ascii_whitespace().nth(1);
+        first_parent.map(str::to_owned)
     };
 
     let mut run_args = RunOptions::default();
