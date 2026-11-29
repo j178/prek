@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::Result;
@@ -10,9 +10,9 @@ use crate::cli::run::HookRunReporter;
 use crate::config::{BuiltinHook, FilePattern, HookOptions, PassFilenames, Stage};
 use crate::hook::{Hook, HookEffect, Repo};
 use crate::hooks::{
-    FileReadCache, FixArgs, HookFuture, HookOutput, check_added_large_files, check_case_conflict,
-    check_commit_trailers, check_executables_have_shebangs, check_illegal_windows_names,
-    check_json, check_json5, check_jsonc, check_merge_conflict,
+    FileReadCache, FixArgs, FixMode, HookFuture, HookOutput, check_added_large_files,
+    check_case_conflict, check_commit_trailers, check_executables_have_shebangs,
+    check_illegal_windows_names, check_json, check_json5, check_jsonc, check_merge_conflict,
     check_shebang_scripts_are_executable, check_signed_commit, check_symlinks, check_toml,
     check_vcs_permalinks, check_xml, check_yaml, destroyed_symlinks, detect_private_key,
     file_contents_sorter, fix_byte_order_marker, fix_end_of_file, fix_trailing_whitespace,
@@ -233,19 +233,57 @@ impl BuiltinHooks {
             Self::MixedLineEnding => Box::pin(mixed_line_ending::run(hook, filenames)),
             Self::NoCommitToBranch => Box::pin(no_commit_to_branch::run(hook)),
             Self::NormalizeIndentation => Box::pin(normalize_indentation::run(hook, filenames)),
-            Self::PrettyFormatJson => Box::pin(pretty_format_json::run(hook, filenames)),
-            Self::ReplacePattern => Box::pin(replace_pattern::run(hook, filenames)),
+            Self::PrettyFormatJson => Box::pin(pretty_format_json::run(
+                hook,
+                filenames,
+                FixMode::AsConfigured,
+            )),
+            Self::ReplacePattern => {
+                Box::pin(replace_pattern::run(hook, filenames, FixMode::AsConfigured))
+            }
             Self::RequireFilenamePattern => Box::pin(std::future::ready(
                 pattern::require_filename_pattern(hook, filenames),
             )),
             Self::RequirePattern => Box::pin(pattern::require_pattern(hook, filenames, cache)),
             Self::RequirementsTxtFixer => Box::pin(requirements_txt_fixer::run(hook, filenames)),
-            Self::TrailingWhitespace => Box::pin(fix_trailing_whitespace::run(hook, filenames)),
+            Self::TrailingWhitespace => Box::pin(fix_trailing_whitespace::run(
+                hook,
+                filenames,
+                FixMode::AsConfigured,
+            )),
         };
         let result = future.await;
         reporter.on_run_complete(progress);
         result
     }
+}
+
+/// Only fixers that request `CheckWritten` can be invoked here. Never fall back
+/// to an ordinary hook run: it could apply an expanding replacement twice.
+pub(crate) async fn check_fixes(
+    hook: &Hook,
+    written: &[PathBuf],
+    reporter: &HookRunReporter,
+) -> Result<HookOutput> {
+    let files: Vec<_> = written.iter().map(PathBuf::as_path).collect();
+    let check: HookFuture<'_> = match hook.builtin() {
+        Some(BuiltinHooks::PrettyFormatJson) => {
+            Box::pin(pretty_format_json::run(hook, &files, FixMode::CheckOnly))
+        }
+        Some(BuiltinHooks::ReplacePattern) => {
+            Box::pin(replace_pattern::run(hook, &files, FixMode::CheckOnly))
+        }
+        Some(BuiltinHooks::TrailingWhitespace) => Box::pin(fix_trailing_whitespace::run(
+            hook,
+            &files,
+            FixMode::CheckOnly,
+        )),
+        _ => anyhow::bail!("Hook `{hook}` did not provide a read-only fix check"),
+    };
+    let progress = reporter.on_run_start(hook, files.len());
+    let result = check.await;
+    reporter.on_run_complete(progress);
+    result
 }
 
 impl BuiltinHook {
@@ -582,15 +620,9 @@ impl BuiltinHook {
             ),
         };
 
-        let id = hook_id.as_ref();
-        let entry = match hook_id {
-            BuiltinHooks::TrailingWhitespace => "trailing-whitespace-fixer",
-            _ => id,
-        };
         Ok(Self {
             id: id.to_owned(),
             name: name.to_owned(),
-            entry: entry.to_owned(),
             priority: None,
             stage_fixed: false,
             groups: None,

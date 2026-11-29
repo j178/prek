@@ -6,7 +6,7 @@ use clap::Parser;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use crate::hook::Hook;
-pub(crate) use crate::hooks::builtin::BuiltinHooks;
+pub(crate) use crate::hooks::builtin::{BuiltinHooks, check_fixes};
 pub(crate) use crate::hooks::file_cache::FileReadCache;
 pub(crate) use crate::hooks::meta::MetaHooks;
 pub(crate) use crate::hooks::remote::remote_hook_effect;
@@ -50,16 +50,25 @@ mod shebangs;
 // Erase hook implementation futures before awaiting them so dispatchers have one suspension point.
 type HookFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<HookOutput>> + 'a>>;
 
-/// Whether this implementation can certify the files it left behind.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FixMode {
+    AsConfigured,
+    CheckOnly,
+}
+
+/// The strongest requirement across all files determines whether a fix can be staged.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum AfterRun {
     Satisfied,
+    /// Checking the reported files is sufficient; no other inputs are needed.
+    CheckWritten,
     NeedsReview,
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum HookReport {
-    Native {
+    /// The hook knows which files it wrote and whether its work is complete.
+    Known {
         written: Vec<PathBuf>,
         after: AfterRun,
     },
@@ -69,7 +78,7 @@ pub(crate) enum HookReport {
 
 impl HookReport {
     pub(crate) fn modified(&self) -> bool {
-        matches!(self, Self::Native { written, .. } if !written.is_empty())
+        matches!(self, Self::Known { written, .. } if !written.is_empty())
     }
 }
 
@@ -90,7 +99,7 @@ impl HookOutput {
         Self {
             exit_status,
             output,
-            report: HookReport::Native {
+            report: HookReport::Known {
                 written: Vec::new(),
                 after,
             },
@@ -101,7 +110,7 @@ impl HookOutput {
         Self {
             exit_status: 1,
             output,
-            report: HookReport::Native {
+            report: HookReport::Known {
                 written: vec![path.to_path_buf()],
                 after,
             },
@@ -129,16 +138,14 @@ impl HookOutput {
         self.output.extend(other.output);
         match (&mut self.report, other.report) {
             (
-                HookReport::Native { written, after },
-                HookReport::Native {
+                HookReport::Known { written, after },
+                HookReport::Known {
                     written: paths,
                     after: result,
                 },
             ) => {
                 written.extend(paths);
-                if result == AfterRun::NeedsReview {
-                    *after = result;
-                }
+                *after = (*after).max(result);
             }
             (HookReport::Interrupted, _) | (_, HookReport::Interrupted) => {
                 self.report = HookReport::Interrupted;

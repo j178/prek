@@ -1409,11 +1409,20 @@ Set `stage_fixed = true` on a formatter to include its fixes in the current
 commit without running `git add` and `git commit` again. It defaults to
 `false` and is only read from the project's hook configuration.
 
+!!! note "prek-only"
+
+    Upstream `pre-commit` does not support `stage_fixed`.
+
 ```toml
 [[repos]]
 repo = "builtin"
 hooks = [{ id = "end-of-file-fixer", stage_fixed = true }]
 ```
+
+If the hook makes eligible changes and exits nonzero, prek runs it once more.
+The second run must pass without further edits. Builtins that can confirm a fix
+skip this second run; those that need verification check without writing again.
+If a later hook fails, the commit stops but the accepted fixes stay staged.
 
 Only the installed Git `pre-commit` hook can stage fixes. Manual runs, commits
 completing an in-progress merge, and commits with a temporary index (such as
@@ -1427,11 +1436,6 @@ time. Ordinary checks within a project can still run in parallel. Each opted-in
 hook runs alone and can stage changes only to its matching staged files. If it
 starts with tracked unstaged edits, for example from an earlier hook, its fixes
 stay in the worktree for review.
-
-Builtin hooks report whether they resolved every finding. If an external hook
-changes files and exits nonzero, prek runs it once more: it must pass without
-further edits. A subsequent failing check still blocks the commit; fixes
-already staged remain in the index.
 
 ### `priority`
 
@@ -1452,6 +1456,9 @@ Scope:
 - Numeric priorities and aliases can be mixed. Aliases resolve to their declared integer before scheduling.
 
 Hooks run in ascending priority order: **lower `priority` values run earlier**. Hooks that share the same `priority` value run concurrently, subject to `PREK_CONCURRENT_HOOKS`.
+During a commit, a hook that can [stage its fixes](#stage_fixed) runs alone even
+if other hooks share its priority. Other hooks in that group can still run
+together before or after it.
 
 When `priority` is omitted, `prek` assigns an implicit value based on hook order.
 

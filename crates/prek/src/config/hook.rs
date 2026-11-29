@@ -906,8 +906,6 @@ pub(crate) struct BuiltinHook {
     ///
     /// This is populated from the predefined builtin hook definition.
     pub name: String,
-    /// The command to run. It can contain arguments that will not be overridden.
-    pub entry: String,
     /// Priority used by the scheduler to determine ordering and concurrency.
     /// Hooks with the same priority can run in parallel.
     pub priority: Option<Priority>,

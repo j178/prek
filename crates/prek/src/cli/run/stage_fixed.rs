@@ -6,10 +6,12 @@ use bstr::ByteSlice;
 use prek_consts::env_vars::{EnvVars, EnvVarsRead};
 use rustc_hash::FxHashSet;
 
-use super::run::RunChanges;
+use super::HookRunReporter;
+use super::diff::RunChanges;
 use crate::fs::CWD;
 use crate::git;
-use crate::hooks::{AfterRun, HookOutput, HookReport};
+use crate::hook::Hook;
+use crate::hooks::{self, AfterRun, HookOutput, HookReport};
 
 pub(super) fn supports_current_commit() -> Result<bool> {
     // A merge can select paths from MERGE_MSG that aren't in the staged diff.
@@ -37,14 +39,15 @@ pub(super) fn supports_current_commit() -> Result<bool> {
 
 /// The scheduler runs this hook alone until its fixes have been staged.
 pub(super) async fn run(
-    project: &Path,
+    hook: &Hook,
     matching: &[&Path],
+    reporter: &HookRunReporter,
     execute: impl AsyncFn() -> Result<HookOutput>,
 ) -> Result<(HookOutput, RunChanges)> {
     let before = Snapshot::read().await?;
     let mut output = execute().await?;
 
-    let written = if let HookReport::Native { written, after } = &output.report {
+    let written = if let HookReport::Known { written, after } = &output.report {
         if written.is_empty() {
             return Ok((output, RunChanges::Unchanged));
         }
@@ -73,15 +76,22 @@ pub(super) async fn run(
         return Ok(review(output, "the hook was interrupted"));
     }
 
-    let Some(patch) = after.patch_for(project, matching, written)? else {
+    let Some(patch) = after.patch_for(hook.project().path(), matching, written)? else {
         return Ok(review(
             output,
             "the changes are not confined to the hook's staged files",
         ));
     };
 
-    if output.report == HookReport::ExitCode && output.exit_status != 0 {
-        let verification = execute().await?;
+    let verification = match &output.report {
+        HookReport::Known {
+            written,
+            after: AfterRun::CheckWritten,
+        } => Some(hooks::check_fixes(hook, written, reporter).await?),
+        HookReport::ExitCode if output.exit_status != 0 => Some(execute().await?),
+        _ => None,
+    };
+    if let Some(verification) = verification {
         output.output.extend_from_slice(&verification.output);
         output.exit_status = verification.exit_status;
 
@@ -106,9 +116,10 @@ struct Snapshot {
 impl Snapshot {
     async fn read() -> Result<Self> {
         let index = git::write_tree()?;
+        // A user's diff.context may be zero. git apply needs context for interior hunks.
         let diff = git::raw_diff_cmd()?
             .current_dir(git::root()?)
-            .args(["--patch", "--binary", "--no-textconv", "--no-color"])
+            .args(["--unified=3", "--binary", "--no-textconv", "--no-color"])
             .args(["--src-prefix=a/", "--dst-prefix=b/"])
             .args(["--submodule=short", "--ignore-submodules=none"])
             .output()

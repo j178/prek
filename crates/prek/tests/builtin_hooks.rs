@@ -4303,21 +4303,16 @@ fn check_illegal_windows_names() {
 /// Test that builtin hooks work correctly even when a system-wide binary with the
 /// same name exists on PATH (regression test for <https://github.com/j178/prek/issues/1412>).
 ///
-/// When pre-commit-hooks is installed system-wide via pip, binaries like
-/// `trailing-whitespace-fixer` are placed in PATH. These binaries have shebangs
-/// (e.g., `#!/usr/bin/python3`). Before the fix, `resolve(None)` would find these
-/// binaries, parse their shebangs, and corrupt argument parsing.
+/// A binary's shebang must not become part of the builtin's argument list.
 #[test]
 #[cfg(unix)]
 fn builtin_hooks_ignore_system_path_binaries() -> Result<()> {
     let context = TestEnv::new().init_git();
 
-    // Create a fake "trailing-whitespace-fixer" binary with a shebang in a temp dir.
-    // This simulates `pip install pre-commit-hooks` which places such binaries in PATH.
     let fake_bin_dir = context.home_dir().child("fake_bin");
     fake_bin_dir.create_dir_all()?;
 
-    let fake_binary = fake_bin_dir.child("trailing-whitespace-fixer");
+    let fake_binary = fake_bin_dir.child("trailing-whitespace");
     fake_binary.write_str("#!/usr/bin/python3\n# fake binary\n")?;
     fs_err::set_permissions(fake_binary.path(), std::fs::Permissions::from_mode(0o755))?;
 
@@ -4338,10 +4333,6 @@ fn builtin_hooks_ignore_system_path_binaries() -> Result<()> {
     new_path.push(":");
     new_path.push(&original_path);
 
-    // Run prek with the modified PATH.
-    // Before the fix: this would fail with a clap argument parsing error like:
-    //   "unexpected argument '/path/to/trailing-whitespace-fixer' found"
-    // After the fix: this should pass because builtin hooks use split() not resolve(None).
     cmd_snapshot!(context, context.run().env("PATH", new_path), @r"
     success: false
     exit_code: 1

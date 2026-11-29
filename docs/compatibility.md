@@ -62,6 +62,7 @@ They work in both YAML and TOML, but they only matter for compatibility if you s
     - [`env`](reference/configuration.md#prek-only-env)
     - [`shell`](reference/configuration.md#shell)
     - [`priority`](reference/configuration.md#prek-only-priority)
+    - [`stage_fixed`](reference/configuration.md#stage_fixed)
     - [`minimum_prek_version`](reference/configuration.md#prek-only-minimum-prek-version-hook)
     - [`groups`](reference/configuration.md#groups)
     - [A positive integer for `pass_filenames`](reference/configuration.md#pass_filenames)

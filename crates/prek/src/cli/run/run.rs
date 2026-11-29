@@ -17,7 +17,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 use tracing::{debug, error, trace};
 
 use crate::cli::reporter::HookInitReporter;
-use crate::cli::run::diff::DiffTracker;
+use crate::cli::run::diff::{DiffTracker, RunChanges};
 use crate::cli::run::filter::{RunInputMode, stage_uses_message_file_input};
 use crate::cli::run::install::install_hooks;
 use crate::cli::run::stash::{RestoreOutcome, WorktreeStash};
@@ -788,11 +788,10 @@ impl HookRunner<'_> {
 
         // Only the start of a parallel depth level has a shared clean baseline.
         // A serial project can inherit worktree edits from an earlier sibling.
-        let mut diff_tracker = if clean_baseline && !self.stage_fixes {
-            DiffTracker::clean_baseline(project_run.project.path())
-        } else {
-            DiffTracker::unknown_baseline(project_run.project.path())
-        };
+        let mut diff_tracker = DiffTracker::new(
+            project_run.project.path(),
+            clean_baseline && !self.stage_fixes,
+        );
 
         let mut groups = Vec::new();
         let mut stop_after_level = false;
@@ -846,29 +845,10 @@ impl HookRunner<'_> {
             .run_priority_group(group_hooks, project_input, tag_cache, semaphore)
             .await?;
 
-        let known_modified_files = group_results
-            .iter()
-            .any(|result| result.changes == RunChanges::Modified);
-        let needs_diff = !known_modified_files
-            && group_results
-                .iter()
-                .any(|result| result.changes == RunChanges::Unknown);
-
-        let diff_detected_modifications = diff_tracker.changed_after_group(needs_diff).await?;
-        if known_modified_files
-            || group_results
-                .iter()
-                .any(|result| result.changes == RunChanges::Staged)
-        {
-            // A write to either the worktree or the index invalidates the cached comparison.
-            diff_tracker.invalidate();
-        }
-
-        let group_modified_files = known_modified_files || diff_detected_modifications;
-        Ok(PriorityGroupResult::new(
-            group_results,
-            group_modified_files,
-        ))
+        let modified = diff_tracker
+            .finish_group(group_results.iter().map(|result| result.changes))
+            .await?;
+        Ok(PriorityGroupResult::new(group_results, modified))
     }
 
     async fn run_priority_group(
@@ -890,7 +870,7 @@ impl HookRunner<'_> {
         let builtin_count = group_hooks
             .iter()
             .filter_map(HookPlan::as_run)
-            .filter(|hook| hook.uses_builtin())
+            .filter(|hook| hook.builtin().is_some())
             .take(2)
             .count();
         let cache = if workspace_read_only && builtin_count > 1 {
@@ -969,7 +949,7 @@ impl HookRunner<'_> {
             let execute =
                 || installed_hook.run(self.store, filenames, &self.report.progress, cache);
             if stage_fixes {
-                stage_fixed::run(installed_hook.project().path(), matching, execute)
+                stage_fixed::run(installed_hook, matching, &self.report.progress, execute)
                     .await
                     .with_context(|| format!("Failed to stage fixes for `{installed_hook}`"))?
             } else {
@@ -978,7 +958,7 @@ impl HookRunner<'_> {
                     .with_context(|| format!("Failed to run hook `{installed_hook}`"))?;
                 let changes = if output.report.modified() {
                     RunChanges::Modified
-                } else if !matches!(output.report, hooks::HookReport::Native { .. })
+                } else if !matches!(output.report, hooks::HookReport::Known { .. })
                     && !installed_hook.is_workspace_read_only()
                 {
                     RunChanges::Unknown
@@ -1224,14 +1204,6 @@ impl RunStatus {
     pub(super) fn is_skipped(self) -> bool {
         matches!(self, Self::Skipped(_))
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum RunChanges {
-    Unchanged,
-    Modified,
-    Unknown,
-    Staged,
 }
 
 pub(super) struct HookRunResult {

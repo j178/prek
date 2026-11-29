@@ -232,9 +232,10 @@ impl From<MetaHook> for HookSpec {
 impl From<BuiltinHook> for HookSpec {
     fn from(hook: BuiltinHook) -> Self {
         Self {
+            // Builtins dispatch by id. The argument parser uses it as argv[0].
+            entry: hook.id.clone(),
             id: hook.id,
             name: hook.name,
-            entry: hook.entry,
             language: Language::System,
             entry_overridden: false,
             language_overridden: false,
@@ -685,8 +686,11 @@ impl Hook {
         self.effect == HookEffect::ReadOnly
     }
 
-    pub(crate) fn uses_builtin(&self) -> bool {
-        matches!(self.implementation, HookImpl::Builtin(_))
+    pub(crate) fn builtin(&self) -> Option<BuiltinHooks> {
+        match self.implementation {
+            HookImpl::Builtin(builtin) => Some(builtin),
+            _ => None,
+        }
     }
 
     /// Native implementations report file changes directly, including writes by fixers.

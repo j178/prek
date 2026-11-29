@@ -92,33 +92,123 @@ repos:
     assert_eq!(context.read("a.json"), "{\n  \"v\": 1\n}\n");
 }
 
-/// Verification is a read-only decision for native replacements: a rule that
-/// would expand its own output is neither staged nor applied a second time.
+/// Git's display settings must not break either patch: the hook fix goes into
+/// the index, and the user's unstaged edit returns to the worktree.
 #[test]
-fn non_idempotent_builtin() {
+fn patches_ignore_diff_display_settings() {
+    let context = TestEnv::new()
+        .with_config(
+            "repos: [{repo: builtin, hooks: [{id: trailing-whitespace, stage_fixed: true}]}]",
+        )
+        .with_file("doc.txt", "first\nmiddle  \nlast\n")
+        .with_file("notes.txt", "first\nstaged\nlast\n")
+        .init_git();
+    context.git().run(["config", "diff.context", "0"]);
+    context.git().run(["config", "diff.noprefix", "true"]);
+    context.install().assert().success();
+    context.write_file("notes.txt", "first\nmine\nlast\n");
+
+    context.git().commit("trim the middle line");
+    assert_blob(&context, "HEAD:doc.txt", "first\nmiddle\nlast\n");
+    assert_blob(&context, "HEAD:notes.txt", "first\nstaged\nlast\n");
+    assert_eq!(context.read("notes.txt"), "first\nmine\nlast\n");
+}
+
+/// A custom indent is written verbatim. It is harmless for a scalar, but can
+/// make a formatted array invalid JSON. Only the first fix belongs in a commit.
+#[test]
+fn custom_json_indent() {
     let context = TestEnv::new()
         .with_config(
             r"
 repos:
   - repo: builtin
     hooks:
-      - id: replace-pattern
-        args: ['a', 'aa']
-        files: ^doc\.txt$
+      - id: pretty-format-json
+        args: [--autofix, --indent=.]
         stage_fixed: true
 ",
         )
-        .with_file("doc.txt", "a\n")
+        .with_file("scalar.json", "1")
         .init_git();
     context.install().assert().success();
+    context.git().commit("format scalar");
+    assert_blob(&context, "HEAD:scalar.json", "1\n");
+
+    context.write_file("array.json", "[1]");
+    context.git().add("array.json");
     context
         .git()
         .command()
-        .args(["commit", "-m", "non-idempotent"])
+        .args(["commit", "-m", "format array"])
         .assert()
         .failure();
-    assert_blob(&context, ":doc.txt", "a\n");
-    assert_eq!(context.read("doc.txt"), "aa\n");
+    assert_blob(&context, ":array.json", "[1]");
+    assert_eq!(context.read("array.json"), "[\n.1\n]\n");
+}
+
+/// Some fixes expose further matches. Stage a fixed point, but never apply the
+/// next edit while verifying the first one.
+#[test]
+fn verify_written_files_without_rewriting_them() {
+    let markdown_dots = "[--chars=., --markdown-linebreak-ext=txt]";
+    for (id, args, input, fixed, can_commit) in [
+        (
+            "replace-pattern",
+            "['(?i)foo', 'foo']",
+            "FOO foo\n",
+            "foo foo\n",
+            true,
+        ),
+        ("replace-pattern", "['a', 'aa']", "a\n", "aa\n", false),
+        (
+            "trailing-whitespace",
+            markdown_dots,
+            "note...\n",
+            "note\n",
+            true,
+        ),
+        // Removing the final dot exposes a Markdown hard break. A second pass
+        // would preserve its two spaces and remove the dot before them.
+        (
+            "trailing-whitespace",
+            markdown_dots,
+            "note.  .\n",
+            "note.  \n",
+            false,
+        ),
+    ] {
+        let config = format!(
+            r"
+repos:
+  - repo: builtin
+    hooks:
+      - id: {id}
+        args: {args}
+        files: ^doc\.txt$
+        stage_fixed: true
+",
+        );
+        let context = TestEnv::new()
+            .with_config(config)
+            .with_file("doc.txt", input)
+            .init_git();
+        context.install().assert().success();
+
+        let commit = context
+            .git()
+            .command()
+            .args(["commit", "-m", "fix"])
+            .assert();
+        if can_commit {
+            commit.success();
+            assert_blob(&context, "HEAD:doc.txt", fixed);
+        } else {
+            commit.failure();
+            assert_blob(&context, ":doc.txt", input);
+        }
+        assert_eq!(context.read("doc.txt"), fixed);
+    }
 }
 
 /// Use the same unannotated executable for both exit-code conventions and a

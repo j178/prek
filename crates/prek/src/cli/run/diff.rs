@@ -1,68 +1,67 @@
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::git;
 
-/// Tracks project worktree changes across hook priority groups.
-pub(crate) struct DiffTracker<'a> {
-    path: &'a Path,
-    baseline: DiffBaseline,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunChanges {
+    Unchanged,
+    Modified,
+    Unknown,
+    Staged,
 }
 
-enum DiffBaseline {
-    Unknown,
-    Snapshot(Vec<u8>),
+/// Tracks project worktree changes across hook priority groups.
+pub(super) struct DiffTracker<'a> {
+    path: &'a Path,
+    /// None until the first comparison, or after a known write invalidates it.
+    baseline: Option<Vec<u8>>,
 }
 
 impl<'a> DiffTracker<'a> {
-    /// Creates a tracker for a worktree known to have no unstaged changes.
-    pub(crate) fn clean_baseline(path: &'a Path) -> Self {
-        Self {
-            path,
-            baseline: DiffBaseline::Snapshot(Vec::new()),
-        }
-    }
-
-    /// Creates a tracker whose initial worktree state is unknown.
-    pub(crate) fn unknown_baseline(path: &'a Path) -> Self {
-        Self {
-            path,
-            baseline: DiffBaseline::Unknown,
-        }
+    pub(super) fn new(path: &'a Path, clean: bool) -> Self {
+        let baseline = if clean { Some(Vec::new()) } else { None };
+        Self { path, baseline }
     }
 
     /// Captures an unknown baseline before a group that requires diff tracking.
-    pub(crate) async fn prepare_for_group(&mut self, track_changes: bool) -> Result<()> {
-        if track_changes && let DiffBaseline::Unknown = self.baseline {
-            self.baseline = DiffBaseline::Snapshot(git::diff_worktree(self.path).await?);
+    pub(super) async fn prepare_for_group(&mut self, track_changes: bool) -> Result<()> {
+        if track_changes && self.baseline.is_none() {
+            self.baseline = Some(git::diff_worktree(self.path).await?);
         }
         Ok(())
     }
 
-    /// Checks for worktree changes and advances the tracked baseline.
-    pub(crate) async fn changed_after_group(&mut self, track_changes: bool) -> Result<bool> {
-        if !track_changes {
+    /// Returns whether the group left changes for review.
+    pub(super) async fn finish_group(
+        &mut self,
+        changes: impl Iterator<Item = RunChanges>,
+    ) -> Result<bool> {
+        let mut needs_diff = false;
+        for change in changes {
+            match change {
+                RunChanges::Modified | RunChanges::Staged => {
+                    // A staged fix is alone in its group. Either write invalidates the baseline,
+                    // but only an unstaged one should fail the group.
+                    self.baseline = None;
+                    return Ok(change == RunChanges::Modified);
+                }
+                RunChanges::Unknown => needs_diff = true,
+                RunChanges::Unchanged => {}
+            }
+        }
+        if !needs_diff {
             return Ok(false);
         }
 
-        match &mut self.baseline {
-            DiffBaseline::Snapshot(prev_diff) => {
-                // One patch both detects changes and becomes the next baseline. A
-                // separate quiet check would repeat Git work whenever files are rewritten.
-                let curr_diff = git::diff_worktree(self.path).await?;
-                let modified = curr_diff != *prev_diff;
-                *prev_diff = curr_diff;
-                Ok(modified)
-            }
-            DiffBaseline::Unknown => {
-                unreachable!("diff baseline must be captured before hooks can modify files")
-            }
-        }
-    }
-
-    /// Discards the baseline after a hook reports a modification directly.
-    pub(crate) fn invalidate(&mut self) {
-        self.baseline = DiffBaseline::Unknown;
+        let previous = self
+            .baseline
+            .as_mut()
+            .context("Missing worktree baseline for hook group")?;
+        let current = git::diff_worktree(self.path).await?;
+        let modified = *previous != current;
+        *previous = current;
+        Ok(modified)
     }
 }
