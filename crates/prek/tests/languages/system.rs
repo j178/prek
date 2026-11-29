@@ -69,6 +69,7 @@ fn shell_runs_multiline_entry_as_one_script() {
     ");
 }
 
+/// The shell receives the expanded config path as one argument, followed by matching filenames.
 #[cfg(unix)]
 #[test]
 fn shell_entry_receives_hook_args_before_filenames() {
@@ -82,16 +83,16 @@ fn shell_entry_receives_hook_args_before_filenames() {
             language: system
             files: ^a\.txt$
             entry: |
+              value=$(cat "$1")
+              shift
               printf 'args:'
-              for value in "$@"; do
-                printf ' <%s>' "$value"
-              done
+              printf ' <%s>' "$value" "$@"
               printf '\n'
             shell: sh
-            args: [configured]
+            args: ["{config_dir}/hook message.txt"]
             verbose: true
     "#})
-        .with_file("a.txt", "a")
+        .with_files([("a.txt", "a"), ("hook message.txt", "configured")])
         .init_git();
 
     cmd_snapshot!(context, context.run(), @r"

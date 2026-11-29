@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fmt::{Display, Formatter};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use crate::config::{
     self, BuiltinHook, Config, FilePattern, HookOptions, Language, LocalHook, ManifestHook,
     MetaHook, PassFilenames, RemoteHook, Stages, read_manifest,
 };
-use crate::hook_entry::HookEntry;
+use crate::hook_entry::{HookEntry, expand_arg};
 use crate::hooks::{self, BuiltinHooks, FileReadCache, HookOutput, MetaHooks};
 use crate::languages::version::LanguageRequest;
 use crate::languages::{ShellSupport, extract_metadata};
@@ -494,7 +495,7 @@ pub(crate) struct Hook {
     pub types_or: TagSet,
     pub exclude_types: TagSet,
     pub additional_dependencies: Vec<String>,
-    pub args: Vec<String>,
+    pub args: Vec<OsString>,
     pub env: FxHashMap<String, String>,
     pub always_run: bool,
     pub fail_fast: bool,
@@ -585,7 +586,18 @@ impl Hook {
 
         let language_request = LanguageRequest::from_config(language, language_version.as_ref())
             .map_err(|error| hook_error(&id, error))?;
-        let entry = HookEntry::new(id.clone(), raw_entry, shell);
+        let config_dir = project
+            .config_file()
+            .parent()
+            .context("Configuration file must have a parent directory")
+            .map_err(|error| hook_error(&id, error))?;
+        let hook_repo = repo.path().unwrap_or(project.path());
+        let args = args
+            .unwrap_or_default()
+            .into_iter()
+            .map(|arg| expand_arg(arg, hook_repo, config_dir))
+            .collect();
+        let entry = HookEntry::new(id.clone(), raw_entry, shell, config_dir);
 
         let mut hook = Self {
             project,
@@ -603,7 +615,7 @@ impl Hook {
             types_or: types_or.unwrap_or_default(),
             exclude_types: exclude_types.unwrap_or_default(),
             additional_dependencies: additional_dependencies.unwrap_or_default(),
-            args: args.unwrap_or_default(),
+            args,
             env: env.unwrap_or_default(),
             always_run: always_run.unwrap_or(false),
             fail_fast: fail_fast.unwrap_or(false),

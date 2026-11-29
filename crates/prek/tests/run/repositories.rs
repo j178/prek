@@ -62,26 +62,28 @@ fn same_repo() {
     ");
 }
 
+/// A local hook can read a shared config file alongside a project file.
 #[test]
-fn hook_repo_placeholder_expands_to_local_project() {
+fn local_hook_path_placeholders() -> Result<()> {
     let context = TestEnv::new()
-        .with_config(indoc::indoc! {r#"
+        .with_file("project.txt", "expected")
+        .init_git();
+    let shared = context.home_dir().child("shared rules");
+    shared.child("rules.txt").write_str("expected")?;
+    let config = shared.child(".pre-commit-config.yaml");
+    config.write_str(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
               - id: hook-repo-local
                 name: local
                 language: system
-                entry: git -C "{hook_repo}" cat-file -e HEAD:hook-repo-marker
+                entry: git -C "{hook_repo}" diff --no-index "{config_dir}/rules.txt" project.txt
                 always_run: true
                 pass_filenames: false
-    "#})
-        .with_file("hook-repo-marker", "")
-        .init_git();
+    "#})?;
 
-    context.git().commit("Add local hook");
-
-    cmd_snapshot!(context, context.run(), @r#"
+    cmd_snapshot!(context, context.run().arg("-c").arg(config.path()), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -89,36 +91,41 @@ fn hook_repo_placeholder_expands_to_local_project() {
 
     ----- stderr -----
     "#);
+    Ok(())
 }
 
+/// Configured args locate both the shared rules and the pinned checkout using the upstream entry.
 #[test]
-fn hook_repo_placeholder_expands_to_remote_checkout() {
+fn remote_hook_path_placeholders() -> Result<()> {
     let context = TestEnv::new().init_git();
     let hook_repo = context
         .create_hook_repo(
             "hook-repo-placeholder",
-            indoc::indoc! {r#"
+            indoc::indoc! {r"
             - id: hook-repo-remote
               name: remote
               language: system
-              entry: git -C "{hook_repo}" cat-file -e HEAD:hook-repo-marker
+              entry: git diff --no-index
               always_run: true
               pass_filenames: false
-        "#},
+        "},
         )
-        .with_file("hook-repo-marker", "")
+        .with_file("upstream.txt", "expected")
         .build();
 
-    context.write_config(indoc::formatdoc! {r"
+    let shared = context.home_dir().child("shared rules");
+    shared.child("rules.txt").write_str("expected")?;
+    let config = shared.child(".pre-commit-config.yaml");
+    config.write_str(&indoc::formatdoc! {r"
         repos:
           - repo: '{}'
             rev: v1.0.0
             hooks:
               - id: hook-repo-remote
-    ", hook_repo});
-    context.git().add(".");
+                args: ['{{hook_repo}}/upstream.txt', '{{config_dir}}/rules.txt']
+    ", hook_repo})?;
 
-    cmd_snapshot!(context, context.run(), @r#"
+    cmd_snapshot!(context, context.run().arg("-c").arg(config.path()), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -126,6 +133,7 @@ fn hook_repo_placeholder_expands_to_remote_checkout() {
 
     ----- stderr -----
     "#);
+    Ok(())
 }
 
 /// Initialize a repo that does not exist.

@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -24,15 +25,15 @@ struct Args {
 }
 
 impl Args {
-    fn parse(args: &[String]) -> Result<Self> {
+    fn parse(args: &[OsString]) -> Result<Self> {
         let mut parsed = Args::default();
 
         for arg in args {
-            match arg.as_str() {
-                "--ignore-case" | "-i" => parsed.ignore_case = true,
-                "--multiline" => parsed.multiline = true,
-                "--negate" => parsed.negate = true,
-                _ => anyhow::bail!("Unknown argument: {arg}"),
+            match arg.to_str() {
+                Some("--ignore-case" | "-i") => parsed.ignore_case = true,
+                Some("--multiline") => parsed.multiline = true,
+                Some("--negate") => parsed.negate = true,
+                _ => anyhow::bail!("Unknown argument: {}", arg.display()),
             }
         }
 

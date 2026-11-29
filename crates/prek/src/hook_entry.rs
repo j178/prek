@@ -1,8 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use itertools::intersperse;
 use tempfile::TempDir;
 
 use crate::config::Shell;
@@ -10,23 +9,26 @@ use crate::hook::Error;
 use crate::languages::resolve_command;
 use crate::store::Store;
 
-const HOOK_REPO_PLACEHOLDER: &str = "{hook_repo}";
+pub(crate) fn expand_arg(arg: String, hook_repo: &Path, config_dir: &Path) -> OsString {
+    let paths = [("{hook_repo}", hook_repo), ("{config_dir}", config_dir)];
+    let mut expanded = OsString::new();
+    let mut end = 0;
 
-fn expand_placeholders(argv: &mut [OsString], repo_path: &Path) {
-    for arg in argv {
-        let Some(value) = arg.to_str() else {
-            continue;
-        };
-        if !value.contains(HOOK_REPO_PLACEHOLDER) {
-            continue;
+    // Scan only the original argument. An inserted directory name may contain a placeholder.
+    for (start, _) in arg.match_indices('{') {
+        let rest = &arg[start..];
+        if let Some((token, path)) = paths.iter().find(|(token, _)| rest.starts_with(token)) {
+            expanded.push(&arg[end..start]);
+            expanded.push(path);
+            end = start + token.len();
         }
-
-        *arg = intersperse(
-            value.split(HOOK_REPO_PLACEHOLDER).map(OsStr::new),
-            repo_path.as_os_str(),
-        )
-        .collect();
     }
+
+    if end == 0 {
+        return arg.into();
+    }
+    expanded.push(&arg[end..]);
+    expanded
 }
 
 #[derive(Debug)]
@@ -70,10 +72,19 @@ pub(crate) enum HookEntry {
 }
 
 impl HookEntry {
-    pub(crate) fn new(hook: String, entry: String, shell: Option<Shell>) -> Self {
+    pub(crate) fn new(
+        hook: String,
+        entry: String,
+        shell: Option<Shell>,
+        config_dir: &Path,
+    ) -> Self {
         match shell {
             Some(shell) => Self::Shell(ShellHookEntry { hook, entry, shell }),
-            None => Self::Argv(ArgvHookEntry { hook, entry }),
+            None => Self::Argv(ArgvHookEntry {
+                hook,
+                entry,
+                config_dir: config_dir.to_path_buf(),
+            }),
         }
     }
 
@@ -137,6 +148,7 @@ impl HookEntry {
 pub(crate) struct ArgvHookEntry {
     hook: String,
     entry: String,
+    config_dir: PathBuf,
 }
 
 impl ArgvHookEntry {
@@ -169,31 +181,30 @@ impl ArgvHookEntry {
 
     /// Split the entry into an argument vector.
     pub(crate) fn split(&self) -> Result<Vec<OsString>, Error> {
-        let splits = shlex::split(&self.entry).ok_or_else(|| Error::Hook {
-            hook: self.hook.clone(),
-            error: anyhow::anyhow!("Failed to parse entry `{}` as commands", self.entry),
-        })?;
-        if splits.is_empty() {
+        self.split_with(OsString::from)
+    }
+
+    /// Expand path placeholders after splitting so directories with spaces stay in one argument.
+    pub(crate) fn split_expanded(&self, repo_path: &Path) -> Result<Vec<OsString>, Error> {
+        self.split_with(|arg| expand_arg(arg, repo_path, &self.config_dir))
+    }
+
+    fn split_with(&self, convert: impl FnMut(String) -> OsString) -> Result<Vec<OsString>, Error> {
+        let mut words = shlex::Shlex::new(&self.entry);
+        let argv: Vec<_> = words.by_ref().map(convert).collect();
+        if words.had_error {
+            return Err(Error::Hook {
+                hook: self.hook.clone(),
+                error: anyhow::anyhow!("Failed to parse entry `{}` as commands", self.entry),
+            });
+        }
+        if argv.is_empty() {
             return Err(Error::Hook {
                 hook: self.hook.clone(),
                 error: anyhow::anyhow!("Failed to parse entry: entry is empty"),
             });
         }
-        Ok(splits.into_iter().map(OsString::from).collect())
-    }
-
-    /// Split the entry and expand `{hook_repo}` using `repo_path`.
-    pub(crate) fn split_expanded(&self, repo_path: &Path) -> Result<Vec<OsString>, Error> {
-        let mut argv = self.split()?;
-        expand_placeholders(&mut argv, repo_path);
         Ok(argv)
-    }
-
-    /// Split the entry and append `args`.
-    pub(crate) fn split_with_args(&self, args: &[String]) -> Result<Vec<OsString>, Error> {
-        let mut split = self.split()?;
-        split.extend(args.iter().map(OsString::from));
-        Ok(split)
     }
 
     /// Get the original entry string.
@@ -295,25 +306,18 @@ fn cmd_argv(script: OsString) -> Vec<OsString> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
     use std::path::Path;
 
-    use super::expand_placeholders;
+    use super::expand_arg;
 
+    /// Paths inserted for one placeholder must stay literal when another placeholder follows it.
     #[test]
-    fn expand_placeholders_replaces_hook_repo() {
-        let repo_path = Path::new("hook repo");
-        let mut argv = vec![
-            OsString::from("tool"),
-            OsString::from("--config={hook_repo}/path with spaces/config.toml"),
-        ];
-
-        let mut config_arg = OsString::from("--config=");
-        config_arg.push(repo_path);
-        config_arg.push("/path with spaces/config.toml");
-
-        expand_placeholders(&mut argv, repo_path);
-
-        assert_eq!(argv, vec![OsString::from("tool"), config_arg]);
+    fn expansion_preserves_placeholders_in_directory_names() {
+        let arg = expand_arg(
+            "--paths={hook_repo}:{config_dir}:{unknown}".to_owned(),
+            Path::new("my {config_dir}"),
+            Path::new("{hook_repo}"),
+        );
+        assert_eq!(arg, "--paths=my {config_dir}:{hook_repo}:{unknown}");
     }
 }
