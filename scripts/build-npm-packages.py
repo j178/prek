@@ -123,6 +123,15 @@ PLATFORMS = (
         cpu=["arm64"],
     ),
     PlatformSpec(
+        rust_target="riscv64gc-unknown-linux-gnu",
+        package_name="@j178/prek-linux-riscv64-gnu",
+        archive_file="prek-riscv64gc-unknown-linux-gnu.tar.gz",
+        binary_name="prek",
+        os=["linux"],
+        cpu=["riscv64"],
+        libc="glibc",
+    ),
+    PlatformSpec(
         rust_target="x86_64-unknown-linux-gnu",
         package_name="@j178/prek-linux-x64-gnu",
         archive_file="prek-x86_64-unknown-linux-gnu.tar.gz",

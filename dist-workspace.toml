@@ -33,8 +33,8 @@ targets = [
   "aarch64-unknown-linux-gnu",
   "aarch64-unknown-linux-musl",
   "aarch64-pc-windows-msvc",
-  "riscv64-unknown-linux-gnu",
   "powerpc64le-unknown-linux-gnu",
+  "riscv64gc-unknown-linux-gnu",
   "x86_64-apple-darwin",
   "x86_64-unknown-linux-gnu",
   "x86_64-unknown-linux-musl",
@@ -60,7 +60,7 @@ install-path = ["$XDG_BIN_HOME/", "$XDG_DATA_HOME/../bin", "~/.local/bin"]
 [dist.min-glibc-version]
 # Match the manylinux baselines used by the custom build jobs.
 aarch64-unknown-linux-gnu = "2.28"
-riscv64-unknown-linux-gnu = "2.29"
+riscv64gc-unknown-linux-gnu = "2.31"
 "*" = "2.17"
 
 [dist.github-custom-runners]

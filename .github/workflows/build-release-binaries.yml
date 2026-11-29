@@ -52,7 +52,7 @@ jobs:
   native:
     name: ${{ matrix.platform.target }}
     runs-on: ${{ matrix.platform.runner }}
-    timeout-minutes: 100
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -63,9 +63,6 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
             manylinux: "2_28"
-          - target: riscv64gc-unknown-linux-gnu
-            runner: ubuntu-24.04-riscv
-            manylinux: "2_39"
           - target: x86_64-apple-darwin
             runner: macos-15-intel
           - target: aarch64-apple-darwin
@@ -189,12 +186,20 @@ jobs:
             *.sha256
           if-no-files-found: error
 
-  linux-ppc64le:
-    name: powerpc64le-unknown-linux-gnu
+  manylinux-cross:
+    name: ${{ matrix.platform.target }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - target: powerpc64le-unknown-linux-gnu
+            manylinux: "2_17"
+          - target: riscv64gc-unknown-linux-gnu
+            manylinux: "2_31"
     env:
-      TARGET: powerpc64le-unknown-linux-gnu
+      TARGET: ${{ matrix.platform.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -206,7 +211,7 @@ jobs:
           sccache: false
           maturin-version: ${{ env.MATURIN_VERSION }}
           target: ${{ env.TARGET }}
-          manylinux: 2_17
+          manylinux: ${{ matrix.platform.manylinux }}
           args: --release --locked --out dist --features self-update --compatibility pypi
           before-script-linux: |
             scripts/install-cargo-tools.sh cargo-auditable
@@ -349,7 +354,7 @@ jobs:
 
   check-sboms:
     name: Check release dependency metadata
-    needs: [native, linux-ppc64le, musllinux, musllinux-cross]
+    needs: [native, manylinux-cross, musllinux, musllinux-cross]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
