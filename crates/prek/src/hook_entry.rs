@@ -10,38 +10,49 @@ use crate::hook::Error;
 use crate::languages::resolve_command;
 use crate::store::Store;
 
-pub(crate) fn expand_arg(arg: String, hook_repo: &Path, config_dir: &Path) -> OsString {
-    let paths = [("{hook_repo}", hook_repo), ("{config_dir}", config_dir)];
-    let mut expanded = OsString::new();
-    let mut end = 0;
-
-    // Scan only the original argument. An inserted directory name may contain a placeholder.
-    for (start, _) in arg.match_indices('{') {
-        let rest = &arg[start..];
-        if let Some((token, path)) = paths.iter().find(|(token, _)| rest.starts_with(token)) {
-            expanded.push(&arg[end..start]);
-            expanded.push(path);
-            end = start + token.len();
-        }
-    }
-
-    if end == 0 {
-        return arg.into();
-    }
-    expanded.push(&arg[end..]);
-    expanded
+pub(crate) struct ExpandContext<'a> {
+    pub(crate) hook_repo: &'a Path,
+    pub(crate) config_dir: &'a Path,
 }
 
-pub(crate) fn parse_command(
-    entry: &str,
-    expand: impl FnMut(String) -> OsString,
-) -> anyhow::Result<Vec<OsString>> {
-    let words = shlex::split(entry)
-        .with_context(|| format!("Failed to parse entry `{entry}` as commands"))?;
-    if words.is_empty() {
-        anyhow::bail!("Failed to parse entry: entry is empty");
+impl ExpandContext<'_> {
+    pub(crate) fn parse_command(&self, entry: &str) -> anyhow::Result<Vec<OsString>> {
+        let words = shlex::split(entry)
+            .with_context(|| format!("Failed to parse entry `{entry}` as commands"))?;
+        if words.is_empty() {
+            anyhow::bail!("Failed to parse entry: entry is empty");
+        }
+        Ok(self.expand_args(words))
     }
-    Ok(words.into_iter().map(expand).collect())
+
+    pub(crate) fn expand_args(&self, args: Vec<String>) -> Vec<OsString> {
+        args.into_iter().map(|arg| self.expand_arg(arg)).collect()
+    }
+
+    fn expand_arg(&self, arg: String) -> OsString {
+        let paths = [
+            ("{hook_repo}", self.hook_repo),
+            ("{config_dir}", self.config_dir),
+        ];
+        let mut expanded = OsString::new();
+        let mut end = 0;
+
+        // Scan only the original argument. An inserted directory name may contain a placeholder.
+        for (start, _) in arg.match_indices('{') {
+            let rest = &arg[start..];
+            if let Some((token, path)) = paths.iter().find(|(token, _)| rest.starts_with(token)) {
+                expanded.push(&arg[end..start]);
+                expanded.push(path);
+                end = start + token.len();
+            }
+        }
+
+        if end == 0 {
+            return arg.into();
+        }
+        expanded.push(&arg[end..]);
+        expanded
+    }
 }
 
 #[derive(Debug)]
@@ -214,16 +225,16 @@ fn cmd_argv(script: OsString) -> Vec<OsString> {
 mod tests {
     use std::path::Path;
 
-    use super::expand_arg;
+    use super::ExpandContext;
 
     /// Paths inserted for one placeholder must stay literal when another placeholder follows it.
     #[test]
     fn expansion_preserves_placeholders_in_directory_names() {
-        let arg = expand_arg(
-            "--paths={hook_repo}:{config_dir}:{unknown}".to_owned(),
-            Path::new("my {config_dir}"),
-            Path::new("{hook_repo}"),
-        );
+        let ctx = ExpandContext {
+            hook_repo: Path::new("my {config_dir}"),
+            config_dir: Path::new("{hook_repo}"),
+        };
+        let arg = ctx.expand_arg("--paths={hook_repo}:{config_dir}:{unknown}".to_owned());
         assert_eq!(arg, "--paths=my {config_dir}:{hook_repo}:{unknown}");
     }
 }

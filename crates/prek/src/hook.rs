@@ -21,7 +21,7 @@ use crate::config::{
     self, BuiltinHook, Config, FilePattern, HookOptions, Language, LocalHook, ManifestHook,
     MetaHook, PassFilenames, RemoteHook, Stages, read_manifest,
 };
-use crate::hook_entry::{HookEntry, expand_arg, parse_command};
+use crate::hook_entry::{ExpandContext, HookEntry};
 use crate::hooks::{self, BuiltinHooks, FileReadCache, HookOutput, MetaHooks};
 use crate::languages::version::LanguageRequest;
 use crate::languages::{ShellSupport, extract_metadata};
@@ -586,24 +586,26 @@ impl Hook {
 
         let language_request = LanguageRequest::from_config(language, language_version.as_ref())
             .map_err(|error| hook_error(&id, error))?;
-        let config_dir = project
-            .config_file()
-            .parent()
-            .context("Configuration file must have a parent directory")
-            .map_err(|error| hook_error(&id, error))?;
-        let hook_repo = repo.path().unwrap_or(project.path());
-        let expand = |arg| expand_arg(arg, hook_repo, config_dir);
-        let args = args.unwrap_or_default().into_iter().map(expand).collect();
+        let ctx = ExpandContext {
+            hook_repo: repo.path().unwrap_or(project.path()),
+            config_dir: project
+                .config_file()
+                .parent()
+                .context("Configuration file must have a parent directory")
+                .map_err(|error| hook_error(&id, error))?,
+        };
+        let args = ctx.expand_args(args.unwrap_or_default());
         let entry = match (shell, implementation) {
             (Some(shell), _) => HookEntry::shell(id.clone(), raw_entry, shell),
             (None, HookImpl::Meta(_) | HookImpl::Language(Language::Fail | Language::Pygrep)) => {
                 HookEntry::Literal(raw_entry)
             }
             (None, _) => {
-                let mut argv =
-                    parse_command(&raw_entry, expand).map_err(|error| hook_error(&id, error))?;
+                let mut argv = ctx
+                    .parse_command(&raw_entry)
+                    .map_err(|error| hook_error(&id, error))?;
                 if matches!(implementation, HookImpl::Language(Language::Script)) {
-                    argv[0] = hook_repo.join(&argv[0]).into_os_string();
+                    argv[0] = ctx.hook_repo.join(&argv[0]).into_os_string();
                 }
                 HookEntry::Argv(argv)
             }
