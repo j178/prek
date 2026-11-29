@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -24,15 +25,15 @@ struct Args {
 }
 
 impl Args {
-    fn parse(args: &[String]) -> Result<Self> {
+    fn parse(args: &[OsString]) -> Result<Self> {
         let mut parsed = Args::default();
 
         for arg in args {
-            match arg.as_str() {
-                "--ignore-case" | "-i" => parsed.ignore_case = true,
-                "--multiline" => parsed.multiline = true,
-                "--negate" => parsed.negate = true,
-                _ => anyhow::bail!("Unknown argument: {arg}"),
+            match arg.to_str() {
+                Some("--ignore-case" | "-i") => parsed.ignore_case = true,
+                Some("--multiline") => parsed.multiline = true,
+                Some("--negate") => parsed.negate = true,
+                _ => anyhow::bail!("Unknown argument: {}", arg.display()),
             }
         }
 
@@ -200,7 +201,6 @@ impl LanguageBackend for Pygrep {
             .context("Failed to write Python script")?;
 
         let args = Args::parse(&hook.args).context("Failed to parse `args`")?;
-        let entry = hook.entry.expect_argv_entry();
         let mut cmd = Cmd::new(&info.toolchain)
             .current_dir(hook.work_dir())
             .envs(&hook.env)
@@ -209,7 +209,7 @@ impl LanguageBackend for Pygrep {
             .arg(py_script.path())
             .args(args.to_args())
             .arg(INTERNAL_CONCURRENCY.to_string())
-            .arg(entry.raw())
+            .arg(hook.entry.literal()?)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

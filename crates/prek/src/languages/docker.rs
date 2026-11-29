@@ -442,7 +442,7 @@ impl LanguageBackend for Docker {
         )
         .await
         .context("Failed to build docker image")?;
-        let entry = hook.entry.expect_argv_entry().split()?;
+        let entry = hook.entry.argv()?;
 
         let run = async |batch: &[&Path]| {
             // docker run [OPTIONS] IMAGE [COMMAND] [ARG...]
@@ -466,7 +466,7 @@ impl LanguageBackend for Docker {
             anyhow::Ok(output)
         };
 
-        let output = run_by_batch(hook, filenames, &entry, run).await?;
+        let output = run_by_batch(hook, filenames, entry, run).await?;
 
         reporter.on_run_complete(progress);
 

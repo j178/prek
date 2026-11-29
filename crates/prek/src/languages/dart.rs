@@ -169,15 +169,15 @@ impl LanguageBackend for Dart {
 
     fn prepare_hook_entry(
         &self,
-        _store: &Store,
+        store: &Store,
         hook: &InstalledHook,
         environment: &ExecutionEnvironment,
     ) -> Result<PreparedHookEntry> {
         let env_dir = hook.env_path().expect("Dart must have env path");
         let packages_path = package_config_path(env_dir);
-        let repo_path = hook.repo_path().unwrap_or(hook.work_dir());
-        let argv_entry = hook.entry.expect_argv_entry();
-        let mut entry = argv_entry.resolve(repo_path, environment.path(hook), hook.work_dir())?;
+        let mut entry = hook
+            .entry
+            .resolve(environment.path(hook), hook.work_dir(), store)?;
         // `dart pub get` writes the hook env's dependency graph here. Dart's
         // VM-level `--packages` flag makes `Platform.packageConfig` and package
         // imports resolve against this env instead of the hook work dir.
@@ -204,7 +204,7 @@ fn package_config_path(env_path: &Path) -> PathBuf {
 }
 
 /// Return the `entry` argv position where `--packages=...` should be inserted.
-fn packages_arg_insert_position(entry: &[OsString], hook_args: &[String]) -> Option<usize> {
+fn packages_arg_insert_position(entry: &[OsString], hook_args: &[OsString]) -> Option<usize> {
     fn is_dart_binary(arg: &OsStr) -> bool {
         Path::new(arg)
             .file_name()
@@ -227,8 +227,8 @@ fn packages_arg_insert_position(entry: &[OsString], hook_args: &[String]) -> Opt
 
     for (index, arg) in entry
         .iter()
-        .map(AsRef::as_ref)
-        .chain(hook_args.iter().map(OsStr::new))
+        .chain(hook_args)
+        .map(OsString::as_os_str)
         .enumerate()
         .skip(dart_index + 1)
     {
@@ -409,10 +409,6 @@ mod tests {
         values.iter().map(OsString::from).collect()
     }
 
-    fn strings(values: &[&str]) -> Vec<String> {
-        values.iter().map(ToString::to_string).collect()
-    }
-
     #[test]
     fn packages_arg_insert_position_inserts_before_dart_run() {
         let entry = make_entry(&["/usr/bin/dart", "run", "bin/hook.dart"]);
@@ -436,7 +432,7 @@ mod tests {
         assert_eq!(
             packages_arg_insert_position(
                 &make_entry(&["dart"]),
-                &strings(&["--packages=custom", "run"])
+                &make_entry(&["--packages=custom", "run"])
             ),
             None
         );
@@ -458,7 +454,7 @@ mod tests {
         assert_eq!(
             packages_arg_insert_position(
                 &make_entry(&["dart"]),
-                &strings(&["run", "tool.dart", "--packages=script-value"])
+                &make_entry(&["run", "tool.dart", "--packages=script-value"])
             ),
             Some(1)
         );
@@ -469,18 +465,18 @@ mod tests {
         assert_eq!(
             packages_arg_insert_position(
                 &make_entry(&["dart"]),
-                &strings(&["run", "bin/hook.dart"])
+                &make_entry(&["run", "bin/hook.dart"])
             ),
             Some(1)
         );
         assert_eq!(
-            packages_arg_insert_position(&make_entry(&["dart"]), &strings(&["bin/hook.dart"])),
+            packages_arg_insert_position(&make_entry(&["dart"]), &make_entry(&["bin/hook.dart"])),
             Some(1)
         );
         assert_eq!(
             packages_arg_insert_position(
                 &make_entry(&["dart", "--enable-asserts"]),
-                &strings(&["run", "bin/hook.dart"])
+                &make_entry(&["run", "bin/hook.dart"])
             ),
             Some(2)
         );

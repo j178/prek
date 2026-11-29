@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fmt::{Display, Formatter};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use crate::config::{
     self, BuiltinHook, Config, FilePattern, HookOptions, Language, LocalHook, ManifestHook,
     MetaHook, PassFilenames, RemoteHook, Stages, read_manifest,
 };
-use crate::hook_entry::HookEntry;
+use crate::hook_entry::{ExpandContext, HookEntry};
 use crate::hooks::{self, BuiltinHooks, FileReadCache, HookOutput, MetaHooks};
 use crate::languages::version::LanguageRequest;
 use crate::languages::{ShellSupport, extract_metadata};
@@ -449,8 +450,8 @@ impl HookImpl {
             Repo::Local => None,
         };
 
-        // TODO: Decide whether fast-path hooks should honor or ignore a configured `shell`.
         if !*NO_FAST_PATH
+            && spec.options.shell.is_none()
             && !spec.language_overridden
             && let Some(remote) = remote
             && remote.matches("github.com", "pre-commit/pre-commit-hooks")
@@ -494,7 +495,7 @@ pub(crate) struct Hook {
     pub types_or: TagSet,
     pub exclude_types: TagSet,
     pub additional_dependencies: Vec<String>,
-    pub args: Vec<String>,
+    pub args: Vec<OsString>,
     pub env: FxHashMap<String, String>,
     pub always_run: bool,
     pub fail_fast: bool,
@@ -585,7 +586,30 @@ impl Hook {
 
         let language_request = LanguageRequest::from_config(language, language_version.as_ref())
             .map_err(|error| hook_error(&id, error))?;
-        let entry = HookEntry::new(id.clone(), raw_entry, shell);
+        let ctx = ExpandContext {
+            hook_repo: repo.path().unwrap_or(project.path()),
+            config_dir: project
+                .config_file()
+                .parent()
+                .context("Configuration file must have a parent directory")
+                .map_err(|error| hook_error(&id, error))?,
+        };
+        let args = ctx.expand_args(args.unwrap_or_default());
+        let entry = match (shell, implementation) {
+            (Some(shell), _) => HookEntry::shell(id.clone(), raw_entry, shell),
+            (None, HookImpl::Meta(_) | HookImpl::Language(Language::Fail | Language::Pygrep)) => {
+                HookEntry::Literal(raw_entry)
+            }
+            (None, _) => {
+                let mut argv = ctx
+                    .parse_command(&raw_entry)
+                    .map_err(|error| hook_error(&id, error))?;
+                if matches!(implementation, HookImpl::Language(Language::Script)) {
+                    argv[0] = ctx.hook_repo.join(&argv[0]).into_os_string();
+                }
+                HookEntry::Argv(argv)
+            }
+        };
 
         let mut hook = Self {
             project,
@@ -603,7 +627,7 @@ impl Hook {
             types_or: types_or.unwrap_or_default(),
             exclude_types: exclude_types.unwrap_or_default(),
             additional_dependencies: additional_dependencies.unwrap_or_default(),
-            args: args.unwrap_or_default(),
+            args,
             env: env.unwrap_or_default(),
             always_run: always_run.unwrap_or(false),
             fail_fast: fail_fast.unwrap_or(false),

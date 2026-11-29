@@ -152,7 +152,7 @@ pub(crate) fn contents_equal<'a>(
 
 fn parse_hook_args<T: Parser>(hook: &Hook) -> anyhow::Result<T> {
     Ok(T::try_parse_from(
-        hook.entry.expect_argv_entry().split_with_args(&hook.args)?,
+        hook.entry.argv()?.iter().chain(&hook.args),
     )?)
 }
 

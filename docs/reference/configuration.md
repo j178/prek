@@ -923,7 +923,9 @@ If set, you can run the hook via either [`prek run <id>`](cli.md#prek-run) or [`
 
 ### `args`
 
-Extra arguments appended to the hook’s `entry`.
+Extra arguments appended to the hook’s `entry`. prek expands `{config_dir}` and
+`{hook_repo}` in each configured argument for all hooks.
+See [Hook path placeholders](../internals.md#hook-path-placeholders).
 
 - Type: list of strings
 

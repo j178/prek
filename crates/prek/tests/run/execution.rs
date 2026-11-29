@@ -105,11 +105,11 @@ fn fast_path_checks_filenames_from_entry_and_args() {
 }
 
 /// Equivalent Git URLs select the native checker. Other repositories, local paths,
-/// explicit language overrides, opt-outs, and unsupported hooks keep their pinned command.
+/// language or shell overrides, opt-outs, and unsupported hooks run their configured command.
 #[test]
 fn remote_hook_implementation() {
     const REPO: Option<&str> = Some("https://github.com/pre-commit/pre-commit-hooks");
-    for (url, id, language, no_fast_path, fast_path) in [
+    for (url, id, options, no_fast_path, fast_path) in [
         (REPO, "check-json", "", false, true),
         (
             Some("https://GitHub.com/pre-commit/pre-commit-hooks.git/"),
@@ -133,6 +133,14 @@ fn remote_hook_implementation() {
             true,
         ),
         (REPO, "check-json", "language: system", false, false),
+        #[cfg(unix)]
+        (
+            REPO,
+            "check-json",
+            "shell: sh, entry: 'echo pinned command && exit 1'",
+            false,
+            false,
+        ),
         (REPO, "check-json", "", true, false),
         (REPO, "pretty-format-json", "", false, false),
         (
@@ -199,12 +207,11 @@ fn remote_hook_implementation() {
                   - repo: '{source}'
                     rev: v1.0.0
                     hooks:
-                      - id: {id}
-                        {language}
+                      - {{ id: {id}, {options} }}
                 "},
                 source = url.unwrap_or(&repo),
                 id = id,
-                language = language
+                options = options
             ))
             .init_git();
 
@@ -339,7 +346,7 @@ fn local_python_hook() {
     ");
 }
 
-/// Invalid `entry`
+/// Listing hooks reports malformed quoting during initialization.
 #[test]
 fn invalid_entry() {
     let context = TestEnv::new()
@@ -354,13 +361,13 @@ fn invalid_entry() {
     "#})
         .init_git();
 
-    cmd_snapshot!(context, context.run(), @r#"
+    cmd_snapshot!(context, context.list(), @r#"
     success: false
     exit_code: 2
     ----- stdout -----
 
     ----- stderr -----
-    error: Failed to run hook `entry`
+    error: Failed to init hooks
       caused by: Invalid hook `entry`
       caused by: Failed to parse entry `"` as commands
     "#);
@@ -532,7 +539,7 @@ fn system_language_version() {
     "#);
 }
 
-/// Tests that empty `entry` field.
+/// An empty command fails hook initialization.
 #[test]
 fn empty_entry() {
     let context = TestEnv::new()
@@ -548,14 +555,13 @@ fn empty_entry() {
        "})
         .init_git();
 
-    // Go and Node can't be found, `system` must fail.
-    cmd_snapshot!(context, context.run(), @r"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 2
     ----- stdout -----
 
     ----- stderr -----
-    error: Failed to run hook `local`
+    error: Failed to init hooks
       caused by: Invalid hook `local`
       caused by: Failed to parse entry: entry is empty
     ");

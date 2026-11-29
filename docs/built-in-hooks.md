@@ -61,6 +61,7 @@ runs the built-in implementation automatically. Your existing remote config
 can stay compatible with upstream pre-commit.
 The `rev` field does not affect fast-path detection. It still selects the
 manifest that prek reads and the repository implementation used for fallback.
+If a hook specifies `shell`, prek runs its entry with that shell.
 
 === "prek.toml"
 

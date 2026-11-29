@@ -763,10 +763,10 @@ fn restore_reports_hook_and_recovery_errors() {
                     entry: python3 -c "from pathlib import Path; Path('file.txt').write_bytes(b'hook\n'); Path('.git/index.lock').touch()"
                     pass_filenames: false
                     priority: 0
-                  - id: invalid
-                    name: invalid
-                    language: system
-                    entry: ''
+              - repo: builtin
+                hooks:
+                  - id: replace-pattern
+                    args: ['x', '$1']
                     priority: 1
         "#})
         .with_file("file.txt", "original\n")
@@ -792,7 +792,7 @@ fn restore_reports_hook_and_recovery_errors() {
     ----- stderr -----
     Unstaged changes detected. Temporarily saving them to `[HOME]/patches/[TIME]-[PID].patch`
     Hook changes conflicted with the saved unstaged changes. Reverting the hook changes
-    error: Failed to run hook `invalid`: Invalid hook `invalid`: Failed to parse entry: entry is empty
+    error: Failed to run hook `replace-pattern`: Invalid replacement template `$1`: Unknown capture group `1`
 
     Worktree restoration also failed:
     Failed to restore unstaged changes.
