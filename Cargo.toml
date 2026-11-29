@@ -122,7 +122,7 @@ schemars = { version = "1.1.0" }
 textwrap = { version = "0.16.0" }
 
 [workspace.lints.rust]
-dead_code = "allow"
+dead_code = "warn"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -2 }

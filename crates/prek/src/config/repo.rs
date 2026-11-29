@@ -82,12 +82,10 @@ impl Display for RemoteRepo {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub(crate) struct LocalRepo {
-    pub repo: String,
     pub hooks: Vec<LocalHook>,
 
-    #[serde(skip_serializing, flatten)]
     pub(super) _unused_keys: BTreeMap<String, serde_json::Value>,
 }
 
@@ -97,12 +95,10 @@ impl Display for LocalRepo {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub(crate) struct MetaRepo {
-    pub repo: String,
     pub hooks: Vec<MetaHook>,
 
-    #[serde(skip_serializing, flatten)]
     pub(super) _unused_keys: BTreeMap<String, serde_json::Value>,
 }
 
@@ -112,12 +108,10 @@ impl Display for MetaRepo {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub(crate) struct BuiltinRepo {
-    pub repo: String,
     pub hooks: Vec<BuiltinHook>,
 
-    #[serde(skip_serializing, flatten)]
     pub(super) _unused_keys: BTreeMap<String, serde_json::Value>,
 }
 
@@ -294,7 +288,6 @@ impl<'de> Deserialize<'de> for Repo {
                             }
                         };
                         Ok(Repo::Local(LocalRepo {
-                            repo: "local".to_string(),
                             hooks,
                             _unused_keys: unused,
                         }))
@@ -314,7 +307,6 @@ impl<'de> Deserialize<'de> for Repo {
                             }
                         };
                         Ok(Repo::Meta(MetaRepo {
-                            repo: "meta".to_string(),
                             hooks,
                             _unused_keys: unused,
                         }))
@@ -334,7 +326,6 @@ impl<'de> Deserialize<'de> for Repo {
                             }
                         };
                         Ok(Repo::Builtin(BuiltinRepo {
-                            repo: "builtin".to_string(),
                             hooks,
                             _unused_keys: unused,
                         }))

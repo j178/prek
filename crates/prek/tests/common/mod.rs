@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![expect(
+    dead_code,
+    reason = "Each integration test binary uses a different subset of these helpers"
+)]
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};

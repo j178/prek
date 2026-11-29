@@ -507,7 +507,6 @@ pub(crate) struct Hook {
     pub require_serial: bool,
     pub stages: Stages,
     pub verbose: bool,
-    pub minimum_prek_version: Option<String>,
     /// An explicit priority, or `None` to schedule by configuration order.
     pub priority: Option<u32>,
     pub groups: BTreeSet<String>,
@@ -580,7 +579,7 @@ impl Hook {
             require_serial,
             stages,
             verbose,
-            minimum_prek_version,
+            minimum_prek_version: (),
             _unused_keys: _,
         } = options;
 
@@ -617,7 +616,6 @@ impl Hook {
             require_serial: require_serial.unwrap_or(false),
             stages: stages.unwrap_or(Stages::ALL),
             verbose: verbose.unwrap_or(false),
-            minimum_prek_version,
             priority,
             groups,
         };
@@ -1126,7 +1124,7 @@ mod tests {
                     exclude: None,
                     fail_fast: None,
                     hide_status: None,
-                    minimum_prek_version: None,
+                    _minimum_prek_version: (),
                     orphan: None,
                     _unused_keys: {},
                 },
@@ -1186,7 +1184,6 @@ mod tests {
             require_serial: false,
             stages: Stages(manual),
             verbose: true,
-            minimum_prek_version: None,
             priority: Some(
                 42,
             ),

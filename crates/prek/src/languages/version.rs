@@ -157,6 +157,7 @@ impl LanguageRequest {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn version_request(&self) -> &VersionRequest {
         &self.version
     }
@@ -170,6 +171,7 @@ impl LanguageRequest {
         self.version = version;
     }
 
+    #[cfg(test)]
     pub(crate) fn parse(lang: Language, request: &str) -> Result<Self, Error> {
         let language_version = LanguageVersion::from(request);
         Self::from_config(lang, Some(&language_version))

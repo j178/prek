@@ -56,11 +56,6 @@ impl DotnetResult {
         &self.version
     }
 
-    /// Builds a command that runs this `dotnet` executable.
-    pub(crate) fn cmd(&self) -> Cmd {
-        Cmd::new(&self.dotnet)
-    }
-
     /// Creates a result by querying the SDK version from a `dotnet` executable.
     pub(crate) async fn from_executable(dotnet: PathBuf) -> Result<Self> {
         let mut cmd = Cmd::new(&dotnet);

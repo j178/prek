@@ -39,7 +39,7 @@ Config {
                             require_serial: None,
                             stages: None,
                             verbose: None,
-                            minimum_prek_version: None,
+                            minimum_prek_version: (),
                             _unused_keys: {},
                         },
                     },
@@ -56,7 +56,7 @@ Config {
     exclude: None,
     fail_fast: None,
     hide_status: None,
-    minimum_prek_version: None,
+    _minimum_prek_version: (),
     orphan: None,
     _unused_keys: {},
 }
