@@ -7,6 +7,8 @@
 - Prefer direct `if` or `match` control flow and explicit state types over clever
   combinators, wrappers, or invalid boolean/`Option` combinations. Prefer plain
   `if`/`else` to `.then()` or `.then_some()`.
+- Avoid `anyhow::ensure!`. Use an explicit `if` with `bail!` or `return Err(...)`
+  for validation failures.
 - Try hard to avoid `panic!`, `unreachable!`, `.unwrap()`, and `.expect()`. Encode
   those constraints in the type system instead. More explicit code or a larger
   refactor is acceptable when it avoids these calls.
