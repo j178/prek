@@ -19,298 +19,289 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
-use std::ffi::OsString;
-use std::fmt::{Display, Formatter};
+use std::io::{self, BufReader, Read, Seek};
 use std::path::{Component, Path, PathBuf};
 
-use async_compression::tokio::bufread::GzipDecoder;
-use async_zip::base::read::stream::ZipFileReader;
-use rustc_hash::FxHashSet;
-use tokio::io::{AsyncRead, BufReader};
-use tokio_tar::ArchiveBuilder;
-use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
+use anyhow::{Context, Result, bail};
+use flate2::bufread::GzDecoder;
 use tracing::{debug, warn};
 
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error(transparent)]
-    AsyncZip(#[from] async_zip::error::ZipError),
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-    #[error("Unsupported archive type: {0}")]
-    UnsupportedArchive(PathBuf),
-    #[error(
-        "The top-level of the archive must only contain a list directory, but it contains: {0:?}"
-    )]
-    NonSingularArchive(Vec<OsString>),
-    #[error("The top-level of the archive must only contain a list directory, but it's empty")]
-    EmptyArchive,
-}
+use crate::fs::PathClean;
 
-const DEFAULT_BUF_SIZE: usize = 128 * 1024;
+const BUFFER_SIZE: usize = 128 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArchiveExtension {
+enum ArchiveFormat {
     Zip,
     TarGz,
-    TarBz2,
-    TarZst,
-    TarLzma,
 }
 
-impl ArchiveExtension {
-    /// Extract the [`ArchiveExtension`] from a path.
-    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, Error> {
-        /// Returns true if the path is a tar file (e.g., `.tar.gz`).
-        fn is_tar(path: &Path) -> bool {
-            path.file_stem().is_some_and(|stem| {
-                Path::new(stem)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tar"))
-            })
-        }
-
-        let Some(extension) = path.as_ref().extension().and_then(|ext| ext.to_str()) else {
-            return Err(Error::UnsupportedArchive(path.as_ref().to_path_buf()));
-        };
-
-        match extension {
-            "zip" => Ok(Self::Zip),
-            "whl" => Ok(Self::Zip), // Wheel files are zip files
-            "tgz" => Ok(Self::TarGz),
-            "tbz" => Ok(Self::TarBz2),
-            "tlz" => Ok(Self::TarLzma),
-            "gz" if is_tar(path.as_ref()) => Ok(Self::TarGz),
-            "bz2" if is_tar(path.as_ref()) => Ok(Self::TarBz2),
-            "lz" | "lzma" if is_tar(path.as_ref()) => Ok(Self::TarLzma),
-            "zst" if is_tar(path.as_ref()) => Ok(Self::TarZst),
-            _ => Err(Error::UnsupportedArchive(path.as_ref().to_path_buf())),
+impl ArchiveFormat {
+    fn from_path(path: &Path) -> Result<Self> {
+        let is_tar = path
+            .file_stem()
+            .and_then(|stem| Path::new(stem).extension())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("tar"));
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some("zip" | "whl") => Ok(Self::Zip),
+            Some("tgz") => Ok(Self::TarGz),
+            Some("gz") if is_tar => Ok(Self::TarGz),
+            _ => bail!("Unsupported archive type: {}", path.display()),
         }
     }
 }
 
-impl Display for ArchiveExtension {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Zip => f.write_str("zip"),
-            Self::TarGz => f.write_str("tar.gz"),
-            Self::TarBz2 => f.write_str("tar.bz2"),
-            Self::TarZst => f.write_str("tar.zst"),
-            Self::TarLzma => f.write_str("tar.lzma"),
-        }
-    }
-}
-
-/// Extract the top-level directory from an unpacked archive.
-///
-/// This function returns the path to that top-level directory.
-pub fn strip_component(source: impl AsRef<Path>) -> Result<PathBuf, Error> {
-    let top_level =
-        fs_err::read_dir(source.as_ref())?.collect::<std::io::Result<Vec<fs_err::DirEntry>>>()?;
-    match top_level.as_slice() {
-        [root] => Ok(root.path()),
-        [] => Err(Error::EmptyArchive),
-        _ => Err(Error::NonSingularArchive(
-            top_level
-                .into_iter()
-                .map(|entry| entry.file_name())
-                .collect(),
-        )),
-    }
-}
-
-/// Extract an archive file next to the archive and return the usable extracted path.
-pub async fn extract_archive(path: impl AsRef<Path>) -> Result<PathBuf, Error> {
-    let path = path.as_ref();
-    let ext = ArchiveExtension::from_path(path)?;
-    let extract_dir = path.with_file_name("extract");
+/// Extract a downloaded archive and return its only top-level entry, or the
+/// containing directory if there are several.
+pub(crate) fn extract_archive(path: &Path) -> Result<PathBuf> {
+    let format = ArchiveFormat::from_path(path)?;
+    let target = path.with_file_name("extract");
 
     debug!(path = %path.display(), "Extracting archive");
+    let reader = BufReader::with_capacity(BUFFER_SIZE, fs_err::File::open(path)?);
+    fs_err::create_dir(&target)?;
+    match format {
+        ArchiveFormat::Zip => unzip(reader, &target)?,
+        ArchiveFormat::TarGz => untar(GzDecoder::new(reader), &target)?,
+    }
 
-    fs_err::tokio::create_dir_all(&extract_dir).await?;
-
-    let file = fs_err::tokio::File::open(path).await?;
-    unpack(file, ext, &extract_dir).await?;
-
-    let extracted = match strip_component(&extract_dir) {
-        Ok(top_level) => top_level,
-        Err(Error::NonSingularArchive(_)) => extract_dir,
-        Err(err) => return Err(err),
+    let mut entries = fs_err::read_dir(&target)?;
+    let first = entries.next().transpose()?.context("Archive is empty")?;
+    let extracted = if entries.next().transpose()?.is_some() {
+        target
+    } else {
+        first.path()
     };
-
     debug!(target = %extracted.display(), "Extracted archive");
-
     Ok(extracted)
 }
 
-/// Unpack a `.zip` archive into the target directory, without requiring `Seek`.
-///
-/// This is useful for unzipping files as they're being downloaded. If the archive
-/// is already fully on disk, consider using `unzip_archive`, which can use multiple
-/// threads to work faster in that case.
-pub async fn unzip<R: AsyncRead + Unpin>(reader: R, target: impl AsRef<Path>) -> Result<(), Error> {
-    /// Ensure the file path is safe to use as a [`Path`].
-    ///
-    /// See: <https://docs.rs/zip/latest/zip/read/struct.ZipFile.html#method.enclosed_name>
-    pub(crate) fn enclosed_name(file_name: &str) -> Option<PathBuf> {
-        if file_name.contains('\0') {
-            return None;
-        }
-        let path = PathBuf::from(file_name);
-        let mut depth = 0usize;
-        for component in path.components() {
-            match component {
-                Component::Prefix(_) | Component::RootDir => return None,
-                Component::ParentDir => depth = depth.checked_sub(1)?,
-                Component::Normal(_) => depth += 1,
-                Component::CurDir => (),
-            }
-        }
-        Some(path)
-    }
-
-    let target = target.as_ref();
-    let mut reader = BufReader::with_capacity(DEFAULT_BUF_SIZE, reader).compat();
-    let mut zip = ZipFileReader::new(&mut reader);
-
-    let mut directories = FxHashSet::default();
-    let mut offset = 0;
-
-    while let Some(mut entry) = zip.next_with_entry().await? {
-        // Construct the (expected) path to the file on-disk.
-        let path = entry.reader().entry().filename().as_str()?;
-
-        // Sanitize the file name to prevent directory traversal attacks.
-        let Some(path) = enclosed_name(path) else {
-            warn!("Skipping unsafe file name: {path}");
-
-            // Close current file prior to proceeding, as per:
-            // https://docs.rs/async_zip/0.0.16/async_zip/base/read/stream/
-            (.., zip) = entry.skip().await?;
-
-            // Store the current offset.
-            offset = zip.offset();
-
+fn unzip(reader: impl Read + Seek, target: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(reader)?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let name = entry.name()?;
+        // enclosed_name can strip a leading root. Skip those entries entirely.
+        let relative = entry
+            .enclosed_name()
+            .filter(|_| !is_rooted(Path::new(name.as_ref())));
+        let Some(relative) = relative else {
+            warn!("Skipping unsafe file name: {name}");
             continue;
         };
 
-        let path = target.join(path);
-        let is_dir = entry.reader().entry().dir()?;
-
-        // Either create the directory or write the file to disk.
-        if is_dir {
-            if directories.insert(path.clone()) {
-                fs_err::tokio::create_dir_all(path).await?;
-            }
-        } else {
-            if let Some(parent) = path.parent() {
-                if directories.insert(parent.to_path_buf()) {
-                    fs_err::tokio::create_dir_all(parent).await?;
-                }
-            }
-
-            // We don't know the file permissions here, because we haven't seen the central directory yet.
-            let file = fs_err::tokio::File::create(&path).await?;
-            let size = entry.reader().entry().uncompressed_size();
-            let mut writer = if let Ok(size) = usize::try_from(size) {
-                tokio::io::BufWriter::with_capacity(std::cmp::min(size, 1024 * 1024), file)
-            } else {
-                tokio::io::BufWriter::new(file)
-            };
-            let mut reader = entry.reader_mut().compat();
-            tokio::io::copy(&mut reader, &mut writer).await?;
+        let path = target.join(relative);
+        if entry.is_dir() {
+            fs_err::create_dir_all(path)?;
+            continue;
         }
-
-        // Close current file prior to proceeding, as per:
-        // https://docs.rs/async_zip/0.0.16/async_zip/base/read/stream/
-        (.., zip) = entry.skip().await?;
-
-        // Store the current offset.
-        offset = zip.offset();
-    }
-
-    // On Unix, we need to set file permissions, which are stored in the central directory, at the
-    // end of the archive. The `ZipFileReader` reads until it sees a central directory signature,
-    // which indicates the first entry in the central directory. So we continue reading from there.
-    #[cfg(unix)]
-    {
-        use async_zip::base::read::cd::CentralDirectoryReader;
-        use async_zip::base::read::cd::Entry;
-        use std::fs::Permissions;
-        use std::os::unix::fs::PermissionsExt;
-
-        let mut directory = CentralDirectoryReader::new(&mut reader, offset);
-        while let Entry::CentralDirectoryEntry(entry) = directory.next().await? {
-            if entry.dir()? {
-                continue;
-            }
-
-            let Some(mode) = entry.unix_permissions() else {
-                continue;
-            };
-
-            // Construct the (expected) path to the file on-disk.
-            let path = entry.filename().as_str()?;
-            let Some(path) = enclosed_name(path) else {
-                continue;
-            };
-            let path = target.join(path);
-            fs_err::tokio::set_permissions(&path, Permissions::from_mode(mode)).await?;
+        if let Some(parent) = path.parent() {
+            fs_err::create_dir_all(parent)?;
+        }
+        // Toolchain ZIPs have historically extracted symlink entries as plain files.
+        let mut file = fs_err::File::create(&path)?;
+        let mut contents = BufReader::with_capacity(BUFFER_SIZE, &mut entry);
+        io::copy(&mut contents, &mut file)?;
+        #[cfg(unix)]
+        if entry.system() == zip::System::Unix {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(
+                entry.external_attributes() >> 16,
+            ))?;
         }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = offset;
-    }
-
     Ok(())
 }
 
-/// Unpack a `.tar.gz` archive into the target directory, without requiring `Seek`.
-///
-/// This is useful for unpacking files as they're being downloaded.
-pub async fn untar_gz<R: AsyncRead + Unpin + Send>(
-    reader: R,
-    target: impl AsRef<Path>,
-) -> Result<(), Error> {
-    let reader = BufReader::with_capacity(DEFAULT_BUF_SIZE, reader);
-    let reader = GzipDecoder::new(reader);
-    let mut archive = ArchiveBuilder::new(reader)
-        .set_preserve_mtime(true)
-        .set_preserve_permissions(true)
-        .set_allow_external_symlinks(false)
-        .build();
+fn untar(reader: impl Read, target: &Path) -> Result<()> {
+    let mut archive = tar::Archive::new(reader);
+    archive.set_preserve_permissions(true);
+    archive.set_preserve_mtime(true);
+    let root = fs_err::canonicalize(target)?;
+    let mut directories = Vec::new();
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let kind = entry.header().entry_type();
+        if kind.is_dir() {
+            directories.push(entry);
+            continue;
+        }
 
-    archive.unpack(target).await?;
+        let is_link = kind.is_symlink() || kind.is_hard_link();
+        if is_link {
+            let link = entry.link_name()?.context("Missing tar link target")?;
+            if is_rooted(&link) {
+                bail!("Tar link target `{}` is absolute", link.display());
+            }
+        }
+        // tar confines writes but allows external links. Check every new link
+        // before a later entry or the installer can use it.
+        let unpacked = entry.unpack_in(&root)?;
+        if is_link && unpacked {
+            // unpack_in strips root and prefix components and skips names containing '..'.
+            let name: PathBuf = entry
+                .path()?
+                .components()
+                .filter(|part| matches!(part, Component::Normal(_)))
+                .collect();
+            let path = root.join(name);
+            // A hard link can also refer to a symlink inode at a different depth.
+            let metadata = fs_err::symlink_metadata(&path)?;
+            if metadata.is_symlink() {
+                confine_tar_symlink(&root, &path, &metadata)?;
+            }
+        }
+    }
+
+    // Match tar::Archive::unpack: apply restrictive directory modes after their children.
+    directories.sort_by(|a, b| b.path_bytes().cmp(&a.path_bytes()));
+    for mut directory in directories {
+        directory.unpack_in(&root)?;
+    }
     Ok(())
 }
 
-/// Unpack a `.zip` or `.tar.gz` archive into the target directory, without requiring `Seek`.
-pub async fn unpack<R: AsyncRead + Unpin + Send>(
-    reader: R,
-    ext: ArchiveExtension,
-    target: impl AsRef<Path>,
-) -> Result<(), Error> {
-    match ext {
-        ArchiveExtension::Zip => unzip(reader, target).await,
-        ArchiveExtension::TarGz => untar_gz(reader, target).await,
-        _ => Err(Error::UnsupportedArchive(target.as_ref().to_path_buf())),
+fn is_rooted(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::RootDir | Component::Prefix(_))
+    )
+}
+
+fn confine_tar_symlink(root: &Path, path: &Path, metadata: &std::fs::Metadata) -> Result<()> {
+    let link = fs_err::read_link(path)?;
+    let normalized = link.clean();
+    let parent = fs_err::canonicalize(path.parent().context("Missing tar link parent")?)?;
+    let parent = parent
+        .strip_prefix(root)
+        .context("Tar link parent is outside the archive")?;
+    if is_rooted(&normalized) || parent.join(&normalized).clean().starts_with("..") {
+        bail!(
+            "Symlink `{}` points outside the archive: {}",
+            path.display(),
+            link.display()
+        );
     }
+
+    // Store the same normalized target we checked. Otherwise an intermediate
+    // symlink can change the meaning of a later '..'. The target may not exist yet.
+    if link.as_os_str() != normalized.as_os_str() {
+        fs_err::remove_file(path)?;
+        #[cfg(unix)]
+        fs_err::os::unix::fs::symlink(&normalized, path)?;
+        #[cfg(windows)]
+        fs_err::os::windows::fs::symlink_file(&normalized, path)?;
+        #[allow(deprecated, reason = "std::fs::set_times_nofollow requires Rust 1.99")]
+        filetime::set_symlink_file_times(
+            path,
+            metadata.accessed()?.into(),
+            metadata.modified()?.into(),
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use anyhow::Result;
+    use std::io::Write;
 
-    #[tokio::test]
-    async fn extract_archive_rejects_unsupported_archive() -> Result<()> {
+    use anyhow::Result;
+    use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn extract_archive_rejects_unsupported_archive() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let archive = temp.path().join("archive.rar");
         fs_err::write(&archive, b"data")?;
 
-        let err = super::extract_archive(&archive).await.unwrap_err();
+        let err = super::extract_archive(&archive).unwrap_err();
 
         assert!(err.to_string().contains("Unsupported archive type"));
+        Ok(())
+    }
+
+    /// The installer needs the wheel root and the executable mode of its script,
+    /// even when the ZIP omits directory entries.
+    #[test]
+    fn extracts_nested_zip_executable_and_skips_unsafe_paths() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("tool.whl");
+        let mut zip = zip::ZipWriter::new(fs_err::File::create(&path)?);
+        let options = SimpleFileOptions::default().unix_permissions(0o751);
+        zip.start_file("../ignored", options)?;
+        zip.write_all(b"ignored")?;
+        zip.start_file("tool.dist-info/METADATA", SimpleFileOptions::default())?;
+        zip.write_all(b"Name: tool\n")?;
+        zip.start_file("tool.data/scripts/tool", options)?;
+        zip.write_all(b"executable")?;
+        zip.finish()?;
+
+        let root = super::extract_archive(&path)?;
+        let tool = root.join("tool.data/scripts/tool");
+        assert_eq!(fs_err::read(&tool)?, b"executable");
+        assert!(!temp.path().join("ignored").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs_err::metadata(tool)?.permissions().mode() & 0o777, 0o751);
+        }
+        Ok(())
+    }
+
+    /// Runtime distributions use relative links to other archive members,
+    /// including members that are absent or appear later in the archive.
+    #[cfg(unix)]
+    #[test]
+    fn tar_links_must_stay_in_the_extraction_directory() -> Result<()> {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::path::Path;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        const MTIME: u64 = 1_700_000_000;
+
+        for (target, expected) in [
+            ("../unused/../lib/tool", Some("../lib/tool")),
+            ("../lib/missing", Some("../lib/missing")),
+            ("../../../tool", None),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let path = temp.path().join("runtime.tar.gz");
+            let mut tar = tar::Builder::new(GzEncoder::new(
+                fs_err::File::create(&path)?,
+                Compression::fast(),
+            ));
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_mode(0o777);
+            header.set_mtime(MTIME);
+            tar.append_link(&mut header, "runtime/bin/tool", target)?;
+            let mut file = tar::Header::new_gnu();
+            file.set_size(4);
+            file.set_mode(0o755);
+            tar.append_data(&mut file, "runtime/lib/tool", &b"tool"[..])?;
+            tar.into_inner()?.finish()?;
+
+            let result = super::extract_archive(&path);
+            if let Some(expected) = expected {
+                let link = result?.join("bin/tool");
+                assert_eq!(fs_err::read_link(&link)?, Path::new(expected));
+                assert_eq!(
+                    fs_err::symlink_metadata(&link)?.modified()?,
+                    UNIX_EPOCH + Duration::from_secs(MTIME)
+                );
+                if expected == "../lib/tool" {
+                    assert_eq!(fs_err::read(link)?, b"tool");
+                }
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("outside the archive")
+                );
+            }
+        }
         Ok(())
     }
 }

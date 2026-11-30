@@ -12,7 +12,6 @@ use rustc_hash::FxBuildHasher;
 use target_lexicon::{Architecture, HOST, OperatingSystem, Triple};
 use tracing::{debug, trace, warn};
 
-use crate::archive;
 use crate::checksum::{digest_from_sha256sums, fetch_checksum};
 use crate::fs::LockedFile;
 use crate::git;
@@ -195,9 +194,7 @@ impl BunInstaller {
         .await
         .context("Failed to download bun")?;
 
-        let extracted = archive::extract_archive(download.path())
-            .await
-            .context("Failed to extract bun")?;
+        let extracted = download.extract().await.context("Failed to extract bun")?;
 
         if target.exists() {
             debug!(target = %target.display(), "Removing existing bun");
@@ -205,7 +202,7 @@ impl BunInstaller {
         }
 
         // Move the binary from the archive's top-level directory to {version}/bin/bun.
-        let extracted_binary = extracted.join("bun").with_extension(EXE_EXTENSION);
+        let extracted_binary = extracted.path().join("bun").with_extension(EXE_EXTENSION);
         let target_bin_dir = bin_dir(&target);
         fs_err::tokio::create_dir_all(&target_bin_dir).await?;
 

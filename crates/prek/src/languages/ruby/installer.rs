@@ -12,7 +12,6 @@ use serde::Deserialize;
 use target_lexicon::{Architecture, Environment, HOST, OperatingSystem, Triple};
 use tracing::{debug, trace, warn};
 
-use crate::archive;
 use crate::checksum::{digest_from_sha256sums, fetch_checksum_with};
 use crate::fs::LockedFile;
 use crate::http::{DownloadChecksumPolicy, REQWEST_CLIENT, download_artifact_with};
@@ -357,17 +356,18 @@ impl RubyInstaller {
         )
         .await
         .with_context(|| format!("Failed to download Ruby {version} from {url}"))?;
-        let extracted = archive::extract_archive(download.path())
+        let extracted = download
+            .extract()
             .await
             .with_context(|| format!("Failed to extract Ruby {version}"))?;
         // rv-ruby tarballs contain: rv-ruby@{version}/{version}/bin/ruby
-        // After strip_component, `extracted` is the rv-ruby@{version}/ directory.
+        // After extraction, `extracted` is the rv-ruby@{version}/ directory.
         // Move the inner {version}/ directory to our target.
-        let inner = extracted.join(&version_str);
+        let inner = extracted.path().join(&version_str);
         if !inner.exists() {
             anyhow::bail!(
                 "Expected directory `{version_str}` inside rv-ruby archive, found: {:?}",
-                fs_err::read_dir(extracted)?
+                fs_err::read_dir(extracted.path())?
                     .flatten()
                     .map(|e| e.file_name())
                     .collect::<Vec<_>>()
