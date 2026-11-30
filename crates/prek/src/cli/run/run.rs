@@ -902,10 +902,9 @@ impl HookRunner<'_> {
         let stage_fixes = self.stage_fixes && installed_hook.stage_fixed;
         let mut input = project_input.run_input_for_hook(installed_hook, tag_cache, stage_fixes);
         let matched = input.matched();
-        let filename_count = input.filename_count();
         trace!(
             matched,
-            filenames = filename_count,
+            filenames = input.filenames().len(),
             "Files for hook `{}` after filtering",
             hook.id,
         );
@@ -917,17 +916,13 @@ impl HookRunner<'_> {
         let start = std::time::Instant::now();
         let (hook_output, changes) = if self.dry_run {
             (
-                hooks::HookOutput::unchanged(0, dry_run_hook(installed_hook, &input)?),
+                hooks::HookOutput::unchanged(0, dry_run_hook(installed_hook, input.filenames())?),
                 RunChanges::Unchanged,
             )
         } else {
             input.shuffle();
 
-            let matching = match &input {
-                HookRunInput::Filenames(filenames) => filenames.as_slice(),
-                HookRunInput::Filename(filename) => slice::from_ref(filename),
-                HookRunInput::WithoutFilenames { .. } => &[],
-            };
+            let matching = input.filenames();
             let filenames = if installed_hook.pass_filenames == PassFilenames::None {
                 &[]
             } else {
@@ -1075,25 +1070,23 @@ impl<'index, 'paths> ProjectHookInput<'index, 'paths> {
         stage_fixes: bool,
     ) -> HookRunInput<'_> {
         match self {
-            Self::Files(project_files) => match hook.pass_filenames {
+            Self::Files(project_files) => {
                 // Auto-staging needs the exact matches even when the command takes no arguments.
-                PassFilenames::None if !stage_fixes => HookRunInput::without_filenames(
-                    hook.always_run || project_files.has_matching_file(hook, tag_cache),
-                ),
-                _ => {
-                    HookRunInput::with_filenames(project_files.matching_filenames(hook, tag_cache))
-                }
-            },
-            Self::MessageFile { hook_arg, .. } => {
-                if self.matches_hook(hook, tag_cache) {
-                    match hook.pass_filenames {
-                        PassFilenames::None => HookRunInput::without_filenames(true),
-                        PassFilenames::All | PassFilenames::Limited(_) => {
-                            HookRunInput::with_filename(hook_arg)
-                        }
+                if hook.pass_filenames == PassFilenames::None && !stage_fixes {
+                    HookRunInput::WithoutFilenames {
+                        matched: hook.always_run
+                            || project_files.has_matching_file(hook, tag_cache),
                     }
                 } else {
-                    HookRunInput::without_filenames(false)
+                    HookRunInput::Filenames(project_files.matching_filenames(hook, tag_cache))
+                }
+            }
+            Self::MessageFile { hook_arg, .. } => {
+                let matched = self.matches_hook(hook, tag_cache);
+                if matched && hook.pass_filenames != PassFilenames::None {
+                    HookRunInput::Filename(hook_arg)
+                } else {
+                    HookRunInput::WithoutFilenames { matched }
                 }
             }
         }
@@ -1120,34 +1113,19 @@ enum HookRunInput<'a> {
 }
 
 impl<'a> HookRunInput<'a> {
-    fn with_filenames<I>(filenames: I) -> Self
-    where
-        I: IntoIterator<Item = &'a Path>,
-    {
-        Self::Filenames(filenames.into_iter().collect())
-    }
-
-    fn with_filename(filename: &'a Path) -> Self {
-        Self::Filename(filename)
-    }
-
-    fn without_filenames(matched: bool) -> Self {
-        Self::WithoutFilenames { matched }
+    /// Collected matches, including those used only to scope auto-staging.
+    fn filenames(&self) -> &[&'a Path] {
+        match self {
+            Self::Filenames(filenames) => filenames,
+            Self::Filename(filename) => slice::from_ref(filename),
+            Self::WithoutFilenames { .. } => &[],
+        }
     }
 
     fn matched(&self) -> bool {
         match self {
-            Self::Filenames(filenames) => !filenames.is_empty(),
-            Self::Filename(_) => true,
             Self::WithoutFilenames { matched } => *matched,
-        }
-    }
-
-    fn filename_count(&self) -> usize {
-        match self {
-            Self::Filenames(filenames) => filenames.len(),
-            Self::Filename(_) => 1,
-            Self::WithoutFilenames { .. } => 0,
+            _ => !self.filenames().is_empty(),
         }
     }
 
@@ -1221,23 +1199,17 @@ impl HookRunResult {
     }
 }
 
-fn dry_run_hook(hook: &InstalledHook, input: &HookRunInput<'_>) -> Result<Vec<u8>> {
+fn dry_run_hook(hook: &InstalledHook, filenames: &[&Path]) -> Result<Vec<u8>> {
     let mut output = Vec::new();
-    let filename_count = input.filename_count();
-    if filename_count != 0 {
-        writeln!(output, "`{hook}` would be run on {filename_count} files:")?;
-    }
-
-    match input {
-        HookRunInput::Filenames(filenames) => {
-            for filename in filenames {
-                writeln!(output, "- {}", filename.display())?;
-            }
-        }
-        HookRunInput::Filename(filename) => {
+    if !filenames.is_empty() {
+        writeln!(
+            output,
+            "`{hook}` would be run on {} files:",
+            filenames.len()
+        )?;
+        for filename in filenames {
             writeln!(output, "- {}", filename.display())?;
         }
-        HookRunInput::WithoutFilenames { .. } => {}
     }
 
     Ok(output)
