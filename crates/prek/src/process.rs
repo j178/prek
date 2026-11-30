@@ -38,7 +38,7 @@ use std::process::{CommandArgs, ExitStatus, Stdio};
 
 use owo_colors::OwoColorize;
 use thiserror::Error;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{enabled, trace};
 
 use crate::hooks::HookOutput;
@@ -248,6 +248,28 @@ impl Cmd {
             .output()
             .await
             .map_err(|cause| self.exec_error(cause))?;
+        self.maybe_check_output(output)
+    }
+
+    /// Supply stdin and capture both output streams, draining them while the child reads.
+    pub(crate) async fn output_with_input(&mut self, input: &[u8]) -> Result<Output, Error> {
+        let mut child = self
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| self.exec_error(std::io::Error::other("missing piped stdin")))?;
+
+        let write = async move { stdin.write_all(input).await };
+        let (output, written) = tokio::join!(child.wait_with_output(), write);
+        let output = output.map_err(|cause| self.exec_error(cause))?;
+        // A child that rejects the input may close its pipe early. Keep its diagnostic.
+        if output.status.success() {
+            written.map_err(|cause| self.exec_error(cause))?;
+        }
         self.maybe_check_output(output)
     }
 
@@ -713,6 +735,33 @@ mod tests {
             .downcast_ref::<std::io::Error>()
             .expect("source is an io error");
         assert_eq!(io_error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// A child can fill stderr and exit without reading stdin. Neither pipe may
+    /// deadlock, and the child's failure must survive the resulting broken pipe.
+    #[tokio::test]
+    async fn output_with_input_preserves_early_failure() -> anyhow::Result<()> {
+        let input = vec![0; 1024 * 1024];
+        let mut cmd = Cmd::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "dd if=/dev/zero bs=65536 count=16 >&2 2>/dev/null; exit 23",
+        ]);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            cmd.output_with_input(&input),
+        )
+        .await?;
+
+        let Err(super::Error::Status { error, .. }) = result else {
+            anyhow::bail!("expected the child's exit status and stderr");
+        };
+        assert_eq!(error.status.code(), Some(23));
+        assert_eq!(
+            error.output.map(|output| output.stderr.len()),
+            Some(input.len())
+        );
+        Ok(())
     }
 
     #[test]

@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::io::{Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::str::Utf8Error;
@@ -654,16 +653,11 @@ pub(crate) async fn worktree_patch(project: &Path) -> Result<Vec<u8>, Error> {
 
 /// Stage the inspected patch, not a fresh read of the working files.
 pub(crate) async fn stage_patch(bytes: &[u8]) -> Result<()> {
-    let mut file = tempfile::tempfile()?;
-    file.write_all(bytes)?;
-    file.rewind()?;
-
     let _guard = HOOK_INDEX.write().await;
     git_cmd()?
         .current_dir(root()?)
         .args(["apply", "--cached", "--whitespace=nowarn", "-p1", "-"])
-        .stdin(file)
-        .output()
+        .output_with_input(bytes)
         .await?;
     Ok(())
 }
