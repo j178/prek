@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::str::FromStr;
 
 use anyhow::Result;
@@ -256,34 +256,6 @@ impl BuiltinHooks {
         reporter.on_run_complete(progress);
         result
     }
-}
-
-/// Only fixers that request `CheckWritten` can be invoked here. Never fall back
-/// to an ordinary hook run: it could apply an expanding replacement twice.
-pub(crate) async fn check_fixes(
-    hook: &Hook,
-    written: &[PathBuf],
-    reporter: &HookRunReporter,
-) -> Result<HookOutput> {
-    let files: Vec<_> = written.iter().map(PathBuf::as_path).collect();
-    let check: HookFuture<'_> = match hook.builtin() {
-        Some(BuiltinHooks::PrettyFormatJson) => {
-            Box::pin(pretty_format_json::run(hook, &files, FixMode::CheckOnly))
-        }
-        Some(BuiltinHooks::ReplacePattern) => {
-            Box::pin(replace_pattern::run(hook, &files, FixMode::CheckOnly))
-        }
-        Some(BuiltinHooks::TrailingWhitespace) => Box::pin(fix_trailing_whitespace::run(
-            hook,
-            &files,
-            FixMode::CheckOnly,
-        )),
-        _ => anyhow::bail!("Hook `{hook}` did not provide a read-only fix check"),
-    };
-    let progress = reporter.on_run_start(hook, files.len());
-    let result = check.await;
-    reporter.on_run_complete(progress);
-    result
 }
 
 impl BuiltinHook {

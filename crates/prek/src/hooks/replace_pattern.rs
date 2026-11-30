@@ -9,7 +9,8 @@ use memchr::memchr_iter;
 use super::pattern::{regex_options, trim_line_ending};
 use crate::hook::Hook;
 use crate::hooks::{
-    AfterRun, FixMode, HookOutput, looks_binary, parse_hook_args, run_blocking_file_checks,
+    AfterRun, FixCheck, FixMode, HookOutput, looks_binary, parse_hook_args,
+    run_blocking_file_checks,
 };
 
 #[derive(Parser)]
@@ -190,7 +191,7 @@ fn fix_file(
     Ok(HookOutput::written(
         display_path,
         format!("Fixing {}\n", display_path.display()).into_bytes(),
-        AfterRun::CheckWritten,
+        AfterRun::CheckWritten(FixCheck::ReplacePattern),
     ))
 }
 

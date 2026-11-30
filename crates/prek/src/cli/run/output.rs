@@ -19,7 +19,7 @@ use crate::terminal::{USE_COLOR, sanitize_output};
 use crate::workspace::{Project, Workspace};
 
 use super::run::{
-    HookRunResult, ModificationScope, PriorityGroupResult, ProjectRunResult, RunStatus, RunSummary,
+    HookGroupResult, HookRunResult, ModificationScope, ProjectRunResult, RunStatus, RunSummary,
     ScheduledHook, SkipReason,
 };
 use super::{DRY_RUN, FAILED, FIXED, HookRunReporter, PASSED, SKIPPED, project_status_marker};
@@ -90,12 +90,12 @@ impl RunReport {
 
     pub(super) fn on_group_complete(
         &self,
-        group: &PriorityGroupResult,
+        group: &HookGroupResult,
         filter: ReportFilter<'_>,
     ) -> Result<()> {
         if self.timing == ReportTiming::AfterGroup {
             self.progress.clear_completed();
-            self.render_priority_group(group, "", filter)?;
+            self.render_group(group, "", filter)?;
             anstream::stdout().flush()?;
             return Ok(());
         }
@@ -142,19 +142,19 @@ impl RunReport {
 
     fn write_group(
         &self,
-        group: &PriorityGroupResult,
+        group: &HookGroupResult,
         hook_prefix: &str,
         filter: ReportFilter<'_>,
     ) -> Result<()> {
         self.progress.clear_completed();
         self.write_group_logs(group)?;
         self.progress
-            .suspend(|| self.render_priority_group(group, hook_prefix, filter))?;
+            .suspend(|| self.render_group(group, hook_prefix, filter))?;
 
         Ok(())
     }
 
-    fn write_group_logs(&self, group: &PriorityGroupResult) -> Result<()> {
+    fn write_group_logs(&self, group: &HookGroupResult) -> Result<()> {
         for result in &group.results {
             if result.shows_details(self.verbose) {
                 result.write_log_file()?;
@@ -163,9 +163,9 @@ impl RunReport {
         Ok(())
     }
 
-    fn render_priority_group(
+    fn render_group(
         &self,
-        group: &PriorityGroupResult,
+        group: &HookGroupResult,
         hook_prefix: &str,
         filter: ReportFilter<'_>,
     ) -> Result<()> {
@@ -410,10 +410,9 @@ impl ProjectRunResult<'_> {
     }
 }
 
-impl PriorityGroupResult {
+impl HookGroupResult {
     fn shows_group_failure(&self, filter: ReportFilter<'_>) -> bool {
-        self.modification == Some(ModificationScope::PriorityGroup)
-            && filter.shows(RunStatus::Failed)
+        self.modification == Some(ModificationScope::HookGroup) && filter.shows(RunStatus::Failed)
     }
 
     fn has_visible_report(&self, filter: ReportFilter<'_>) -> bool {

@@ -10,7 +10,7 @@ use super::diff::RunChanges;
 use crate::fs::CWD;
 use crate::git;
 use crate::hook::Hook;
-use crate::hooks::{self, AfterRun, HookOutput, HookReport};
+use crate::hooks::{AfterRun, HookOutput, HookReport};
 
 pub(super) fn supports_current_commit() -> Result<bool> {
     // A merge can select paths from MERGE_MSG that aren't in the staged diff.
@@ -47,60 +47,27 @@ pub(super) async fn run(
     let before = Snapshot::read(project).await?;
     let mut output = execute().await?;
 
-    let written = if let HookReport::Known { written, after } = &output.report {
+    if let HookReport::Known { written, after } = &output.report {
         if written.is_empty() {
             return Ok((output, RunChanges::Unchanged));
         }
         if *after == AfterRun::NeedsReview {
             return Ok(review(output, "the hook could not resolve all findings"));
         }
-        Some(written.as_slice())
-    } else {
-        None
-    };
+    }
 
     let after = Snapshot::read(project).await?;
-    if before.index != after.index {
-        return Ok(review(output, "the hook changed the index itself"));
-    }
-    if before.worktree == after.worktree {
-        if output.report.modified() {
-            return Ok(review(output, "no Git-visible fix"));
-        }
-        return Ok((output, RunChanges::Unchanged));
-    }
-    if !before.worktree.is_empty() {
-        return Ok(review(output, "there were already unstaged changes"));
-    }
-    if output.report == HookReport::Interrupted {
-        return Ok(review(output, "the hook was interrupted"));
-    }
+    let patch = match after.hook_diff(&before, project, matching, &output.report)? {
+        HookDiff::Unchanged => return Ok((output, RunChanges::Unchanged)),
+        HookDiff::NeedsReview(reason) => return Ok(review(output, reason)),
+        HookDiff::Eligible(patch) => patch,
+    };
 
-    let Some(patch) = after.patch_for(project, matching, written)? else {
+    if !verify_fix(hook, &mut output, reporter, execute, &after).await? {
         return Ok(review(
             output,
-            "the changes are not confined to the hook's staged files",
+            "the verification run did not pass without further changes",
         ));
-    };
-
-    let verification = match &output.report {
-        HookReport::Known {
-            written,
-            after: AfterRun::CheckWritten,
-        } => Some(hooks::check_fixes(hook, written, reporter).await?),
-        HookReport::ExitCode if output.exit_status != 0 => Some(execute().await?),
-        _ => None,
-    };
-    if let Some(verification) = verification {
-        output.output.extend_from_slice(&verification.output);
-        output.exit_status = verification.exit_status;
-
-        if output.exit_status != 0 || Snapshot::read(project).await? != after {
-            return Ok(review(
-                output,
-                "the verification run did not pass without further changes",
-            ));
-        }
     }
 
     git::stage_patch(patch)
@@ -109,10 +76,41 @@ pub(super) async fn run(
     Ok((output, RunChanges::Staged))
 }
 
+/// A verification run must both pass and leave the inspected patch and index intact.
+async fn verify_fix(
+    hook: &Hook,
+    output: &mut HookOutput,
+    reporter: &HookRunReporter,
+    execute: impl AsyncFn() -> Result<HookOutput>,
+    expected: &Snapshot,
+) -> Result<bool> {
+    let check = match &output.report {
+        HookReport::Known {
+            written,
+            after: AfterRun::CheckWritten(check),
+        } => check.run(hook, written, reporter).await?,
+        HookReport::ExitCode if output.exit_status != 0 => execute().await?,
+        _ => return Ok(true),
+    };
+
+    output.output.extend(check.output);
+    output.exit_status = check.exit_status;
+    Ok(check.exit_status == 0 && Snapshot::read(hook.project().path()).await? == *expected)
+}
+
 #[derive(PartialEq, Eq)]
 struct Snapshot {
     index: Vec<u8>,
     worktree: Vec<u8>,
+}
+
+enum HookDiff<'a> {
+    /// No Git-visible change and no reported write.
+    Unchanged,
+    /// Why prek cannot safely stage a fix.
+    NeedsReview(&'static str),
+    /// The patch only touches matching staged files. It may still need verification.
+    Eligible(&'a [u8]),
 }
 
 impl Snapshot {
@@ -120,6 +118,38 @@ impl Snapshot {
         Ok(Self {
             index: git::staged_diff(project).await?,
             worktree: git::worktree_patch(project).await?,
+        })
+    }
+
+    fn hook_diff(
+        &self,
+        before: &Self,
+        project: &Path,
+        matching: &[&Path],
+        report: &HookReport,
+    ) -> Result<HookDiff<'_>> {
+        if self.index != before.index {
+            return Ok(HookDiff::NeedsReview("the hook changed the index itself"));
+        }
+        let written = report.written_files();
+        if self.worktree == before.worktree {
+            return Ok(match written {
+                None | Some([]) => HookDiff::Unchanged,
+                Some(_) => HookDiff::NeedsReview("no Git-visible fix"),
+            });
+        }
+        if !before.worktree.is_empty() {
+            return Ok(HookDiff::NeedsReview("there were already unstaged changes"));
+        }
+        if matches!(report, HookReport::Interrupted) {
+            return Ok(HookDiff::NeedsReview("the hook was interrupted"));
+        }
+
+        Ok(match self.patch_for(project, matching, written)? {
+            Some(patch) => HookDiff::Eligible(patch),
+            None => {
+                HookDiff::NeedsReview("the changes are not confined to the hook's staged files")
+            }
         })
     }
 

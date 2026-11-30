@@ -211,14 +211,15 @@ repos:
     }
 }
 
-/// Use the same unannotated executable for both exit-code conventions and a
-/// residual failure. Only a nonzero result with an eligible fix gets a retry.
+/// Only a nonzero result with an eligible fix gets a retry. That retry must
+/// both succeed and leave the worktree alone.
 #[test]
 fn external_formatter_exit_protocol() {
     let cases = [
         ("zero", true, "x"),
         ("one", true, "xx"),
         ("bad", false, "xx"),
+        ("changes-again", false, "xx"),
         #[cfg(unix)]
         ("signal", false, "x"),
     ];
@@ -254,6 +255,8 @@ repos:
                     import os, signal
                     os.kill(os.getpid(), signal.SIGTERM)
                 sys.exit(before != b'zero')
+            if before == b'changes-again\n':
+                path.write_bytes(b'another edit\n')
             sys.exit(before == b'bad\n')
         "},
             )
@@ -273,6 +276,39 @@ repos:
         }
         assert_eq!(context.read(".git/runs"), runs);
     }
+}
+
+/// A hook that stages its own edit leaves a clean worktree. Its index change
+/// still blocks the commit, even when the hook exits successfully.
+#[test]
+fn hook_changes_the_index_itself() {
+    let context = TestEnv::new()
+        .with_config(
+            r#"
+repos:
+  - repo: local
+    hooks:
+      - id: self-stage
+        name: self-stage
+        language: system
+        entry: >-
+          python3 -c 'from pathlib import Path; import subprocess;
+          Path("doc.txt").write_bytes(b"fixed\n");
+          subprocess.run(["git", "add", "doc.txt"], check=True)'
+        files: ^doc\.txt$
+        stage_fixed: true
+"#,
+        )
+        .with_file("doc.txt", "original\n")
+        .init_git();
+    context.install().assert().success();
+    context
+        .git()
+        .command()
+        .args(["commit", "-m", "self-staged"])
+        .assert()
+        .failure();
+    assert_blob(&context, ":doc.txt", "fixed\n");
 }
 
 /// Once a hook leaves unstaged edits, later fixes stay in the worktree for

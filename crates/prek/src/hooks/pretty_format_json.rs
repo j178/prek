@@ -9,7 +9,9 @@ use serde_json::Value;
 use serde_json::ser::{Formatter, PrettyFormatter};
 
 use crate::hook::Hook;
-use crate::hooks::{AfterRun, FixMode, HookOutput, parse_hook_args, run_blocking_file_checks};
+use crate::hooks::{
+    AfterRun, FixCheck, FixMode, HookOutput, parse_hook_args, run_blocking_file_checks,
+};
 
 #[derive(Parser, Debug)]
 #[command(disable_help_subcommand = true)]
@@ -54,7 +56,7 @@ impl PreparedArgs {
         if self.indent_bytes.iter().all(|b| matches!(b, b' ' | b'\t')) {
             AfterRun::Satisfied
         } else {
-            AfterRun::CheckWritten
+            AfterRun::CheckWritten(FixCheck::PrettyFormatJson)
         }
     }
 }

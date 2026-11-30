@@ -75,7 +75,9 @@ pub(super) type ScheduledHook = HookPlan<InstalledHook>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunOrigin {
+    /// A direct CLI run leaves fixes for review, even with `--stage pre-commit`.
     Command,
+    /// An installed Git hook. Only `pre-commit` may stage fixes.
     GitHook,
 }
 
@@ -649,28 +651,28 @@ struct ProjectRun<'project> {
 pub(super) struct ProjectRunResult<'project> {
     pub(super) project: &'project Project,
     pub(super) report_filter: ReportFilter<'project>,
-    pub(super) groups: Vec<PriorityGroupResult>,
+    pub(super) groups: Vec<HookGroupResult>,
     stop_after_level: bool,
 }
 
 impl ProjectRunResult<'_> {
     pub(super) fn failed(&self) -> bool {
-        self.groups.iter().any(PriorityGroupResult::failed)
+        self.groups.iter().any(HookGroupResult::failed)
     }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum ModificationScope {
     SingleHook,
-    PriorityGroup,
+    HookGroup,
 }
 
-pub(super) struct PriorityGroupResult {
+pub(super) struct HookGroupResult {
     pub(super) results: Vec<HookRunResult>,
     pub(super) modification: Option<ModificationScope>,
 }
 
-impl PriorityGroupResult {
+impl HookGroupResult {
     fn new(mut results: Vec<HookRunResult>, modified_files: bool) -> Self {
         let modification = if modified_files {
             let mut executed = results
@@ -681,7 +683,7 @@ impl PriorityGroupResult {
                     only.status = RunStatus::Failed;
                     Some(ModificationScope::SingleHook)
                 }
-                _ => Some(ModificationScope::PriorityGroup),
+                _ => Some(ModificationScope::HookGroup),
             }
         } else {
             None
@@ -817,7 +819,7 @@ impl HookRunner<'_> {
         tag_cache: &FileTagCache,
         semaphore: Rc<Semaphore>,
         diff_tracker: &mut DiffTracker<'_>,
-    ) -> Result<PriorityGroupResult> {
+    ) -> Result<HookGroupResult> {
         let group_requires_diff_tracking = !self.dry_run
             && group_hooks.iter().filter_map(HookPlan::as_run).any(|hook| {
                 hook.requires_diff_tracking() && !(self.stage_fixes && hook.stage_fixed)
@@ -827,16 +829,16 @@ impl HookRunner<'_> {
             .await?;
 
         let group_results = self
-            .run_priority_group(group_hooks, project_input, tag_cache, semaphore)
+            .run_hook_group(group_hooks, project_input, tag_cache, semaphore)
             .await?;
 
         let modified = diff_tracker
             .finish_group(group_results.iter().map(|result| result.changes))
             .await?;
-        Ok(PriorityGroupResult::new(group_results, modified))
+        Ok(HookGroupResult::new(group_results, modified))
     }
 
-    async fn run_priority_group(
+    async fn run_hook_group(
         &self,
         group_hooks: Vec<ScheduledHook>,
         project_input: &ProjectHookInput<'_, '_>,
@@ -941,14 +943,11 @@ impl HookRunner<'_> {
                 let output = execute()
                     .await
                     .with_context(|| format!("Failed to run hook `{installed_hook}`"))?;
-                let changes = if output.report.modified() {
-                    RunChanges::Modified
-                } else if !matches!(output.report, hooks::HookReport::Known { .. })
-                    && !installed_hook.is_workspace_read_only()
-                {
-                    RunChanges::Unknown
-                } else {
-                    RunChanges::Unchanged
+                let changes = match output.report.written_files() {
+                    Some([]) => RunChanges::Unchanged,
+                    Some(_) => RunChanges::Modified,
+                    None if installed_hook.is_workspace_read_only() => RunChanges::Unchanged,
+                    None => RunChanges::Unknown,
                 };
                 (output, changes)
             }
@@ -983,7 +982,8 @@ impl HookRunner<'_> {
     }
 }
 
-/// Group hooks by priority, merging adjacent implicit groups that are safe to run concurrently.
+/// Start with equal-priority groups. Merge adjacent implicit read-only groups and give hooks
+/// that stage fixes a group of their own.
 fn group_hooks(mut hooks: Vec<ScheduledHook>, stage_fixes: bool) -> Vec<Vec<ScheduledHook>> {
     hooks.sort_by_key(|hook| (hook.priority(), hook.idx));
 

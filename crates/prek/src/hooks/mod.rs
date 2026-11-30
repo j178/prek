@@ -5,8 +5,9 @@ use std::pin::Pin;
 use clap::Parser;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
+use crate::cli::run::HookRunReporter;
 use crate::hook::Hook;
-pub(crate) use crate::hooks::builtin::{BuiltinHooks, check_fixes};
+pub(crate) use crate::hooks::builtin::BuiltinHooks;
 pub(crate) use crate::hooks::file_cache::FileReadCache;
 pub(crate) use crate::hooks::meta::MetaHooks;
 pub(crate) use crate::hooks::remote::remote_hook_effect;
@@ -52,33 +53,85 @@ type HookFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<HookOutput>> + 
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum FixMode {
+    /// Use the hook's configured check or fix mode.
     AsConfigured,
+    /// Check only the supplied files without writing.
     CheckOnly,
 }
 
-/// The strongest requirement across all files determines whether a fix can be staged.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+/// A read-only verifier supplied by the hook that wrote the files.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FixCheck {
+    /// Check that the result is valid JSON in the configured format.
+    PrettyFormatJson,
+    /// Check that another replacement pass would leave the file unchanged.
+    ReplacePattern,
+    /// Check that another trim under the same rules would leave each line unchanged.
+    TrailingWhitespace,
+}
+
+impl FixCheck {
+    pub(crate) async fn run(
+        self,
+        hook: &Hook,
+        written: &[PathBuf],
+        reporter: &HookRunReporter,
+    ) -> anyhow::Result<HookOutput> {
+        let files: Vec<_> = written.iter().map(PathBuf::as_path).collect();
+        let progress = reporter.on_run_start(hook, files.len());
+        let mode = FixMode::CheckOnly;
+        let check: HookFuture<'_> = match self {
+            Self::PrettyFormatJson => Box::pin(pretty_format_json::run(hook, &files, mode)),
+            Self::ReplacePattern => Box::pin(replace_pattern::run(hook, &files, mode)),
+            Self::TrailingWhitespace => Box::pin(fix_trailing_whitespace::run(hook, &files, mode)),
+        };
+        let result = check.await;
+        reporter.on_run_complete(progress);
+        result
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AfterRun {
+    /// No findings remain. No second run is needed.
     Satisfied,
-    /// Checking the reported files is sufficient; no other inputs are needed.
-    CheckWritten,
+    /// Verify just the written files with this read-only check.
+    CheckWritten(FixCheck),
+    /// Some findings remain or cannot be verified. Leave any fixes for review.
     NeedsReview,
+}
+
+impl AfterRun {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Satisfied, after) | (after, Self::Satisfied) => after,
+            (Self::CheckWritten(a), Self::CheckWritten(b)) if a == b => self,
+            // One checker must be able to certify the entire batch.
+            _ => Self::NeedsReview,
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum HookReport {
-    /// The hook knows which files it wrote and whether its work is complete.
+    /// The hook reports its written files and whether its findings are resolved.
     Known {
         written: Vec<PathBuf>,
         after: AfterRun,
     },
+    /// An exit code, but no list of changed files.
     ExitCode,
+    /// No exit code was available. Do not retry the hook or stage its edits.
     Interrupted,
 }
 
 impl HookReport {
-    pub(crate) fn modified(&self) -> bool {
-        matches!(self, Self::Known { written, .. } if !written.is_empty())
+    /// An empty list means no files were written; `None` means the hook did not say.
+    pub(crate) fn written_files(&self) -> Option<&[PathBuf]> {
+        match self {
+            Self::Known { written, .. } => Some(written),
+            Self::ExitCode | Self::Interrupted => None,
+        }
     }
 }
 
@@ -145,7 +198,7 @@ impl HookOutput {
                 },
             ) => {
                 written.extend(paths);
-                *after = (*after).max(result);
+                *after = after.merge(result);
             }
             (HookReport::Interrupted, _) | (_, HookReport::Interrupted) => {
                 self.report = HookReport::Interrupted;
@@ -316,7 +369,7 @@ mod tests {
 
         assert_eq!(result.output, b"0129");
         assert_eq!(result.exit_status, 1);
-        assert!(result.report.modified());
+        assert!(matches!(result.report.written_files(), Some([_, ..])));
         assert_eq!(fs_err::read(dir.path().join("shared"))?, b"3");
         Ok(())
     }

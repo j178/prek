@@ -6,13 +6,17 @@ use crate::git;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RunChanges {
+    /// No files changed, regardless of the hook's exit code.
     Unchanged,
+    /// Changes need review and fail the group.
     Modified,
+    /// No write report is available. Compare the worktree before and after the group.
     Unknown,
+    /// The accepted fixes are already in the index.
     Staged,
 }
 
-/// Tracks project worktree changes across hook priority groups.
+/// Tracks project worktree changes across hook groups.
 pub(super) struct DiffTracker<'a> {
     path: &'a Path,
     /// None until the first comparison, or after a known write invalidates it.

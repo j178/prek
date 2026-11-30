@@ -1539,14 +1539,13 @@ Example:
 
 !!! danger "Parallel hooks modifying files"
 
-    If two hooks run in the same priority group and both mutate the same files (or depend on shared state), results are undefined.
+    If two hooks run concurrently and both mutate the same files (or depend on shared state), results are undefined.
     Use separate priorities to avoid overlap.
 
 !!! note "Hooks modifying files without a non-zero exit code"
 
-    By default, if a hook modifies files without emitting a non-zero exit code (e.g. `ruff format`), the priority group as a whole will fail. A hook configured with [`stage_fixed`](#stage_fixed) can instead accept its own fixes during a commit.
-    It is not possible for prek to attribute the failure to a specific hook in the group which modified files.
-    Use separate priorities for clearer failure attribution.
+    By default, a hook that modifies files (e.g. `ruff format`) fails even if it exits zero. If several hooks ran together, prek reports the modification for the whole group because it cannot tell which hook wrote the files.
+    Use separate priorities for clearer failure attribution, or enable [`stage_fixed`](#stage_fixed) on a formatter to accept its fixes during a commit.
 
 !!! note "`require_serial` is different"
 

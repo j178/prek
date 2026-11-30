@@ -7,7 +7,8 @@ use clap::Parser;
 
 use crate::hook::Hook;
 use crate::hooks::{
-    AfterRun, FixMode, HookOutput, looks_binary, parse_hook_args, run_blocking_file_checks,
+    AfterRun, FixCheck, FixMode, HookOutput, looks_binary, parse_hook_args,
+    run_blocking_file_checks,
 };
 
 const MARKDOWN_LINE_BREAK: &[u8] = b"  ";
@@ -164,7 +165,7 @@ fn fix_file(
     fs_err::write(file_path, &content)?;
     // Custom characters can expose a different line ending or Markdown hard break.
     let after = if chars.is_some() {
-        AfterRun::CheckWritten
+        AfterRun::CheckWritten(FixCheck::TrailingWhitespace)
     } else {
         AfterRun::Satisfied
     };
