@@ -3,7 +3,6 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
-use itertools::Itertools;
 use regex::Regex;
 
 use crate::config::parse_project_toml;
@@ -50,17 +49,23 @@ pub(super) fn read_frozen_refs(path: &Path) -> Result<Vec<FrozenRef>> {
 
     match path.extension() {
         Some(ext) if ext.eq_ignore_ascii_case("toml") => {
+            let rev_spans = toml_revision_spans(path, &content)?;
             let line_starts = std::iter::once(0)
                 .chain(content.match_indices('\n').map(|(pos, _)| pos + 1))
                 .collect::<Vec<_>>();
-            Ok(toml_revisions(path, &content)?
+            Ok(rev_spans
                 .into_iter()
-                .map(|rev| {
-                    let line_number = line_starts.partition_point(|&start| start <= rev.value.end);
+                .map(|span| {
+                    let line_number = line_starts.partition_point(|&start| start <= span.end);
                     let start = line_starts[line_number - 1];
-                    let line = &content[start..rev.value.end + rev.suffix.len()];
-                    let comment_start = if rev.suffix.trim_start().starts_with('#') {
-                        rev.value.end - start
+                    let end = line_starts
+                        .get(line_number)
+                        .copied()
+                        .unwrap_or(content.len());
+                    let line = content[start..end].trim_end_matches(['\r', '\n']);
+                    let value_end = span.end - start;
+                    let comment_start = if line[value_end..].trim_start().starts_with('#') {
+                        value_end
                     } else {
                         line.len()
                     };
@@ -78,8 +83,7 @@ pub(super) fn read_frozen_refs(path: &Path) -> Result<Vec<FrozenRef>> {
 }
 
 fn inline_comment_spacing(comment: &str) -> Option<&str> {
-    let comment_index = comment.find('#')?;
-    let (spacing, _) = comment.split_at(comment_index);
+    let (spacing, _) = comment.split_once('#')?;
     spacing.chars().all(char::is_whitespace).then_some(spacing)
 }
 
@@ -105,39 +109,29 @@ pub(super) async fn write_new_config(path: &Path, revisions: &[Option<Revision>]
     Ok(())
 }
 
-struct TomlRevision<'a> {
-    value: Range<usize>,
-    /// Text after the value up to the end of its line, excluding the line ending.
-    suffix: &'a str,
-}
-
-fn toml_revisions<'a>(path: &Path, content: &'a str) -> Result<Vec<TomlRevision<'a>>> {
+fn toml_revision_spans(path: &Path, content: &str) -> Result<Vec<Range<usize>>> {
     let config = parse_project_toml(path, content)?;
     let repos = config
         .get_ref()
         .get("repos")
         .and_then(|v| v.get_ref().as_array())
         .with_context(|| format!("Missing `repos` array in `{}`", path.user_display()))?;
-    let mut remote_repos = Vec::new();
+    let mut rev_spans = Vec::new();
     for repo in repos {
         let repo = repo.get_ref();
         let name = repo.get("repo").and_then(|v| v.get_ref().as_str());
         if matches!(name, Some("local" | "meta" | "builtin")) {
             continue;
         }
-        let value = repo
-            .get("rev")
-            .with_context(|| {
-                format!(
-                    "Found remote repo without `rev` in `{}`",
-                    path.user_display()
-                )
-            })?
-            .span();
-        let suffix = content[value.end..].lines().next().unwrap_or_default();
-        remote_repos.push(TomlRevision { value, suffix });
+        let rev = repo.get("rev").with_context(|| {
+            format!(
+                "Found remote repo without `rev` in `{}`",
+                path.user_display()
+            )
+        })?;
+        rev_spans.push(rev.span());
     }
-    Ok(remote_repos)
+    Ok(rev_spans)
 }
 
 /// Replace just the revision values and their frozen comments. Re-serializing a shared
@@ -147,11 +141,11 @@ pub(super) fn render_updated_toml_config(
     content: &str,
     revisions: &[Option<Revision>],
 ) -> Result<String> {
-    let remote_repos = toml_revisions(path, content)?;
-    if remote_repos.len() != revisions.len() {
+    let rev_spans = toml_revision_spans(path, content)?;
+    if rev_spans.len() != revisions.len() {
         anyhow::bail!(
             "Found {} remote repos in `{}` but expected {}, file content may have changed",
-            remote_repos.len(),
+            rev_spans.len(),
             path.user_display(),
             revisions.len()
         );
@@ -159,27 +153,29 @@ pub(super) fn render_updated_toml_config(
 
     let mut output = String::with_capacity(content.len());
     let mut last_end = 0;
-    for (rev, revision) in remote_repos.into_iter().zip_eq(revisions) {
+    for (span, revision) in rev_spans.into_iter().zip(revisions) {
         let Some(revision) = revision else {
             continue;
         };
 
-        output.push_str(&content[last_end..rev.value.start]);
+        output.push_str(&content[last_end..span.start]);
         output.push_str(&toml_edit::Value::from(revision.rev.as_str()).to_string());
-        last_end = rev.value.end;
+        last_end = span.end;
+        let suffix = content[span.end..].lines().next().unwrap_or_default();
+        let after_rev = suffix.trim_start();
         if let Some(frozen) = &revision.frozen {
-            if !rev.suffix.trim().is_empty() && !rev.suffix.trim_start().starts_with('#') {
+            if !after_rev.is_empty() && !after_rev.starts_with('#') {
                 anyhow::bail!(
                     "Put `rev` on its own line in `{}` to add a frozen comment",
                     path.user_display()
                 );
             }
-            output.push_str(inline_comment_spacing(rev.suffix).unwrap_or("  "));
+            output.push_str(inline_comment_spacing(suffix).unwrap_or("  "));
             output.push_str("# frozen: ");
             output.push_str(frozen);
-            last_end += rev.suffix.len();
-        } else if rev.suffix.trim_start().starts_with("# frozen:") {
-            last_end += rev.suffix.len();
+            last_end += suffix.len();
+        } else if after_rev.starts_with("# frozen:") {
+            last_end += suffix.len();
         }
     }
     output.push_str(&content[last_end..]);
@@ -218,7 +214,7 @@ pub(super) fn render_updated_yaml_config(
         );
     }
 
-    for (line_no, revision) in rev_lines.iter().zip_eq(revisions) {
+    for (line_no, revision) in rev_lines.iter().zip(revisions) {
         let Some(revision) = revision else {
             continue;
         };
