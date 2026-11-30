@@ -253,6 +253,9 @@ pub(crate) async fn try_repo(
     verbose: bool,
     printer: Printer,
 ) -> Result<ExitStatus> {
+    // Fail before cloning the repository or prompting for credentials.
+    run_args.validate()?;
+
     if config.is_some() {
         warn_user!("`--config` option is ignored when using `try-repo`");
     }
