@@ -1224,6 +1224,26 @@ fn json_output_format_rejects_show_diff_on_failure() {
     ");
 }
 
+/// `try-repo` rejects the JSON and `--show-diff-on-failure` combination before it touches the
+/// repository. The unreachable remote would otherwise fail the clone with a different error.
+#[test]
+fn json_output_format_try_repo_rejects_show_diff_on_failure_before_clone() {
+    let context = TestEnv::new().init_git();
+
+    cmd_snapshot!(context, context.try_repo().args([
+        "file:///nonexistent/prek-try-repo",
+        "--output-format=json",
+        "--show-diff-on-failure",
+    ]), @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: `--show-diff-on-failure` cannot be used with `--output-format json`
+    ");
+}
+
 /// A hook disabled with `--skip` keeps the `explicit` reason when `--fail-fast` stops the run
 /// before its group is reached, while a hook that was only prevented from starting reports `fail-fast`.
 #[test]

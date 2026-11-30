@@ -98,6 +98,7 @@ pub(crate) async fn run(
         required_groups,
         no_groups,
     } = args;
+    options.validate()?;
     let RunOptions {
         includes,
         skips,
@@ -111,12 +112,6 @@ pub(crate) async fn run(
         output_format,
         extra: extra_args,
     } = options;
-
-    // The diff is written to stdout, which JSON mode reserves for its single document.
-    // This is checked here rather than in Clap so that an explicit `--output-format text` still works.
-    if output_format == RunOutputFormat::Json && show_diff_on_failure {
-        anyhow::bail!("`--show-diff-on-failure` cannot be used with `--output-format json`");
-    }
 
     let selection: FileSelection = file_selection.into();
     let fail_fast = flag(fail_fast, no_fail_fast);

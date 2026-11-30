@@ -768,6 +768,21 @@ pub(crate) struct RunOptions {
     pub(crate) extra: RunExtraArgs,
 }
 
+impl RunOptions {
+    /// Rejects option combinations that Clap cannot express.
+    ///
+    /// `--show-diff-on-failure` writes to stdout, which JSON mode reserves for its single
+    /// document. Clap cannot compare flag values, and a `conflicts_with` would also reject an
+    /// explicit `--output-format text`. Commands that do expensive work before running hooks
+    /// should call this first.
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        if self.output_format == RunOutputFormat::Json && self.show_diff_on_failure {
+            anyhow::bail!("`--show-diff-on-failure` cannot be used with `--output-format json`");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq, clap::ValueEnum, Default)]
 pub(crate) enum RunOutputFormat {
     #[default]
