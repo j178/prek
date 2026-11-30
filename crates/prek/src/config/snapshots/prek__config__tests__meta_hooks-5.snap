@@ -23,6 +23,8 @@ Config {
                                             "prek.toml",
                                             ".pre-commit-config.yaml",
                                             ".pre-commit-config.yml",
+                                            "pyproject.toml",
+                                            "Cargo.toml",
                                         ],
                                         ..
                                     },
@@ -64,6 +66,8 @@ Config {
                                             "prek.toml",
                                             ".pre-commit-config.yaml",
                                             ".pre-commit-config.yml",
+                                            "pyproject.toml",
+                                            "Cargo.toml",
                                         ],
                                         ..
                                     },

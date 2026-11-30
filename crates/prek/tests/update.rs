@@ -2493,6 +2493,48 @@ fn update_toml() {
 }
 
 #[test]
+fn update_embedded_cargo_config() {
+    let context = TestEnv::new();
+    let repo = create_local_git_repo(&context, "embedded", &["v1.0.0", "v2.0.0"]);
+    let manifest = indoc::formatdoc! {r#"
+        [package]
+        name = "example"
+        version = "0.1.0"
+
+        [dependencies.example]
+        git = "https://example.org/example.git"
+        rev = "main"
+
+        [[workspace.metadata.prek.repos]]
+        repo = "{repo}"
+        rev = "workspace" # frozen: other-tag
+        hooks = []
+
+        [[package.metadata.prek.repos]]
+        repo = "{repo}"
+        rev = "v1.0.0" # keep this comment
+        hooks = [{{ id = "test-hook" }}]
+    "#}
+    .replace('\n', "\r\n");
+    let context = context.with_file("Cargo.toml", &manifest).init_git();
+
+    // A root package selects package metadata. Preserve the other revisions and CRLF endings.
+    cmd_snapshot!(context, context.update().args(["--cooldown-days", "0"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    [HOME]/test-repos/embedded
+      updating rev `v1.0.0` -> `v2.0.0`
+
+    ----- stderr -----
+    ");
+    assert_eq!(
+        context.read("Cargo.toml"),
+        manifest.replace("v1.0.0", "v2.0.0")
+    );
+}
+
+#[test]
 fn update_toml_with_comment() {
     let context = TestEnv::new();
 

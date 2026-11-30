@@ -1063,15 +1063,15 @@ fn workspace_hook_impl_no_project_found() {
     let mut commit = context.git_at(&empty_dir).command();
     commit.arg("commit").arg("-m").arg("Test commit");
 
-    cmd_snapshot!(context, commit, @r"
+    cmd_snapshot!(context, commit, @"
     success: false
     exit_code: 1
     ----- stdout -----
 
     ----- stderr -----
-    error: No `prek.toml` or `.pre-commit-config.yaml` found in the current directory or parent directories.
+    error: No prek configuration found in the current directory or parent directories.
 
-    hint: If you just added one, rerun your command with the `--refresh` flag to rescan the workspace.
+    hint: If you just added a configuration, rerun your command with the `--refresh` flag to rescan the workspace.
     - To temporarily silence this, run `PREK_ALLOW_NO_CONFIG=1 git ...`
     - To permanently silence this, install hooks with the `--allow-missing-config` flag
     - To uninstall hooks, run `prek uninstall`

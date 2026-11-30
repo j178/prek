@@ -994,15 +994,15 @@ fn skips() {
 fn workspace_no_projects() {
     let context = TestEnv::new().with_config("repos: []").init_git();
 
-    cmd_snapshot!(context, context.run().arg("--skip").arg("."), @r"
+    cmd_snapshot!(context, context.run().arg("--skip").arg("."), @"
     success: false
     exit_code: 2
     ----- stdout -----
 
     ----- stderr -----
-    error: No `prek.toml` or `.pre-commit-config.yaml` found in the current directory or parent directories.
+    error: No prek configuration found in the current directory or parent directories.
 
-    hint: If you just added one, rerun your command with the `--refresh` flag to rescan the workspace.
+    hint: If you just added a configuration, rerun your command with the `--refresh` flag to rescan the workspace.
     ");
 }
 
@@ -1216,15 +1216,15 @@ fn submodule_discovery() -> Result<()> {
     fs_err::remove_file(submodule_path.join(".pre-commit-config.yaml"))?;
     submodule_git.add(".").commit("Remove config");
 
-    cmd_snapshot!(context, context.run().current_dir(&submodule_path), @r"
+    cmd_snapshot!(context, context.run().current_dir(&submodule_path), @"
     success: false
     exit_code: 2
     ----- stdout -----
 
     ----- stderr -----
-    error: No `prek.toml` or `.pre-commit-config.yaml` found in the current directory or parent directories.
+    error: No prek configuration found in the current directory or parent directories.
 
-    hint: If you just added one, rerun your command with the `--refresh` flag to rescan the workspace.
+    hint: If you just added a configuration, rerun your command with the `--refresh` flag to rescan the workspace.
     ");
 
     Ok(())

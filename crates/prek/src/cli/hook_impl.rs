@@ -12,7 +12,7 @@ use prek_consts::env_vars::{EnvVars, EnvVarsRead};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::cli::{self, ExitStatus, RunArgs, RunOptions};
-use crate::config::HookType;
+use crate::config::{HookType, has_project_config};
 use crate::fs::CWD;
 use crate::languages::resolve_command;
 use crate::printer::Printer;
@@ -75,6 +75,9 @@ pub(crate) async fn hook_impl(
 
                 Ok(ExitStatus::Failure)
             };
+        }
+        if allow_missing_config && !has_project_config(config)? {
+            return Ok(legacy_code.into());
         }
         writeln!(printer.stdout(), "Using config file: {}", config.display())?;
     } else {

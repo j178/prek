@@ -7,7 +7,6 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 use owo_colors::OwoColorize;
-use prek_consts::CONFIG_FILENAMES;
 use same_file::is_same_file;
 
 use crate::cli::reporter::HookInitReporter;
@@ -209,12 +208,11 @@ fn get_hook_types(
             .clone()
             .unwrap_or_default()
     } else {
-        let fallbacks = CONFIG_FILENAMES
-            .iter()
-            .map(Path::new)
-            .filter(|p| p.exists());
-        if let Some(path) = config.into_iter().chain(fallbacks).next() {
-            match load_config(path) {
+        let path = config
+            .map(Path::to_path_buf)
+            .or_else(|| Project::find_config(&CWD));
+        if let Some(path) = path {
+            match load_config(&path) {
                 Ok(cfg) => cfg.default_install_hook_types.unwrap_or_default(),
                 Err(err) => {
                     err.warn_parse_error();

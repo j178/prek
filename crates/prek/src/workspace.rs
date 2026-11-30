@@ -35,7 +35,7 @@ pub(crate) enum Error {
     Git(#[from] anyhow::Error),
 
     #[error(
-        "No `prek.toml` or `.pre-commit-config.yaml` found in the current directory or parent directories.\n\n{} If you just added one, rerun your command with the `--refresh` flag to rescan the workspace.",
+        "No prek configuration found in the current directory or parent directories.\n\n{} If you just added a configuration, rerun your command with the `--refresh` flag to rescan the workspace.",
         "hint:".yellow().bold(),
     )]
     MissingConfigFile,
@@ -245,8 +245,8 @@ impl Project {
         })
     }
 
-    pub(crate) fn has_config(path: &Path) -> bool {
-        Self::find_configs(path, None).next().is_some()
+    pub(crate) fn find_config(path: &Path) -> Option<PathBuf> {
+        Self::find_configs(path, None).next().map(|(_, path)| path)
     }
 
     fn find_configs<'a>(
@@ -292,7 +292,9 @@ impl Project {
                     return None;
                 }
                 let file = path.join(name);
-                if matches!(candidate, Candidate::File) || file.is_file() {
+                if (matches!(candidate, Candidate::File) || file.is_file())
+                    && config::has_project_config(&file).unwrap_or(false)
+                {
                     Some((name, file))
                 } else {
                     None
@@ -508,7 +510,7 @@ pub(crate) struct WorkspaceCache {
 }
 
 impl WorkspaceCache {
-    const CURRENT_VERSION: u32 = 1;
+    const CURRENT_VERSION: u32 = 2;
     /// Maximum cache age before forcing rediscovery (1 hour)
     const MAX_CACHE_AGE: u64 = 60 * 60;
 
@@ -673,7 +675,7 @@ impl Workspace {
         let workspace_root = dir
             .ancestors()
             .take_while(|p| git_root.parent().map(|root| *p != root).unwrap_or(true))
-            .find(|p| Project::has_config(p))
+            .find(|p| Project::find_config(p).is_some())
             .ok_or(Error::MissingConfigFile)?
             .to_path_buf();
 
