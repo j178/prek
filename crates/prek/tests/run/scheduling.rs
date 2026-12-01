@@ -399,6 +399,47 @@ fn priority_fail_fast_stops_later_groups() {
     "#);
 }
 
+/// An execution error must let a running sibling finish on the staged tree
+/// before restoring edits, while hooks still waiting for a slot stay unstarted.
+#[test]
+fn hook_error_drains_running_siblings() {
+    use assert_cmd::assert::OutputAssertExt;
+
+    let context = TestEnv::new()
+        .with_file("prek.toml", indoc::indoc! {r#"
+            [[repos]]
+            repo = "local"
+            hooks = [
+              { id = "reader", name = "reader", language = "system", entry = "python3 read.py", priority = 0 },
+              { id = "missing", name = "missing", language = "system", entry = "prek-test-missing-executable", priority = 0 },
+              { id = "queued", name = "queued", language = "system", entry = "python3 -c 'open(\"queued\", \"w\").close()'", priority = 0 },
+            ]
+        "#})
+        .with_file("read.py", indoc::indoc! {r"
+            from pathlib import Path
+            import sys
+
+            # Finishing this write requires the runner to drain the child's pipe.
+            sys.stdout.buffer.write(b'x' * (1024 * 1024))
+            sys.stdout.buffer.flush()
+            Path('observed').write_bytes(Path('input').read_bytes())
+        "})
+        .with_file("input", "staged")
+        .init_git();
+    context.write_file("input", "unstaged");
+
+    context
+        .run()
+        .args(["--color", "never", "--no-progress"])
+        .env("PREK_CONCURRENT_HOOKS", "2")
+        .env_remove("PREK_NO_CONCURRENCY")
+        .assert()
+        .code(2);
+    assert_eq!(context.read("observed"), "staged");
+    assert_eq!(context.read("input"), "unstaged");
+    assert!(!context.child("queued").exists());
+}
+
 #[test]
 fn explicitly_skipped_hook_does_not_affect_priority_group_outcome() {
     let context = TestEnv::new().with_file("file.txt", "hello\n").init_git();

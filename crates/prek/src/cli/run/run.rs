@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::ops::Deref;
@@ -8,8 +9,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use asyncband::semaphore::Semaphore;
-use futures_util::TryStreamExt;
-use futures_util::future::join_all;
+use futures_util::StreamExt;
+use futures_util::future::{join_all, ready};
 use futures_util::stream::FuturesUnordered;
 use owo_colors::OwoColorize;
 use prek_consts::env_vars::{EnvVars, EnvVarsRead};
@@ -866,18 +867,35 @@ impl HookRunner<'_> {
             hooks::FileReadCache::default()
         };
 
+        let first_error = OnceCell::new();
         let runs = FuturesUnordered::new();
         for hook in group_hooks {
-            runs.push(self.run_hook(
-                hook,
-                project_input,
-                tag_cache,
-                Rc::clone(&semaphore),
-                &cache,
-            ));
+            runs.push(async {
+                let _permit = if self.dry_run || hook.as_run().is_none() {
+                    None
+                } else {
+                    Some(semaphore.acquire(1).await)
+                };
+                // A running sibling may still be using the staged worktree. Let it finish,
+                // but do not start another hook once a runner error has been recorded.
+                if first_error.get().is_some() {
+                    return None;
+                }
+                match self.run_hook(hook, project_input, tag_cache, &cache).await {
+                    Ok(result) => Some(result),
+                    Err(err) => {
+                        let _ = first_error.set(err);
+                        None
+                    }
+                }
+            });
         }
 
-        runs.try_collect().await
+        let results = runs.filter_map(ready).collect().await;
+        match first_error.into_inner() {
+            Some(err) => Err(err),
+            None => Ok(results),
+        }
     }
 
     async fn run_hook(
@@ -885,18 +903,11 @@ impl HookRunner<'_> {
         hook: ScheduledHook,
         project_input: &ProjectHookInput<'_, '_>,
         tag_cache: &FileTagCache,
-        semaphore: Rc<Semaphore>,
         cache: &hooks::FileReadCache,
     ) -> Result<HookRunResult> {
         let installed_hook = match &hook {
             HookPlan::Run(hook) => hook,
             HookPlan::Skip(_) => return Ok(HookRunResult::skipped(hook)),
-        };
-
-        let _permit = if self.dry_run {
-            None
-        } else {
-            Some(semaphore.acquire(1).await)
         };
 
         let stage_fixes = self.stage_fixes && installed_hook.stage_fixed;
