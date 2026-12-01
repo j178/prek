@@ -226,6 +226,19 @@ pub(crate) async fn run(
     }
 
     if selected_hooks.is_empty() {
+        if let Some(stage) = hook_stage
+            && origin == RunOrigin::Command
+            && selectors.includes_only_hook_targets()
+        {
+            writeln!(
+                printer.stderr(),
+                "{}: No hooks matching `{}` run at stage `{stage}`",
+                "error".red().bold(),
+                includes.join("`, `"),
+            )?;
+            return Ok(ExitStatus::Failure);
+        }
+
         if let Some(stage) = stage_filter {
             debug!("No hooks found for stage {stage} after filtering, exit early");
         } else {

@@ -721,6 +721,16 @@ fn fallback_to_manual_stage() {
     ----- stderr -----
     ");
 
+    // A named hook that cannot run at an explicitly requested stage must fail.
+    cmd_snapshot!(context, context.run().args(["manual-only", "--hook-stage", "pre-commit"]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    error: No hooks matching `manual-only` run at stage `pre-commit`
+    ");
+
     // Selecting manual + pre-commit hooks still runs only the pre-commit ones.
     cmd_snapshot!(context, context.run().arg("manual-only").arg("default-stage"), @r"
     success: true
