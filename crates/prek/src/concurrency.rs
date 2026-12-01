@@ -2,7 +2,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::sync::LazyLock;
 
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use prek_consts::env_vars::{EnvVars, EnvVarsRead};
 use rustc_hash::FxHashMap;
 use tracing::trace;
@@ -295,23 +296,98 @@ where
     );
 
     #[allow(clippy::redundant_closure)]
-    futures_util::stream::iter(partitions)
-        .map(|batch| run(batch))
-        .buffered(concurrency)
-        .try_fold(
-            HookOutput::from_process(Some(0), Vec::new()),
-            |mut combined, output| async move {
-                combined.merge(output.into());
-                anyhow::Ok(combined)
-            },
-        )
-        .await
+    let batches = partitions.map(|batch| run(batch));
+    collect_batch_output(batches, concurrency).await
+}
+
+async fn collect_batch_output<T: Into<HookOutput>>(
+    batches: impl Iterator<Item = impl Future<Output = anyhow::Result<T>>>,
+    concurrency: usize,
+) -> anyhow::Result<HookOutput> {
+    let mut batches = batches
+        .enumerate()
+        .map(|(index, batch)| async move { (index, batch.await) });
+    let mut running: FuturesUnordered<_> = batches.by_ref().take(concurrency).collect();
+    let mut completed = FxHashMap::default();
+    let mut next_output = 0;
+    let mut combined = Ok(HookOutput::from_process(Some(0), Vec::new()));
+    let mut failed = false;
+    while let Some((index, result)) = running.next().await {
+        failed |= result.is_err();
+        // After a runner error, finish any children already in flight.
+        if !failed && let Some(batch) = batches.next() {
+            running.push(batch);
+        }
+
+        // Only out-of-order output needs to wait. Fold both diagnostics and
+        // errors in partition order, even when a later batch fails first.
+        completed.insert(index, result);
+        while let Some(batch) = completed.remove(&next_output) {
+            combined = combined.and_then(|mut output| {
+                output.merge(batch?.into());
+                Ok(output)
+            });
+            next_output += 1;
+        }
+    }
+    combined
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    /// The third batch can unblock the first as soon as the second finishes.
+    /// Combined diagnostics must still follow the original partition order.
+    #[tokio::test]
+    async fn completed_batches_free_slots_before_their_output_is_due() -> anyhow::Result<()> {
+        let release_first = &tokio::sync::Notify::new();
+        let batches = (0..3u8).map(|index| async move {
+            match index {
+                0 => release_first.notified().await,
+                2 => release_first.notify_one(),
+                _ => {}
+            }
+            Ok(HookOutput::from_process(Some(0), vec![index]))
+        });
+
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            collect_batch_output(batches, 2),
+        )
+        .await??;
+        assert_eq!(output.output, [0, 1, 2]);
+        Ok(())
+    }
+
+    /// A later error stops new batches. An earlier batch still finishes and
+    /// its error takes precedence regardless of completion order.
+    #[tokio::test]
+    async fn batch_error_drains_in_flight_batches_in_partition_order() {
+        let second_failed = &tokio::sync::Notify::new();
+        let third_started = &std::cell::Cell::new(false);
+        let batches = (0..3).map(|index| async move {
+            match index {
+                0 => {
+                    second_failed.notified().await;
+                    anyhow::bail!("first batch")
+                }
+                1 => {
+                    second_failed.notify_one();
+                    anyhow::bail!("second batch")
+                }
+                _ => {
+                    third_started.set(true);
+                    Ok(HookOutput::unchanged(0, Vec::new()))
+                }
+            }
+        });
+
+        let result = collect_batch_output(batches, 2).await;
+        assert!(matches!(result, Err(err) if err.to_string() == "first batch"));
+        assert!(!third_started.get());
+    }
 
     #[test]
     fn hook_run_output_append_bitwise_ors_exit_codes() {
