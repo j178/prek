@@ -57,9 +57,9 @@ Thank you to everyone supporting prek's development, including our private spons
 
 [Frost Ming](https://github.com/frostming) ·
 [Corry Haines](https://github.com/tabletcorry) ·
-[Alex Kraker](https://github.com/kraker) ·
 [Janosh Riebesell](https://github.com/janosh) ·
 [Udaya Prakash](https://github.com/udaya2899) ·
+[AmarBego](https://github.com/AmarBego) ·
 [openclaw](https://github.com/openclaw)
 
 [Become a sponsor](https://github.com/sponsors/j178) and help keep prek growing.
