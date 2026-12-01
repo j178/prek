@@ -111,7 +111,7 @@ fn configured_project_roots(target: &Path, git_root: &Path) -> Vec<PathBuf> {
     target
         .ancestors()
         .take_while(|path| path.starts_with(git_root))
-        .filter(|path| Project::has_config(path))
+        .filter(|path| Project::find_config(path).is_some())
         .map(Path::to_path_buf)
         .collect()
 }

@@ -11,7 +11,7 @@ use crate::cli::run::HookRunReporter;
 use crate::cli::run::{
     CollectOptions, FileTagCache, FileTagFilter, HookFileFilter, ProjectFiles, collect_run_input,
 };
-use crate::config::{FilePattern, HookOptions, Language, MetaHook};
+use crate::config::{FilePattern, HookOptions, Language, MetaHook, has_project_config};
 use crate::hook::{Hook, HookEffect, Repo};
 use crate::hooks::{BuiltinHooks, HookOutput};
 use crate::store::Store;
@@ -204,8 +204,9 @@ fn load_meta_projects(hook: &Hook, filenames: &[&Path]) -> Result<Vec<Project>> 
     let relative_path = hook.project().relative_path();
     filenames
         .iter()
-        .map(|filename| {
-            let path = relative_path.join(filename);
+        .map(|filename| relative_path.join(filename))
+        .filter(|path| has_project_config(path).unwrap_or(false))
+        .map(|path| {
             let mut project = Project::from_config_file(path.into(), None)?;
             project.with_relative_path(relative_path.to_path_buf());
             Ok(project)

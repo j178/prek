@@ -12,7 +12,6 @@ use futures_util::TryStreamExt;
 use futures_util::stream::FuturesUnordered;
 use owo_colors::OwoColorize;
 use prek_consts::env_vars::{EnvVars, EnvVarsRead};
-use prek_consts::{PRE_COMMIT_CONFIG_YAML, PREK_TOML};
 use prek_identify::{TagSet, tags_from_path};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use tracing::{debug, error, trace};
@@ -196,10 +195,8 @@ pub(crate) async fn run(
         if selectors.has_project_selectors() {
             writeln!(
                 printer.stderr(),
-                "\n{} If you just added a new `{}` or `{}`, try rerunning your command with the `{}` flag to rescan the workspace.",
+                "\n{} If you just added a project configuration, try rerunning your command with the `{}` flag to rescan the workspace.",
                 "hint:".bold().yellow(),
-                PREK_TOML.cyan(),
-                PRE_COMMIT_CONFIG_YAML.cyan(),
                 "--refresh".cyan(),
             )?;
         }

@@ -1,6 +1,7 @@
 mod hook;
 mod pattern;
 mod priority;
+mod project_toml;
 mod repo;
 mod update;
 
@@ -21,6 +22,7 @@ pub(crate) use hook::{
 };
 pub(crate) use pattern::{FilePattern, GlobPatterns};
 pub(crate) use priority::{Priority, PriorityAlias, validate_group_name};
+pub(crate) use project_toml::{has_project_config, parse_project_toml};
 #[cfg(feature = "schemars")]
 pub(crate) use repo::{BuiltinRepo, LocalRepo, MetaRepo};
 pub(crate) use repo::{RemoteRepo, RemoteRepoKey, Repo};
@@ -152,6 +154,9 @@ pub(crate) enum Error {
     #[error("Failed to parse `{0}`")]
     Toml(String, #[source] Box<toml::de::Error>),
 
+    #[error("No prek configuration found in `{path}` (expected {expected})")]
+    MissingSection { path: String, expected: String },
+
     #[error("Priority alias `{alias}` referenced by hook `{hook}` is not declared in `priorities`")]
     UnknownPriorityAlias { hook: String, alias: PriorityAlias },
 }
@@ -224,8 +229,13 @@ pub(crate) fn load_config(path: &Path) -> Result<Config, Error> {
     let content = fs_err::read_to_string(path)?;
 
     let mut config: Config = match path.extension() {
-        Some(ext) if ext.eq_ignore_ascii_case("toml") => toml::from_str(&content)
-            .map_err(|e| Error::Toml(path.user_display().to_string(), Box::new(e)))?,
+        Some(ext) if ext.eq_ignore_ascii_case("toml") => {
+            let section = parse_project_toml(path, &content)?;
+            Config::deserialize(toml::de::ValueDeserializer::from(section)).map_err(|mut e| {
+                e.set_input(Some(&content));
+                Error::Toml(path.user_display().to_string(), Box::new(e))
+            })?
+        }
         _ => serde_saphyr::from_str(&content)
             .map_err(|e| Error::Yaml(path.user_display().to_string(), Box::new(e)))?,
     };

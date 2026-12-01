@@ -57,13 +57,15 @@ pub(super) fn collect_repo_sources<'a>(
     let mut repo_sources: RepoSourcesBySource<'a> = FxHashMap::default();
 
     for project in workspace.projects() {
-        let project_update = project.config().update.as_ref();
-        let remote_count = project
-            .config()
-            .repos
-            .iter()
-            .filter(|repo| matches!(repo, Repo::Remote(_)))
-            .count();
+        let config = project.config();
+        let remote_repos = config.repos.iter().filter_map(|repo| match repo {
+            Repo::Remote(repo) => Some(repo),
+            _ => None,
+        });
+        let remote_count = remote_repos.clone().count();
+        if remote_count == 0 {
+            continue;
+        }
 
         let frozen_refs = read_frozen_refs(project.config_file()).with_context(|| {
             format!(
@@ -81,11 +83,7 @@ pub(super) fn collect_repo_sources<'a>(
             );
         }
 
-        let mut remote_index = 0;
-        for repo in &project.config().repos {
-            let Repo::Remote(remote_repo) = repo else {
-                continue;
-            };
+        for (remote_index, (remote_repo, frozen_ref)) in remote_repos.zip(frozen_refs).enumerate() {
             let UpdateSettings {
                 cooldown_days,
                 freeze,
@@ -95,7 +93,7 @@ pub(super) fn collect_repo_sources<'a>(
                 cli_cooldown_days,
                 remote_repo.repo(),
                 cli_tag_filters,
-                project_update,
+                config.update.as_ref(),
                 filesystem,
             );
 
@@ -120,11 +118,10 @@ pub(super) fn collect_repo_sources<'a>(
                 project,
                 remote_count,
                 remote_index,
-                rev_line_number: frozen_refs[remote_index].line_number,
-                current_frozen: frozen_refs[remote_index].current_frozen.clone(),
-                current_frozen_site: frozen_refs[remote_index].site.clone(),
+                rev_line_number: frozen_ref.line_number,
+                current_frozen: frozen_ref.current_frozen,
+                current_frozen_site: frozen_ref.site,
             });
-            remote_index += 1;
         }
     }
 
