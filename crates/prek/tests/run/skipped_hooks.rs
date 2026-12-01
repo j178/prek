@@ -376,8 +376,12 @@ fn all_hooks_skipped_multiple_priority_groups() -> Result<()> {
         .with_file("data.json", "{}")
         .init_git();
 
-    // Run with trace logging to verify #1335 fix
-    let output = context.run().env("RUST_LOG", "prek::git=trace").output()?;
+    // `--all-files` starts without a known baseline, so an unnecessary snapshot is observable.
+    let output = context
+        .run()
+        .arg("--all-files")
+        .env("RUST_LOG", "prek::git=trace")
+        .output()?;
 
     assert!(output.status.success(), "prek should succeed");
 

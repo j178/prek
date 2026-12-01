@@ -820,12 +820,15 @@ impl HookRunner<'_> {
         semaphore: Rc<Semaphore>,
         diff_tracker: &mut DiffTracker<'_>,
     ) -> Result<HookGroupResult> {
-        let group_requires_diff_tracking = !self.dry_run
-            && group_hooks.iter().filter_map(HookPlan::as_run).any(|hook| {
-                hook.requires_diff_tracking() && !(self.stage_fixes && hook.stage_fixed)
-            });
         diff_tracker
-            .prepare_for_group(group_requires_diff_tracking)
+            .prepare_for_group(|| {
+                !self.dry_run
+                    && group_hooks.iter().filter_map(HookPlan::as_run).any(|hook| {
+                        hook.requires_diff_tracking()
+                            && !(self.stage_fixes && hook.stage_fixed)
+                            && (hook.always_run || project_input.matches_hook(hook, tag_cache))
+                    })
+            })
             .await?;
 
         let group_results = self
