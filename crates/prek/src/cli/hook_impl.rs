@@ -131,6 +131,7 @@ pub(crate) async fn hook_impl(
             stage: Some(hook_type.into()),
             ..RunArgs::default()
         },
+        cli::RunOrigin::GitHook,
         false,
         false,
         printer,
@@ -222,9 +223,12 @@ async fn run_legacy(
     } else {
         cmd.stdin(Stdio::piped());
         let mut child = cmd.spawn()?;
-        if let Some(mut child_stdin) = child.stdin.take() {
-            child_stdin.write_all(stdin).await?;
-        }
+        child
+            .stdin
+            .take()
+            .expect("stdin was configured as piped")
+            .write_all(stdin)
+            .await?;
         child.wait().await?
     };
 

@@ -80,10 +80,9 @@ fn sort_file(
         after.push(b'\n');
     }
     fs_err::write(file_path, &after)?;
-    Ok(HookOutput::known(
-        1,
+    Ok(HookOutput::fixed(
+        display_path,
         format!("Sorting {}\n", display_path.display()).into_bytes(),
-        true,
     ))
 }
 

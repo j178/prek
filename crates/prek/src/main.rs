@@ -288,6 +288,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
                 &store,
                 cli.globals.config,
                 *args,
+                cli::RunOrigin::Command,
                 cli.globals.refresh,
                 cli.globals.verbose > 0,
                 printer,

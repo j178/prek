@@ -10,6 +10,7 @@ use crate::cli::run::HookRunReporter;
 use crate::concurrency::run_by_batch;
 use crate::git::GitCommandExt;
 use crate::hook::{Hook, InstallInfo, InstalledHook};
+use crate::hooks::HookOutput;
 use crate::languages::LanguageBackend;
 use crate::process::Cmd;
 use crate::store::Store;
@@ -104,7 +105,7 @@ impl LanguageBackend for Julia {
         hook: &InstalledHook,
         filenames: &[&Path],
         reporter: &HookRunReporter,
-    ) -> Result<(i32, Vec<u8>)> {
+    ) -> Result<HookOutput> {
         let progress = reporter.on_run_start(hook, filenames.len());
 
         let env_dir = hook.env_path().expect("Julia must have env path");

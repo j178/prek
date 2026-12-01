@@ -9,7 +9,9 @@ use serde_json::Value;
 use serde_json::ser::{Formatter, PrettyFormatter};
 
 use crate::hook::Hook;
-use crate::hooks::{HookOutput, parse_hook_args, run_blocking_file_checks};
+use crate::hooks::{
+    AfterRun, FixCheck, FixMode, HookOutput, parse_hook_args, run_blocking_file_checks,
+};
 
 #[derive(Parser, Debug)]
 #[command(disable_help_subcommand = true)]
@@ -47,6 +49,18 @@ struct PreparedArgs {
     sort_keys: bool,
 }
 
+impl PreparedArgs {
+    fn after_fix(&self) -> AfterRun {
+        // A literal indent like "." can make an array invalid JSON, but is never
+        // used for a scalar. Let the formatter check the actual output in that case.
+        if self.indent_bytes.iter().all(|b| matches!(b, b' ' | b'\t')) {
+            AfterRun::Satisfied
+        } else {
+            AfterRun::CheckWritten(FixCheck::PrettyFormatJson)
+        }
+    }
+}
+
 impl From<&Args> for PreparedArgs {
     fn from(args: &Args) -> Self {
         let indent_bytes = match args.indent.parse::<usize>() {
@@ -74,8 +88,12 @@ impl From<&Args> for PreparedArgs {
 }
 
 /// Runs the `pretty-format-json` hook.
-pub(crate) async fn run(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput> {
-    let args: Args = parse_hook_args(hook)?;
+pub(super) async fn run(hook: &Hook, filenames: &[&Path], mode: FixMode) -> Result<HookOutput> {
+    let mut args: Args = parse_hook_args(hook)?;
+    if mode == FixMode::CheckOnly {
+        args.auto_fix = false;
+        args.filenames.clear();
+    }
     let prepared = PreparedArgs::from(&args);
 
     run_blocking_file_checks(
@@ -103,7 +121,11 @@ fn check_file(file_path: &Path, display_path: &Path, args: &PreparedArgs) -> Res
                 let output = with_original_line_ending(&prettified_json, &original_content);
                 fs_err::write(file_path, output.as_bytes())?;
                 let message = format!("Fixing file {}\n", display_path.display());
-                Ok(HookOutput::known(1, message.into_bytes(), true))
+                Ok(HookOutput::written(
+                    display_path,
+                    message.into_bytes(),
+                    args.after_fix(),
+                ))
             } else {
                 let message = format!("{}: not pretty-formatted.\n", display_path.display());
                 Ok(HookOutput::unchanged(1, message.into_bytes()))

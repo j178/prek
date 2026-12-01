@@ -365,6 +365,13 @@ impl Project {
         &self.config_path
     }
 
+    /// With an explicit `--config`, this directory can differ from the project root.
+    pub(crate) fn config_dir(&self) -> &Path {
+        self.config_path
+            .parent()
+            .expect("a config file has a parent")
+    }
+
     /// Get the path to the project directory.
     pub(crate) fn path(&self) -> &Path {
         &self.root
@@ -714,9 +721,8 @@ impl Workspace {
                     |config_file| match Project::from_config_file(config_file.path.into(), None) {
                         Ok(mut project) => {
                             let relative_path = project
-                                .config_file()
-                                .parent()
-                                .and_then(|p| p.strip_prefix(&root).ok())
+                                .config_dir()
+                                .strip_prefix(&root)
                                 .expect("Entry path should be relative to the root")
                                 .to_path_buf();
                             project.with_relative_path(relative_path);

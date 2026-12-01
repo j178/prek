@@ -23,11 +23,12 @@ pub(crate) async fn run(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput> 
 fn fix_file(file_path: &Path, display_path: &Path, check: bool) -> Result<HookOutput> {
     if fix_eof(file_path, check)? {
         let action = if check { "Would fix" } else { "Fixing" };
-        Ok(HookOutput::known(
-            1,
-            format!("{action} {}\n", display_path.display()).into_bytes(),
-            !check,
-        ))
+        let output = format!("{action} {}\n", display_path.display()).into_bytes();
+        Ok(if check {
+            HookOutput::unchanged(1, output)
+        } else {
+            HookOutput::fixed(display_path, output)
+        })
     } else {
         Ok(HookOutput::unchanged(0, Vec::new()))
     }

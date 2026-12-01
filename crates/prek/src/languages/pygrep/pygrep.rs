@@ -12,6 +12,7 @@ use crate::cli::reporter::HookInstallReporter;
 use crate::cli::run::HookRunReporter;
 use crate::concurrency::INTERNAL_CONCURRENCY;
 use crate::hook::{Hook, InstallInfo, InstalledHook};
+use crate::hooks::HookOutput;
 use crate::languages::LanguageBackend;
 use crate::languages::python::{Uv, python_exec, query_python_info_cached};
 use crate::process::Cmd;
@@ -187,7 +188,7 @@ impl LanguageBackend for Pygrep {
         hook: &InstalledHook,
         filenames: &[&Path],
         reporter: &HookRunReporter,
-    ) -> Result<(i32, Vec<u8>)> {
+    ) -> Result<HookOutput> {
         let progress = reporter.on_run_start(hook, filenames.len());
 
         let info = hook.install_info().expect("Pygrep hook must be installed");
@@ -216,7 +217,7 @@ impl LanguageBackend for Pygrep {
             .check(false)
             .spawn()?;
 
-        let mut stdin = cmd.stdin.take().context("Failed to take stdin")?;
+        let mut stdin = cmd.stdin.take().expect("stdin was configured as piped");
         // TODO: avoid this clone if possible.
         let filenames: Vec<_> = filenames.iter().map(PathBuf::from).collect();
 
@@ -252,7 +253,7 @@ impl LanguageBackend for Pygrep {
                 .unwrap_or(0);
             let code = i32::try_from(code).unwrap_or(0);
             reporter.on_run_complete(progress);
-            Ok((code, output.stdout))
+            Ok(HookOutput::unchanged(code, output.stdout))
         } else {
             reporter.on_run_complete(progress);
             // When there's an error, try to parse error JSON from stderr

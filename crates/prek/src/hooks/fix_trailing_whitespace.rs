@@ -6,7 +6,10 @@ use bstr::ByteSlice;
 use clap::Parser;
 
 use crate::hook::Hook;
-use crate::hooks::{HookOutput, looks_binary, parse_hook_args, run_blocking_file_checks};
+use crate::hooks::{
+    AfterRun, FixCheck, FixMode, HookOutput, looks_binary, parse_hook_args,
+    run_blocking_file_checks,
+};
 
 const MARKDOWN_LINE_BREAK: &[u8] = b"  ";
 
@@ -65,8 +68,12 @@ impl Args {
 }
 
 /// Runs the `trailing-whitespace` hook.
-pub(crate) async fn run(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput> {
-    let args: Args = parse_hook_args(hook)?;
+pub(super) async fn run(hook: &Hook, filenames: &[&Path], mode: FixMode) -> Result<HookOutput> {
+    let mut args: Args = parse_hook_args(hook)?;
+    if mode == FixMode::CheckOnly {
+        args.check = true;
+        args.filenames.clear();
+    }
 
     let force_markdown = args.force_markdown();
     let markdown_exts = args.markdown_exts()?;
@@ -156,10 +163,16 @@ fn fix_file(
     content.copy_within(copied.., written);
     content.truncate(written + content.len() - copied);
     fs_err::write(file_path, &content)?;
-    Ok(HookOutput::known(
-        1,
+    // Custom characters can expose a different line ending or Markdown hard break.
+    let after = if chars.is_some() {
+        AfterRun::CheckWritten(FixCheck::TrailingWhitespace)
+    } else {
+        AfterRun::Satisfied
+    };
+    Ok(HookOutput::written(
+        display_path,
         format!("Fixing {}\n", display_path.display()).into_bytes(),
-        true,
+        after,
     ))
 }
 

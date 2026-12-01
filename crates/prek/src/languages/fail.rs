@@ -7,6 +7,7 @@ use anyhow::Result;
 use crate::cli::reporter::HookInstallReporter;
 use crate::cli::run::HookRunReporter;
 use crate::hook::{Hook, InstallInfo, InstalledHook};
+use crate::hooks::HookOutput;
 use crate::languages::LanguageBackend;
 use crate::store::Store;
 
@@ -35,7 +36,7 @@ impl LanguageBackend for Fail {
         hook: &InstalledHook,
         filenames: &[&Path],
         _reporter: &HookRunReporter,
-    ) -> Result<(i32, Vec<u8>)> {
+    ) -> Result<HookOutput> {
         let entry = hook.entry.literal()?;
         let mut out = Vec::new();
         writeln!(out, "{entry}\n")?;
@@ -45,6 +46,6 @@ impl LanguageBackend for Fail {
         }
         out.push(b'\n');
 
-        Ok((1, out))
+        Ok(HookOutput::unchanged(1, out))
     }
 }

@@ -10,6 +10,7 @@ use prek_consts::env_vars::{EnvVars, EnvVarsRead};
 use rustc_hash::FxHashSet;
 use same_file::is_same_file;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::RwLock;
 use tracing::{debug, instrument, warn};
 
 use crate::fs::{PathClean, path_from_bytes};
@@ -292,41 +293,80 @@ impl From<PathBuf> for FileEntry {
 }
 
 fn diff_files_cmd(include_deleted: bool) -> Result<Cmd, Error> {
-    let mut cmd = git_cmd()?;
-    // Each raw record must have one path. Renames become additions and deletions,
-    // so old paths can trigger hooks independently of Git's similarity heuristics.
-    cmd.args(["diff", "--raw", "--no-renames", "--no-relative", "-z"])
-        .hidden_args(["--no-ext-diff"]);
+    let mut cmd = raw_diff_cmd()?;
     if !include_deleted {
         cmd.arg("--diff-filter=d");
     }
     Ok(cmd)
 }
 
-/// Parse raw diff records without changing the paths' spelling or base directory.
-/// Output from `diff_files_cmd` contains repository-relative paths.
-fn parse_diff_files(output: &[u8]) -> Result<Vec<FileEntry>, Error> {
-    let mut fields = output.split(|&byte| byte == b'\0');
-    let mut files = Vec::new();
-    while let Some(header) = fields.next().filter(|header| !header.is_empty()) {
-        let deleted_mode = if header.ends_with(b" D") {
-            Some(match header.split(|&byte| byte == b' ').next() {
-                Some(b":100644") => FileMode::Regular,
-                Some(b":100755") => FileMode::Executable,
-                Some(b":120000") => FileMode::Symlink,
-                Some(b":160000") => FileMode::Submodule,
-                _ => return Err(Error::InvalidDiffFile),
-            })
-        } else {
-            None
-        };
-        let path = fields
-            .next()
+fn raw_diff_cmd() -> Result<Cmd, Error> {
+    let mut cmd = git_cmd()?;
+    // Each record has one repository-relative path. Renames become independent
+    // additions and deletions, regardless of Git's similarity heuristics.
+    cmd.args(["diff", "--raw", "--no-renames", "--no-relative", "-z"])
+        .hidden_args(["--no-ext-diff"]);
+    Ok(cmd)
+}
+
+/// One header/path pair from `git diff --raw -z --no-renames`.
+pub(crate) struct RawDiffRecord<'a> {
+    header: &'a [u8],
+    pub(crate) path: PathBuf,
+}
+
+impl<'a> RawDiffRecord<'a> {
+    fn parse(header: &'a [u8], path: Option<&[u8]>) -> Result<Self, Error> {
+        let header = header.strip_prefix(b":").ok_or(Error::InvalidDiffFile)?;
+        let path = path
             .filter(|path| !path.is_empty())
             .ok_or(Error::InvalidDiffFile)?;
-        files.push(FileEntry {
+        Ok(Self {
+            header,
             path: path_from_bytes(path)?,
-            deleted_mode,
+        })
+    }
+
+    pub(crate) fn is_gitlink(&self) -> bool {
+        self.header
+            .split(|&b| b == b' ')
+            .take(2)
+            .any(|mode| mode == b"160000")
+    }
+
+    fn deleted_mode(&self) -> Result<Option<FileMode>, Error> {
+        if !self.header.ends_with(b" D") {
+            return Ok(None);
+        }
+
+        match self.header.split(|&b| b == b' ').next() {
+            Some(b"100644") => Ok(Some(FileMode::Regular)),
+            Some(b"100755") => Ok(Some(FileMode::Executable)),
+            Some(b"120000") => Ok(Some(FileMode::Symlink)),
+            Some(b"160000") => Ok(Some(FileMode::Submodule)),
+            _ => Err(Error::InvalidDiffFile),
+        }
+    }
+}
+
+pub(crate) fn raw_diff_records(
+    output: &[u8],
+) -> impl Iterator<Item = Result<RawDiffRecord<'_>, Error>> {
+    let mut fields = output.split(|&byte| byte == b'\0');
+    std::iter::from_fn(move || {
+        let header = fields.next().filter(|header| !header.is_empty())?;
+        Some(RawDiffRecord::parse(header, fields.next()))
+    })
+}
+
+/// Output from `diff_files_cmd` contains repository-relative paths.
+fn parse_diff_files(output: &[u8]) -> Result<Vec<FileEntry>, Error> {
+    let mut files = Vec::new();
+    for record in raw_diff_records(output) {
+        let record = record?;
+        files.push(FileEntry {
+            deleted_mode: record.deleted_mode()?,
+            path: record.path,
         });
     }
     Ok(files)
@@ -544,12 +584,17 @@ async fn parse_merge_msg_for_conflicts() -> Result<Vec<PathBuf>> {
     Ok(conflicts)
 }
 
+// Projects share the repository's index. Worktree diffs may refresh its stat
+// cache, so they may run together, but not while prek applies a staged fix.
+static HOOK_INDEX: RwLock<()> = RwLock::const_new(());
+
 /// Return a patch for unstaged changes under the absolute directory `path`.
 ///
 /// File names are repository-relative by default, or relative to `path` when
 /// `diff.relative=true`. Git's patch prefixes are retained.
 #[instrument(level = "trace")]
 pub(crate) async fn diff_worktree(path: &Path) -> Result<Vec<u8>, Error> {
+    let _guard = HOOK_INDEX.read().await;
     let output = git_cmd()?
         .current_dir(path)
         .arg("diff")
@@ -578,6 +623,43 @@ pub(crate) async fn diff_worktree(path: &Path) -> Result<Vec<u8>, Error> {
         );
     }
     Ok(output.stdout)
+}
+
+/// Capture staged changes under `project` by mode, path and full object ID.
+pub(crate) async fn staged_diff(project: &Path) -> Result<Vec<u8>, Error> {
+    let output = raw_diff_cmd()?
+        .current_dir(project)
+        .args(["--cached", "--no-abbrev", "--ignore-submodules=none"])
+        .args(["--", "."])
+        .output()
+        .await?;
+    Ok(output.stdout)
+}
+
+/// Return repository-relative raw records and an applicable patch for one project.
+pub(crate) async fn worktree_patch(project: &Path) -> Result<Vec<u8>, Error> {
+    let _guard = HOOK_INDEX.read().await;
+    // A user's diff.context may be zero. git apply needs context for interior hunks.
+    let output = raw_diff_cmd()?
+        .current_dir(project)
+        .args(["--unified=3", "--binary", "--no-abbrev"])
+        .args(["--no-textconv", "--no-color"])
+        .args(["--src-prefix=a/", "--dst-prefix=b/"])
+        .args(["--submodule=short", "--ignore-submodules=none", "--", "."])
+        .output()
+        .await?;
+    Ok(output.stdout)
+}
+
+/// Stage the inspected patch, not a fresh read of the working files.
+pub(crate) async fn stage_patch(bytes: &[u8]) -> Result<()> {
+    let _guard = HOOK_INDEX.write().await;
+    git_cmd()?
+        .current_dir(root()?)
+        .args(["apply", "--cached", "--whitespace=nowarn", "-p1", "-"])
+        .output_with_input(bytes)
+        .await?;
+    Ok(())
 }
 
 /// Create a tree object from the current index.

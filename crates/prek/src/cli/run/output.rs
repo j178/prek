@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::Stdio;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use owo_colors::{OwoColorize, Styled};
 use prek_consts::env_vars::EnvVars;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -19,10 +19,10 @@ use crate::terminal::{USE_COLOR, sanitize_output};
 use crate::workspace::{Project, Workspace};
 
 use super::run::{
-    HookRunResult, ModificationScope, PriorityGroupResult, ProjectRunResult, RunStatus, RunSummary,
+    HookGroupResult, HookRunResult, ModificationScope, ProjectRunResult, RunStatus, RunSummary,
     ScheduledHook, SkipReason,
 };
-use super::{DRY_RUN, FAILED, HookRunReporter, PASSED, SKIPPED, project_status_marker};
+use super::{DRY_RUN, FAILED, FIXED, HookRunReporter, PASSED, SKIPPED, project_status_marker};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ReportTiming {
@@ -90,12 +90,12 @@ impl RunReport {
 
     pub(super) fn on_group_complete(
         &self,
-        group: &PriorityGroupResult,
+        group: &HookGroupResult,
         filter: ReportFilter<'_>,
     ) -> Result<()> {
         if self.timing == ReportTiming::AfterGroup {
             self.progress.clear_completed();
-            self.render_priority_group(group, "", filter)?;
+            self.render_group(group, "", filter)?;
             anstream::stdout().flush()?;
             return Ok(());
         }
@@ -103,11 +103,12 @@ impl RunReport {
         for result in &group.results {
             let status = result.status;
             match status {
-                RunStatus::Passed | RunStatus::Failed if filter.shows(status) => {
-                    self.progress
-                        .on_run_result(&result.hook, status == RunStatus::Passed);
+                RunStatus::Passed | RunStatus::Fixed | RunStatus::Failed
+                    if filter.shows(status) =>
+                {
+                    self.progress.on_run_result(&result.hook, status);
                 }
-                RunStatus::Passed | RunStatus::Failed => {
+                RunStatus::Passed | RunStatus::Fixed | RunStatus::Failed => {
                     self.progress.hide_run_result(&result.hook);
                 }
                 RunStatus::DryRun | RunStatus::Skipped(_) => {}
@@ -141,19 +142,19 @@ impl RunReport {
 
     fn write_group(
         &self,
-        group: &PriorityGroupResult,
+        group: &HookGroupResult,
         hook_prefix: &str,
         filter: ReportFilter<'_>,
     ) -> Result<()> {
         self.progress.clear_completed();
         self.write_group_logs(group)?;
         self.progress
-            .suspend(|| self.render_priority_group(group, hook_prefix, filter))?;
+            .suspend(|| self.render_group(group, hook_prefix, filter))?;
 
         Ok(())
     }
 
-    fn write_group_logs(&self, group: &PriorityGroupResult) -> Result<()> {
+    fn write_group_logs(&self, group: &HookGroupResult) -> Result<()> {
         for result in &group.results {
             if result.shows_details(self.verbose) {
                 result.write_log_file()?;
@@ -162,9 +163,9 @@ impl RunReport {
         Ok(())
     }
 
-    fn render_priority_group(
+    fn render_group(
         &self,
-        group: &PriorityGroupResult,
+        group: &HookGroupResult,
         hook_prefix: &str,
         filter: ReportFilter<'_>,
     ) -> Result<()> {
@@ -356,7 +357,7 @@ impl RunReport {
             .arg(root)
             .stdout(Stdio::piped())
             .spawn()?;
-        let mut diff = child.stdout.take().context("Failed to capture git diff")?;
+        let mut diff = child.stdout.take().expect("stdout was configured as piped");
 
         // Delay the heading until Git produces output, without buffering the whole patch.
         let mut buffer = [0; 4096];
@@ -409,10 +410,9 @@ impl ProjectRunResult<'_> {
     }
 }
 
-impl PriorityGroupResult {
+impl HookGroupResult {
     fn shows_group_failure(&self, filter: ReportFilter<'_>) -> bool {
-        self.modification == Some(ModificationScope::PriorityGroup)
-            && filter.shows(RunStatus::Failed)
+        self.modification == Some(ModificationScope::HookGroup) && filter.shows(RunStatus::Failed)
     }
 
     fn has_visible_report(&self, filter: ReportFilter<'_>) -> bool {
@@ -444,16 +444,17 @@ impl<'a> ReportFilter<'a> {
 impl RunStatus {
     fn hide_status(self) -> Option<HideStatus> {
         match self {
-            Self::Passed => Some(HideStatus::Passed),
+            Self::Passed | Self::Fixed => Some(HideStatus::Passed),
             Self::Failed => Some(HideStatus::Failed),
             Self::Skipped(_) => Some(HideStatus::Skipped),
             Self::DryRun => None,
         }
     }
 
-    fn label(self) -> Styled<&'static str> {
+    pub(super) fn label(self) -> Styled<&'static str> {
         match self {
             Self::Passed => PASSED,
+            Self::Fixed => FIXED,
             Self::Failed => FAILED,
             Self::DryRun => DRY_RUN,
             Self::Skipped(_) => SKIPPED,
@@ -463,7 +464,11 @@ impl RunStatus {
     fn suffix(self) -> &'static str {
         match self {
             Self::Skipped(SkipReason::NoFiles) => "(no files to check)",
-            Self::Passed | Self::Failed | Self::DryRun | Self::Skipped(SkipReason::Explicit) => "",
+            Self::Passed
+            | Self::Fixed
+            | Self::Failed
+            | Self::DryRun
+            | Self::Skipped(SkipReason::Explicit) => "",
         }
     }
 }
@@ -535,12 +540,8 @@ impl HookRunResult {
         }
 
         let file = Path::new(file);
-        let config_file = self.hook.project().config_file();
         let file = if file.is_relative() {
-            let config_dir = config_file
-                .parent()
-                .context("Configuration file must have a parent directory")?;
-            config_dir.join(file)
+            self.hook.project().config_dir().join(file)
         } else {
             file.to_path_buf()
         };

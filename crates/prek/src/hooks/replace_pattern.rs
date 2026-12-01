@@ -8,7 +8,10 @@ use memchr::memchr_iter;
 
 use super::pattern::{regex_options, trim_line_ending};
 use crate::hook::Hook;
-use crate::hooks::{HookOutput, looks_binary, parse_hook_args, run_blocking_file_checks};
+use crate::hooks::{
+    AfterRun, FixCheck, FixMode, HookOutput, looks_binary, parse_hook_args,
+    run_blocking_file_checks,
+};
 
 #[derive(Parser)]
 #[command(disable_help_subcommand = true)]
@@ -98,7 +101,7 @@ fn parse_replacement(mut template: &str, regex: &Regex) -> Result<Vec<Replacemen
     Ok(parts)
 }
 
-pub(crate) async fn run(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput> {
+pub(super) async fn run(hook: &Hook, filenames: &[&Path], mode: FixMode) -> Result<HookOutput> {
     let args = parse_hook_args::<Args>(hook)?;
     let regex = regex_options(args.ignore_case, args.multiline)
         .build(args.pattern.clone())
@@ -106,6 +109,7 @@ pub(crate) async fn run(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput> 
     let replacement = parse_replacement(&args.replacement, &regex)
         .with_context(|| format!("Invalid replacement template `{}`", args.replacement))?;
 
+    let check = args.check || mode == FixMode::CheckOnly;
     run_blocking_file_checks(
         hook.project().relative_path(),
         &[],
@@ -117,7 +121,7 @@ pub(crate) async fn run(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput> 
                 &regex,
                 &replacement,
                 args.multiline,
-                args.check,
+                check,
             )
         },
     )
@@ -182,13 +186,12 @@ fn fix_file(
         return Ok(HookOutput::unchanged(1, diagnostics));
     }
 
-    // A later match can fail (for example, on the backtracking limit). Only
-    // write once all matches in this file have been processed successfully.
+    // A replacement can introduce new matches. Only a check of the result can certify it.
     fs_err::write(file_path, output)?;
-    Ok(HookOutput::known(
-        1,
+    Ok(HookOutput::written(
+        display_path,
         format!("Fixing {}\n", display_path.display()).into_bytes(),
-        true,
+        AfterRun::CheckWritten(FixCheck::ReplacePattern),
     ))
 }
 
@@ -202,7 +205,7 @@ fn replace(
     let mut first_changed = None;
     for captures in regex.captures_iter(contents) {
         let captures = captures?;
-        let matched = captures.get(0).context("Missing full regex match")?;
+        let matched = captures.get(0).expect("group 0 is the full match");
         output.extend_from_slice(&contents[copied..matched.start()]);
         let start = output.len();
         for part in replacement {

@@ -5,6 +5,7 @@ use std::pin::Pin;
 use clap::Parser;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
+use crate::cli::run::HookRunReporter;
 use crate::hook::Hook;
 pub(crate) use crate::hooks::builtin::BuiltinHooks;
 pub(crate) use crate::hooks::file_cache::FileReadCache;
@@ -50,53 +51,159 @@ mod shebangs;
 // Erase hook implementation futures before awaiting them so dispatchers have one suspension point.
 type HookFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<HookOutput>> + 'a>>;
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub(crate) enum FileChanges {
-    Unchanged,
-    Modified,
-    Unknown,
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FixMode {
+    /// Use the hook's configured check or fix mode.
+    AsConfigured,
+    /// Check only the supplied files without writing.
+    CheckOnly,
+}
+
+/// A read-only verifier supplied by the hook that wrote the files.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FixCheck {
+    /// Check that the result is valid JSON in the configured format.
+    PrettyFormatJson,
+    /// Check that another replacement pass would leave the file unchanged.
+    ReplacePattern,
+    /// Check that another trim under the same rules would leave each line unchanged.
+    TrailingWhitespace,
+}
+
+impl FixCheck {
+    pub(crate) async fn run(
+        self,
+        hook: &Hook,
+        written: &[PathBuf],
+        reporter: &HookRunReporter,
+    ) -> anyhow::Result<HookOutput> {
+        let files: Vec<_> = written.iter().map(PathBuf::as_path).collect();
+        let progress = reporter.on_run_start(hook, files.len());
+        let mode = FixMode::CheckOnly;
+        let check: HookFuture<'_> = match self {
+            Self::PrettyFormatJson => Box::pin(pretty_format_json::run(hook, &files, mode)),
+            Self::ReplacePattern => Box::pin(replace_pattern::run(hook, &files, mode)),
+            Self::TrailingWhitespace => Box::pin(fix_trailing_whitespace::run(hook, &files, mode)),
+        };
+        let result = check.await;
+        reporter.on_run_complete(progress);
+        result
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AfterRun {
+    /// No findings remain. No second run is needed.
+    Satisfied,
+    /// Verify just the written files with this read-only check.
+    CheckWritten(FixCheck),
+    /// Some findings remain or cannot be verified. Leave any fixes for review.
+    NeedsReview,
+}
+
+impl AfterRun {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Satisfied, after) | (after, Self::Satisfied) => after,
+            (Self::CheckWritten(a), Self::CheckWritten(b)) if a == b => self,
+            // One checker must be able to certify the entire batch.
+            _ => Self::NeedsReview,
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum HookReport {
+    /// The hook reports its written files and whether its findings are resolved.
+    Known {
+        written: Vec<PathBuf>,
+        after: AfterRun,
+    },
+    /// An exit code, but no list of changed files.
+    ExitCode,
+    /// No exit code was available. Do not retry the hook or stage its edits.
+    Interrupted,
+}
+
+impl HookReport {
+    /// An empty list means no files were written; `None` means the hook did not say.
+    pub(crate) fn written_files(&self) -> Option<&[PathBuf]> {
+        match self {
+            Self::Known { written, .. } => Some(written),
+            Self::ExitCode | Self::Interrupted => None,
+        }
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct HookOutput {
     pub(crate) exit_status: i32,
     pub(crate) output: Vec<u8>,
-    pub(crate) file_changes: FileChanges,
+    pub(crate) report: HookReport,
 }
 
 impl HookOutput {
-    pub(crate) fn known(exit_status: i32, output: Vec<u8>, modified: bool) -> Self {
+    pub(crate) fn unchanged(exit_status: i32, output: Vec<u8>) -> Self {
+        let after = if exit_status == 0 {
+            AfterRun::Satisfied
+        } else {
+            AfterRun::NeedsReview
+        };
         Self {
             exit_status,
             output,
-            file_changes: if modified {
-                FileChanges::Modified
-            } else {
-                FileChanges::Unchanged
+            report: HookReport::Known {
+                written: Vec::new(),
+                after,
             },
         }
     }
 
-    pub(crate) fn unchanged(exit_status: i32, output: Vec<u8>) -> Self {
-        Self::known(exit_status, output, false)
-    }
-
-    pub(crate) fn unknown(exit_status: i32, output: Vec<u8>) -> Self {
+    fn written(path: &Path, output: Vec<u8>, after: AfterRun) -> Self {
         Self {
-            exit_status,
+            exit_status: 1,
             output,
-            file_changes: FileChanges::Unknown,
+            report: HookReport::Known {
+                written: vec![path.to_path_buf()],
+                after,
+            },
         }
     }
 
-    fn merge_known(&mut self, other: Self) {
-        debug_assert_ne!(self.file_changes, FileChanges::Unknown);
-        debug_assert_ne!(other.file_changes, FileChanges::Unknown);
+    fn fixed(path: &Path, output: Vec<u8>) -> Self {
+        Self::written(path, output, AfterRun::Satisfied)
+    }
 
+    pub(crate) fn from_process(code: Option<i32>, output: Vec<u8>) -> Self {
+        Self {
+            exit_status: code.unwrap_or(1),
+            output,
+            report: if code.is_some() {
+                HookReport::ExitCode
+            } else {
+                HookReport::Interrupted
+            },
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
         self.exit_status |= other.exit_status;
         self.output.extend(other.output);
-        if other.file_changes == FileChanges::Modified {
-            self.file_changes = FileChanges::Modified;
+        match (&mut self.report, other.report) {
+            (
+                HookReport::Known { written, after },
+                HookReport::Known {
+                    written: paths,
+                    after: result,
+                },
+            ) => {
+                written.extend(paths);
+                *after = after.merge(result);
+            }
+            (HookReport::Interrupted, _) | (_, HookReport::Interrupted) => {
+                self.report = HookReport::Interrupted;
+            }
+            _ => self.report = HookReport::ExitCode,
         }
     }
 }
@@ -188,7 +295,7 @@ where
         let (explicit, selected) = filenames.split_at(explicit_len);
         let mut result = HookOutput::unchanged(0, Vec::new());
         for filename in explicit {
-            result.merge_known(check(&file_base.join(filename), filename)?);
+            result.merge(check(&file_base.join(filename), filename)?);
         }
         // Collect results in input order so diagnostics and the first I/O error are deterministic.
         let outputs: Vec<_> = selected
@@ -196,7 +303,7 @@ where
             .map(|filename| run_file_check(&check, &file_base, filename))
             .collect();
         for output in outputs {
-            result.merge_known(output?);
+            result.merge(output?);
         }
         Ok(result)
     })
@@ -234,7 +341,7 @@ where
 
     let mut result = HookOutput::unchanged(0, Vec::new());
     while let Some(file_result) = tasks.next().await {
-        result.merge_known(file_result?);
+        result.merge(file_result?);
     }
 
     Ok(result)
@@ -256,13 +363,13 @@ mod tests {
         let result = run_blocking_file_checks(dir.path(), &explicit, &selected, |path, _| {
             let contents = fs_err::read(path)?;
             fs_err::write(path, [contents[0] + 1])?;
-            Ok(HookOutput::known(1, contents, true))
+            Ok(HookOutput::fixed(path, contents))
         })
         .await?;
 
         assert_eq!(result.output, b"0129");
         assert_eq!(result.exit_status, 1);
-        assert_eq!(result.file_changes, crate::hooks::FileChanges::Modified);
+        assert!(matches!(result.report.written_files(), Some([_, ..])));
         assert_eq!(fs_err::read(dir.path().join("shared"))?, b"3");
         Ok(())
     }

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use asyncband::semaphore::Semaphore;
 use futures_util::TryStreamExt;
+use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 use owo_colors::OwoColorize;
 use prek_consts::env_vars::{EnvVars, EnvVarsRead};
@@ -17,13 +18,13 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 use tracing::{debug, error, trace};
 
 use crate::cli::reporter::HookInitReporter;
-use crate::cli::run::diff::DiffTracker;
+use crate::cli::run::diff::{DiffTracker, RunChanges};
 use crate::cli::run::filter::{RunInputMode, stage_uses_message_file_input};
 use crate::cli::run::install::install_hooks;
 use crate::cli::run::stash::{RestoreOutcome, WorktreeStash};
 use crate::cli::run::{
-    CollectOptions, FileSelection, FileTagCache, GroupFilters, HookFileFilter, HookRunReporter,
-    ProjectFiles, RunFileIndex, RunInput, Selectors, collect_run_input,
+    CollectOptions, FileSelection, FileTagCache, GroupFilters, HookFileFilter, ProjectFiles,
+    RunFileIndex, RunInput, Selectors, collect_run_input,
 };
 use crate::cli::{ExitStatus, RunArgs, RunExtraArgs, RunOptions, flag};
 use crate::concurrency::HOOK_CONCURRENCY;
@@ -38,6 +39,7 @@ use crate::{fs, git, hooks, warn_user};
 
 use super::output::{ReportFilter, RunReport};
 use super::selector::HookSelection;
+use super::stage_fixed;
 
 #[derive(Clone)]
 pub(super) enum HookPlan<T> {
@@ -71,10 +73,19 @@ where
 type SelectedHook = HookPlan<Arc<Hook>>;
 pub(super) type ScheduledHook = HookPlan<InstalledHook>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunOrigin {
+    /// A direct CLI run leaves fixes for review, even with `--stage pre-commit`.
+    Command,
+    /// An installed Git hook. Only `pre-commit` may stage fixes.
+    GitHook,
+}
+
 pub(crate) async fn run(
     store: &Store,
     config: Option<PathBuf>,
     args: RunArgs,
+    origin: RunOrigin,
     refresh: bool,
     verbose: bool,
     printer: Printer,
@@ -232,6 +243,16 @@ pub(crate) async fn run(
         selected_hooks.iter().map(|h| &h.id).collect::<Vec<_>>()
     );
 
+    let stage_fixes = origin == RunOrigin::GitHook
+        && hook_stage == Some(Stage::PreCommit)
+        && matches!(selection, FileSelection::Default)
+        && !dry_run
+        && selected_hooks
+            .iter()
+            .filter_map(HookPlan::as_run)
+            .any(|hook| hook.stage_fixed)
+        && stage_fixed::supports_current_commit()?;
+
     // Clear any unstaged changes from the git working directory.
     let stash = if let Some(status) = worktree
         && status
@@ -304,6 +325,7 @@ pub(crate) async fn run(
             hide_status,
             filesystem.as_ref(),
             requires_clean_worktree,
+            stage_fixes,
             verbose,
             printer,
         )
@@ -536,6 +558,7 @@ async fn run_hooks<'paths>(
     hide_status: Option<&[HideStatus]>,
     filesystem: Option<&FilesystemOptions>,
     worktree_cleaned: bool,
+    stage_fixes: bool,
     verbose: bool,
     printer: Printer,
 ) -> Result<ExitStatus> {
@@ -558,6 +581,7 @@ async fn run_hooks<'paths>(
     let runner = HookRunner {
         store,
         report: &report,
+        stage_fixes,
         dry_run,
     };
 
@@ -588,7 +612,7 @@ async fn run_hooks<'paths>(
                         .unwrap_or_default(),
                 ),
                 project_fail_fast,
-                groups: group_hooks(hooks),
+                groups: group_hooks(hooks, stage_fixes),
             });
         }
 
@@ -627,57 +651,43 @@ struct ProjectRun<'project> {
 pub(super) struct ProjectRunResult<'project> {
     pub(super) project: &'project Project,
     pub(super) report_filter: ReportFilter<'project>,
-    pub(super) groups: Vec<PriorityGroupResult>,
+    pub(super) groups: Vec<HookGroupResult>,
     stop_after_level: bool,
 }
 
 impl ProjectRunResult<'_> {
     pub(super) fn failed(&self) -> bool {
-        self.groups.iter().any(PriorityGroupResult::failed)
+        self.groups.iter().any(HookGroupResult::failed)
     }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum ModificationScope {
     SingleHook,
-    PriorityGroup,
+    HookGroup,
 }
 
-impl ModificationScope {
-    /// Choose where to report file changes detected after a group finishes.
-    ///
-    /// If no files changed, return `None`. If exactly one hook ran, mark that hook
-    /// as failed and report the changes on it. Otherwise, report a group failure
-    /// because we cannot tell which hook changed the files.
-    fn from_results(results: &mut [HookRunResult], modified_files: bool) -> Option<Self> {
-        if !modified_files {
-            return None;
-        }
-
-        let mut executed_results = results
-            .iter_mut()
-            .filter(|result| result.status.was_executed());
-        let Some(result) = executed_results.next() else {
-            return Some(Self::PriorityGroup);
-        };
-
-        if executed_results.next().is_some() {
-            return Some(Self::PriorityGroup);
-        }
-
-        result.status = RunStatus::Failed;
-        Some(Self::SingleHook)
-    }
-}
-
-pub(super) struct PriorityGroupResult {
+pub(super) struct HookGroupResult {
     pub(super) results: Vec<HookRunResult>,
     pub(super) modification: Option<ModificationScope>,
 }
 
-impl PriorityGroupResult {
+impl HookGroupResult {
     fn new(mut results: Vec<HookRunResult>, modified_files: bool) -> Self {
-        let modification = ModificationScope::from_results(&mut results, modified_files);
+        let modification = if modified_files {
+            let mut executed = results
+                .iter_mut()
+                .filter(|result| result.status.was_executed());
+            match (executed.next(), executed.next()) {
+                (Some(only), None) => {
+                    only.status = RunStatus::Failed;
+                    Some(ModificationScope::SingleHook)
+                }
+                _ => Some(ModificationScope::HookGroup),
+            }
+        } else {
+            None
+        };
 
         // Completion order is nondeterministic; reports and logs use config order.
         results.sort_unstable_by_key(|result| result.hook.idx);
@@ -724,6 +734,7 @@ impl RunSummary {
 struct HookRunner<'a> {
     store: &'a Store,
     report: &'a RunReport,
+    stage_fixes: bool,
     dry_run: bool,
 }
 
@@ -736,26 +747,20 @@ impl HookRunner<'_> {
         clean_baseline: bool,
     ) -> Result<Vec<ProjectRunResult<'project>>> {
         let semaphore = Rc::new(Semaphore::new(*HOOK_CONCURRENCY));
-        let runs = FuturesUnordered::new();
-        for (idx, project_run) in project_runs.into_iter().enumerate() {
+        let runs = project_runs.into_iter().map(|project_run| {
             let semaphore = Rc::clone(&semaphore);
-            runs.push(async move {
+            async move {
                 let result = self
                     .run_project(project_run, input, file_index, clean_baseline, semaphore)
-                    .await;
+                    .await?;
+                self.report.on_project_complete(&result);
+                Ok(result)
+            }
+        });
 
-                if let Ok(result) = &result {
-                    self.report.on_project_complete(result);
-                }
-
-                result.map(|result| (idx, result))
-            });
-        }
-
-        let mut results: Vec<_> = runs.try_collect().await?;
-        results.sort_unstable_by_key(|(idx, _)| *idx);
-
-        Ok(results.into_iter().map(|(_, result)| result).collect())
+        // Keep reports in project order. Even on error, let siblings finish
+        // staging before the caller restores unstaged edits.
+        join_all(runs).await.into_iter().collect()
     }
 
     async fn run_project<'project, 'paths>(
@@ -773,55 +778,22 @@ impl HookRunner<'_> {
             project_input.len()
         );
 
-        // The worktree is only known clean at the start of a depth level. Once
-        // an earlier level leaves a diff behind, later projects need a fresh
-        // per-project snapshot to avoid attributing that diff to their hooks.
-        let mut diff_tracker = if clean_baseline {
-            DiffTracker::clean_baseline(project_run.project.path())
-        } else {
-            DiffTracker::unknown_baseline(project_run.project.path())
-        };
+        let mut diff_tracker = DiffTracker::new(project_run.project.path(), clean_baseline);
 
         let mut groups = Vec::new();
         let mut stop_after_level = false;
 
         for group_hooks in project_run.groups {
-            let group_requires_diff_tracking = !self.dry_run
-                && group_hooks
-                    .iter()
-                    .filter_map(HookPlan::as_run)
-                    .any(|hook| hook.requires_diff_tracking());
-            diff_tracker
-                .prepare_for_group(group_requires_diff_tracking)
-                .await?;
-
-            let group_results = self
-                .run_priority_group(
+            let group = self
+                .observe_group(
                     group_hooks,
                     &project_input,
                     file_index.tag_cache(),
                     Rc::clone(&semaphore),
+                    &mut diff_tracker,
                 )
                 .await?;
 
-            let known_modified_files = group_results
-                .iter()
-                .any(|result| result.file_changes == hooks::FileChanges::Modified);
-            let needs_diff = !known_modified_files
-                && group_results
-                    .iter()
-                    .any(|result| result.file_changes == hooks::FileChanges::Unknown);
-
-            let diff_detected_modifications = diff_tracker.changed_after_group(needs_diff).await?;
-            if known_modified_files {
-                // The group is already known to have modified files, so a Git
-                // comparison cannot change its result. A later external hook
-                // will capture the current worktree before it runs.
-                diff_tracker.invalidate();
-            }
-
-            let group_modified_files = known_modified_files || diff_detected_modifications;
-            let group = PriorityGroupResult::new(group_results, group_modified_files);
             self.report
                 .on_group_complete(&group, project_run.report_filter)?;
             stop_after_level = group.should_stop_project(project_run.project_fail_fast);
@@ -840,7 +812,33 @@ impl HookRunner<'_> {
         })
     }
 
-    async fn run_priority_group(
+    async fn observe_group(
+        &self,
+        group_hooks: Vec<ScheduledHook>,
+        project_input: &ProjectHookInput<'_, '_>,
+        tag_cache: &FileTagCache,
+        semaphore: Rc<Semaphore>,
+        diff_tracker: &mut DiffTracker<'_>,
+    ) -> Result<HookGroupResult> {
+        let group_requires_diff_tracking = !self.dry_run
+            && group_hooks.iter().filter_map(HookPlan::as_run).any(|hook| {
+                hook.requires_diff_tracking() && !(self.stage_fixes && hook.stage_fixed)
+            });
+        diff_tracker
+            .prepare_for_group(group_requires_diff_tracking)
+            .await?;
+
+        let group_results = self
+            .run_hook_group(group_hooks, project_input, tag_cache, semaphore)
+            .await?;
+
+        let modified = diff_tracker
+            .finish_group(group_results.iter().map(|result| result.changes))
+            .await?;
+        Ok(HookGroupResult::new(group_results, modified))
+    }
+
+    async fn run_hook_group(
         &self,
         group_hooks: Vec<ScheduledHook>,
         project_input: &ProjectHookInput<'_, '_>,
@@ -859,7 +857,7 @@ impl HookRunner<'_> {
         let builtin_count = group_hooks
             .iter()
             .filter_map(HookPlan::as_run)
-            .filter(|hook| hook.uses_builtin())
+            .filter(|hook| hook.builtin().is_some())
             .take(2)
             .count();
         let cache = if workspace_read_only && builtin_count > 1 {
@@ -870,13 +868,10 @@ impl HookRunner<'_> {
 
         let runs = FuturesUnordered::new();
         for hook in group_hooks {
-            runs.push(run_hook(
+            runs.push(self.run_hook(
                 hook,
                 project_input,
                 tag_cache,
-                self.store,
-                self.dry_run,
-                &self.report.progress,
                 Rc::clone(&semaphore),
                 &cache,
             ));
@@ -884,21 +879,126 @@ impl HookRunner<'_> {
 
         runs.try_collect().await
     }
+
+    async fn run_hook(
+        &self,
+        hook: ScheduledHook,
+        project_input: &ProjectHookInput<'_, '_>,
+        tag_cache: &FileTagCache,
+        semaphore: Rc<Semaphore>,
+        cache: &hooks::FileReadCache,
+    ) -> Result<HookRunResult> {
+        let installed_hook = match &hook {
+            HookPlan::Run(hook) => hook,
+            HookPlan::Skip(_) => return Ok(HookRunResult::skipped(hook)),
+        };
+
+        let _permit = if self.dry_run {
+            None
+        } else {
+            Some(semaphore.acquire(1).await)
+        };
+
+        let stage_fixes = self.stage_fixes && installed_hook.stage_fixed;
+        let mut input = project_input.run_input_for_hook(installed_hook, tag_cache, stage_fixes);
+        let matched = input.matched();
+        trace!(
+            matched,
+            filenames = input.filenames().len(),
+            "Files for hook `{}` after filtering",
+            hook.id,
+        );
+
+        if !matched && !installed_hook.always_run {
+            return Ok(HookRunResult::no_files(hook));
+        }
+
+        let start = std::time::Instant::now();
+        let (hook_output, changes) = if self.dry_run {
+            (
+                hooks::HookOutput::unchanged(0, dry_run_hook(installed_hook, input.filenames())),
+                RunChanges::Unchanged,
+            )
+        } else {
+            input.shuffle();
+
+            let matching = input.filenames();
+            let filenames = if installed_hook.pass_filenames == PassFilenames::None {
+                &[]
+            } else {
+                matching
+            };
+            let execute =
+                || installed_hook.run(self.store, filenames, &self.report.progress, cache);
+            if stage_fixes {
+                stage_fixed::run(installed_hook, matching, &self.report.progress, execute)
+                    .await
+                    .with_context(|| format!("Failed to stage fixes for `{installed_hook}`"))?
+            } else {
+                let output = execute()
+                    .await
+                    .with_context(|| format!("Failed to run hook `{installed_hook}`"))?;
+                let changes = match output.report.written_files() {
+                    Some([]) => RunChanges::Unchanged,
+                    Some(_) => RunChanges::Modified,
+                    None if installed_hook.is_workspace_read_only() => RunChanges::Unchanged,
+                    None => RunChanges::Unknown,
+                };
+                (output, changes)
+            }
+        };
+
+        let hooks::HookOutput {
+            exit_status,
+            output,
+            ..
+        } = hook_output;
+
+        let duration = start.elapsed();
+
+        let run_status = if self.dry_run {
+            RunStatus::DryRun
+        } else if changes == RunChanges::Staged {
+            RunStatus::Fixed
+        } else if exit_status == 0 {
+            RunStatus::Passed
+        } else {
+            RunStatus::Failed
+        };
+
+        Ok(HookRunResult {
+            hook,
+            status: run_status,
+            duration,
+            exit_status,
+            output,
+            changes,
+        })
+    }
 }
 
-/// Group hooks by priority, merging adjacent implicit groups that are safe to run concurrently.
-fn group_hooks(mut hooks: Vec<ScheduledHook>) -> Vec<Vec<ScheduledHook>> {
+/// Start with equal-priority groups. Merge adjacent implicit read-only groups and give hooks
+/// that stage fixes a group of their own.
+fn group_hooks(mut hooks: Vec<ScheduledHook>, stage_fixes: bool) -> Vec<Vec<ScheduledHook>> {
     hooks.sort_by_key(|hook| (hook.priority(), hook.idx));
 
     let mut groups: Vec<Vec<ScheduledHook>> = Vec::new();
     let mut hooks = hooks.into_iter().peekable();
     let mut merge_next = false;
+    let stages =
+        |hook: &ScheduledHook| stage_fixes && hook.as_run().is_some_and(|hook| hook.stage_fixed);
 
     while let Some(hook) = hooks.next() {
+        if stages(&hook) {
+            groups.push(vec![hook]);
+            merge_next = false;
+            continue;
+        }
+
         let priority = hook.priority();
         let mut group = vec![hook];
 
-        while let Some(hook) = hooks.next_if(|hook| hook.priority() == priority) {
+        while let Some(hook) = hooks.next_if(|hook| hook.priority() == priority && !stages(hook)) {
             group.push(hook);
         }
 
@@ -963,28 +1063,30 @@ impl<'index, 'paths> ProjectHookInput<'index, 'paths> {
         }
     }
 
-    fn run_input_for_hook(&self, hook: &Hook, tag_cache: &FileTagCache) -> HookRunInput<'_> {
+    fn run_input_for_hook(
+        &self,
+        hook: &Hook,
+        tag_cache: &FileTagCache,
+        stage_fixes: bool,
+    ) -> HookRunInput<'_> {
         match self {
-            Self::Files(project_files) => match hook.pass_filenames {
-                // Always-run hooks without filename arguments run regardless of file matches.
-                PassFilenames::None if hook.always_run => HookRunInput::without_filenames(true),
-                PassFilenames::None => HookRunInput::without_filenames(
-                    project_files.has_matching_file(hook, tag_cache),
-                ),
-                PassFilenames::All | PassFilenames::Limited(_) => {
-                    HookRunInput::with_filenames(project_files.matching_filenames(hook, tag_cache))
-                }
-            },
-            Self::MessageFile { hook_arg, .. } => {
-                if self.matches_hook(hook, tag_cache) {
-                    match hook.pass_filenames {
-                        PassFilenames::None => HookRunInput::without_filenames(true),
-                        PassFilenames::All | PassFilenames::Limited(_) => {
-                            HookRunInput::with_filename(hook_arg)
-                        }
+            Self::Files(project_files) => {
+                // Auto-staging needs the exact matches even when the command takes no arguments.
+                if hook.pass_filenames == PassFilenames::None && !stage_fixes {
+                    HookRunInput::WithoutFilenames {
+                        matched: hook.always_run
+                            || project_files.has_matching_file(hook, tag_cache),
                     }
                 } else {
-                    HookRunInput::without_filenames(false)
+                    HookRunInput::Filenames(project_files.matching_filenames(hook, tag_cache))
+                }
+            }
+            Self::MessageFile { hook_arg, .. } => {
+                let matched = self.matches_hook(hook, tag_cache);
+                if matched && hook.pass_filenames != PassFilenames::None {
+                    HookRunInput::Filename(hook_arg)
+                } else {
+                    HookRunInput::WithoutFilenames { matched }
                 }
             }
         }
@@ -1011,34 +1113,19 @@ enum HookRunInput<'a> {
 }
 
 impl<'a> HookRunInput<'a> {
-    fn with_filenames<I>(filenames: I) -> Self
-    where
-        I: IntoIterator<Item = &'a Path>,
-    {
-        Self::Filenames(filenames.into_iter().collect())
-    }
-
-    fn with_filename(filename: &'a Path) -> Self {
-        Self::Filename(filename)
-    }
-
-    fn without_filenames(matched: bool) -> Self {
-        Self::WithoutFilenames { matched }
+    /// Collected matches, including those used only to scope auto-staging.
+    fn filenames(&self) -> &[&'a Path] {
+        match self {
+            Self::Filenames(filenames) => filenames,
+            Self::Filename(filename) => slice::from_ref(filename),
+            Self::WithoutFilenames { .. } => &[],
+        }
     }
 
     fn matched(&self) -> bool {
         match self {
-            Self::Filenames(filenames) => !filenames.is_empty(),
-            Self::Filename(_) => true,
             Self::WithoutFilenames { matched } => *matched,
-        }
-    }
-
-    fn filename_count(&self) -> usize {
-        match self {
-            Self::Filenames(filenames) => filenames.len(),
-            Self::Filename(_) => 1,
-            Self::WithoutFilenames { .. } => 0,
+            _ => !self.filenames().is_empty(),
         }
     }
 
@@ -1056,6 +1143,7 @@ impl<'a> HookRunInput<'a> {
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(super) enum RunStatus {
     Passed,
+    Fixed,
     Failed,
     DryRun,
     Skipped(SkipReason),
@@ -1073,7 +1161,7 @@ impl RunStatus {
     }
 
     pub(super) fn was_executed(self) -> bool {
-        matches!(self, Self::Passed | Self::Failed)
+        matches!(self, Self::Passed | Self::Fixed | Self::Failed)
     }
 
     pub(super) fn is_skipped(self) -> bool {
@@ -1087,7 +1175,7 @@ pub(super) struct HookRunResult {
     pub(super) duration: std::time::Duration,
     pub(super) exit_status: i32,
     pub(super) output: Vec<u8>,
-    file_changes: hooks::FileChanges,
+    changes: RunChanges,
 }
 
 impl HookRunResult {
@@ -1106,107 +1194,20 @@ impl HookRunResult {
             duration: std::time::Duration::ZERO,
             exit_status: 0,
             output: Vec::new(),
-            file_changes: hooks::FileChanges::Unchanged,
+            changes: RunChanges::Unchanged,
         }
     }
 }
 
-async fn run_hook(
-    hook: ScheduledHook,
-    project_input: &ProjectHookInput<'_, '_>,
-    tag_cache: &FileTagCache,
-    store: &Store,
-    dry_run: bool,
-    reporter: &HookRunReporter,
-    semaphore: Rc<Semaphore>,
-    cache: &hooks::FileReadCache,
-) -> Result<HookRunResult> {
-    let installed_hook = match &hook {
-        HookPlan::Run(hook) => hook,
-        HookPlan::Skip(_) => return Ok(HookRunResult::skipped(hook)),
-    };
-
-    let _permit = if dry_run {
-        None
-    } else {
-        Some(semaphore.acquire(1).await)
-    };
-
-    let mut input = project_input.run_input_for_hook(installed_hook, tag_cache);
-    let matched = input.matched();
-    let filename_count = input.filename_count();
-    trace!(
-        matched,
-        filenames = filename_count,
-        "Files for hook `{}` after filtering",
-        hook.id,
-    );
-
-    if !matched && !installed_hook.always_run {
-        return Ok(HookRunResult::no_files(hook));
+fn dry_run_hook(hook: &InstalledHook, filenames: &[&Path]) -> Vec<u8> {
+    if filenames.is_empty() {
+        return Vec::new();
     }
 
-    let start = std::time::Instant::now();
-    let hook_output = if dry_run {
-        hooks::HookOutput::unchanged(0, dry_run_hook(installed_hook, &input)?)
-    } else {
-        input.shuffle();
-
-        let filenames = match &input {
-            HookRunInput::Filenames(filenames) => filenames.as_slice(),
-            HookRunInput::Filename(filename) => slice::from_ref(filename),
-            HookRunInput::WithoutFilenames { .. } => &[],
-        };
-        installed_hook
-            .run(store, filenames, reporter, cache)
-            .await
-            .with_context(|| format!("Failed to run hook `{installed_hook}`"))?
-    };
-
-    let hooks::HookOutput {
-        exit_status,
-        output,
-        file_changes,
-    } = hook_output;
-
-    let duration = start.elapsed();
-
-    let run_status = if dry_run {
-        RunStatus::DryRun
-    } else if exit_status == 0 {
-        RunStatus::Passed
-    } else {
-        RunStatus::Failed
-    };
-
-    Ok(HookRunResult {
-        hook,
-        status: run_status,
-        duration,
-        exit_status,
-        output,
-        file_changes,
-    })
-}
-
-fn dry_run_hook(hook: &InstalledHook, input: &HookRunInput<'_>) -> Result<Vec<u8>> {
-    let mut output = Vec::new();
-    let filename_count = input.filename_count();
-    if filename_count != 0 {
-        writeln!(output, "`{hook}` would be run on {filename_count} files:")?;
+    let mut output = format!("`{hook}` would be run on {} files:\n", filenames.len()).into_bytes();
+    for filename in filenames {
+        writeln!(output, "- {}", filename.display()).expect("writing to a Vec cannot fail");
     }
 
-    match input {
-        HookRunInput::Filenames(filenames) => {
-            for filename in filenames {
-                writeln!(output, "- {}", filename.display())?;
-            }
-        }
-        HookRunInput::Filename(filename) => {
-            writeln!(output, "- {}", filename.display())?;
-        }
-        HookRunInput::WithoutFilenames { .. } => {}
-    }
-
-    Ok(output)
+    output
 }

@@ -9,6 +9,7 @@ use tracing::trace;
 
 use crate::config::PassFilenames;
 use crate::hook::Hook;
+use crate::hooks::HookOutput;
 use crate::warn_user;
 
 fn cpu_count() -> usize {
@@ -268,32 +269,15 @@ impl<'a> Iterator for Partitions<'a> {
     }
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct HookRunOutput {
-    exit_code: i32,
-    output: Vec<u8>,
-}
-
-impl HookRunOutput {
-    pub(crate) fn new(exit_code: i32, output: Vec<u8>) -> Self {
-        Self { exit_code, output }
-    }
-
-    fn append(&mut self, output: Self) {
-        self.exit_code |= output.exit_code;
-        self.output.extend(output.output);
-    }
-}
-
 pub(crate) async fn run_by_batch<T, F>(
     hook: &Hook,
     filenames: &[&Path],
     entry: &[OsString],
     run: F,
-) -> anyhow::Result<(i32, Vec<u8>)>
+) -> anyhow::Result<HookOutput>
 where
     F: for<'a> AsyncFn(&'a [&'a Path]) -> anyhow::Result<T>,
-    T: Into<HookRunOutput> + Send + 'static,
+    T: Into<HookOutput> + Send + 'static,
 {
     let concurrency = if hook.require_serial {
         1
@@ -311,19 +295,17 @@ where
     );
 
     #[allow(clippy::redundant_closure)]
-    let output = futures_util::stream::iter(partitions)
+    futures_util::stream::iter(partitions)
         .map(|batch| run(batch))
         .buffered(concurrency)
         .try_fold(
-            HookRunOutput::default(),
+            HookOutput::from_process(Some(0), Vec::new()),
             |mut combined, output| async move {
-                combined.append(output.into());
+                combined.merge(output.into());
                 anyhow::Ok(combined)
             },
         )
-        .await?;
-
-    Ok((output.exit_code, output.output))
+        .await
 }
 
 #[cfg(test)]
@@ -333,18 +315,18 @@ mod tests {
 
     #[test]
     fn hook_run_output_append_bitwise_ors_exit_codes() {
-        let mut output = HookRunOutput::new(1, Vec::new());
+        let mut output = HookOutput::from_process(Some(1), Vec::new());
 
-        output.append(HookRunOutput::new(3, Vec::new()));
+        output.merge(HookOutput::from_process(Some(3), Vec::new()));
 
-        assert_eq!(output.exit_code, 3);
+        assert_eq!(output.exit_status, 3);
     }
 
     #[test]
     fn hook_run_output_append_preserves_output_order() {
-        let mut output = HookRunOutput::new(0, b"first".to_vec());
+        let mut output = HookOutput::from_process(Some(0), b"first".to_vec());
 
-        output.append(HookRunOutput::new(0, b"second".to_vec()));
+        output.merge(HookOutput::from_process(Some(0), b"second".to_vec()));
 
         assert_eq!(output.output, b"firstsecond");
     }

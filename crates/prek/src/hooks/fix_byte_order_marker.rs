@@ -4,7 +4,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::hook::Hook;
-use crate::hooks::{FixArgs, HookOutput, parse_hook_args, run_blocking_file_checks};
+use crate::hooks::{AfterRun, FixArgs, HookOutput, parse_hook_args, run_blocking_file_checks};
 
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
@@ -21,19 +21,20 @@ pub(crate) async fn run(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput> 
 }
 
 fn fix_file(file_path: &Path, display_path: &Path, check: bool) -> Result<HookOutput> {
-    if !strip_bom(file_path, check)? {
+    let Some(after) = strip_bom(file_path, check)? else {
         return Ok(HookOutput::unchanged(0, Vec::new()));
-    }
+    };
 
     let action = if check { "would remove" } else { "removed" };
-    Ok(HookOutput::known(
-        1,
-        format!("{}: {action} byte-order marker\n", display_path.display()).into_bytes(),
-        !check,
-    ))
+    let output = format!("{}: {action} byte-order marker\n", display_path.display()).into_bytes();
+    Ok(if check {
+        HookOutput::unchanged(1, output)
+    } else {
+        HookOutput::written(display_path, output, after)
+    })
 }
 
-fn strip_bom(file_path: &Path, check: bool) -> Result<bool> {
+fn strip_bom(file_path: &Path, check: bool) -> Result<Option<AfterRun>> {
     let mut file = fs_err::OpenOptions::new()
         .read(true)
         .write(!check)
@@ -42,30 +43,34 @@ fn strip_bom(file_path: &Path, check: bool) -> Result<bool> {
     let mut bom_buffer = [0u8; 3];
     match file.read_exact(&mut bom_buffer) {
         Ok(()) => {}
-        Err(err) if err.kind() == ErrorKind::UnexpectedEof => return Ok(false),
+        Err(err) if err.kind() == ErrorKind::UnexpectedEof => return Ok(None),
         Err(err) => return Err(err.into()),
     }
     if bom_buffer != UTF8_BOM {
-        return Ok(false);
+        return Ok(None);
     }
     if check {
-        return Ok(true);
+        return Ok(Some(AfterRun::NeedsReview));
     }
 
     // Shift the payload in place so large files do not need a full second buffer.
     let file_len = file.seek(SeekFrom::End(0))?;
     let mut buf = [0u8; 8192];
     let mut read_pos = UTF8_BOM.len() as u64;
+    let mut after = AfterRun::Satisfied;
     while read_pos < file_len {
         let chunk_len = usize::try_from((file_len - read_pos).min(buf.len() as u64))?;
         file.seek(SeekFrom::Start(read_pos))?;
         file.read_exact(&mut buf[..chunk_len])?;
         file.seek(SeekFrom::Start(read_pos - UTF8_BOM.len() as u64))?;
+        if read_pos == UTF8_BOM.len() as u64 && buf[..chunk_len].starts_with(UTF8_BOM) {
+            after = AfterRun::NeedsReview;
+        }
         file.write_all(&buf[..chunk_len])?;
         read_pos += chunk_len as u64;
     }
     file.set_len(file_len - UTF8_BOM.len() as u64)?;
-    Ok(true)
+    Ok(Some(after))
 }
 
 #[cfg(test)]

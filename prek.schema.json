@@ -291,6 +291,11 @@
           "description": "Priority used by the scheduler to determine ordering and concurrency.\nHooks with the same priority can run in parallel.\n\nThis is only allowed in project config files (e.g. `.pre-commit-config.yaml`).\nIt is not allowed in manifests (e.g. `.pre-commit-hooks.yaml`).",
           "$ref": "#/definitions/Priority"
         },
+        "stage_fixed": {
+          "description": "Stage verified fixes to matching staged files during Git pre-commit.",
+          "type": "boolean",
+          "default": false
+        },
         "groups": {
           "description": "User-defined hook groups used by `prek run --group` and `--no-group`.\nGroup names cannot be empty, contain whitespace, or start with `@`.",
           "type": "array",
@@ -605,6 +610,11 @@
           "description": "Priority used by the scheduler to determine ordering and concurrency.\nHooks with the same priority can run in parallel.",
           "$ref": "#/definitions/Priority"
         },
+        "stage_fixed": {
+          "description": "Stage verified fixes to matching staged files during Git pre-commit.",
+          "type": "boolean",
+          "default": false
+        },
         "groups": {
           "description": "User-defined hook groups used by `prek run --group` and `--no-group`.\nGroup names cannot be empty, contain whitespace, or start with `@`.",
           "type": "array",
@@ -777,6 +787,11 @@
         "priority": {
           "description": "Priority used by the scheduler to determine ordering and concurrency.\nHooks with the same priority can run in parallel.\n\nThis is only allowed in project config files (e.g. `.pre-commit-config.yaml`).\nIt is not allowed in manifests (e.g. `.pre-commit-hooks.yaml`).",
           "$ref": "#/definitions/Priority"
+        },
+        "stage_fixed": {
+          "description": "Stage verified fixes to matching staged files during Git pre-commit.",
+          "type": "boolean",
+          "default": false
         },
         "groups": {
           "description": "User-defined hook groups used by `prek run --group` and `--no-group`.\nGroup names cannot be empty, contain whitespace, or start with `@`.",
@@ -955,6 +970,11 @@
         "priority": {
           "description": "Priority used by the scheduler to determine ordering and concurrency.\nHooks with the same priority can run in parallel.\n\nThis is only allowed in project config files (e.g. `.pre-commit-config.yaml`).\nIt is not allowed in manifests (e.g. `.pre-commit-hooks.yaml`).",
           "$ref": "#/definitions/Priority"
+        },
+        "stage_fixed": {
+          "description": "Stage verified fixes to matching staged files during Git pre-commit.",
+          "type": "boolean",
+          "default": false
         },
         "groups": {
           "description": "User-defined hook groups used by `prek run --group` and `--no-group`.\nGroup names cannot be empty, contain whitespace, or start with `@`.",

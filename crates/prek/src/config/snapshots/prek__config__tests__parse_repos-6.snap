@@ -17,6 +17,7 @@ Config {
                         entry: None,
                         language: None,
                         priority: None,
+                        stage_fixed: false,
                         groups: None,
                         options: HookOptions {
                             alias: None,
