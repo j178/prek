@@ -1776,7 +1776,6 @@ dependencies = [
  "etcetera",
  "fancy-regex",
  "fastrand",
- "filetime",
  "flate2",
  "fs-err",
  "futures-util",

@@ -26,8 +26,6 @@ use anyhow::{Context, Result, bail};
 use flate2::bufread::GzDecoder;
 use tracing::{debug, warn};
 
-use crate::fs::PathClean;
-
 const BUFFER_SIZE: usize = 128 * 1024;
 
 enum ArchiveFormat {
@@ -145,9 +143,8 @@ fn untar(reader: impl Read, target: &Path) -> Result<()> {
                 .collect();
             let path = root.join(name);
             // A hard link can also refer to a symlink inode at a different depth.
-            let metadata = fs_err::symlink_metadata(&path)?;
-            if metadata.is_symlink() {
-                confine_tar_symlink(&root, &path, &metadata)?;
+            if fs_err::symlink_metadata(&path)?.is_symlink() {
+                validate_tar_symlink(&root, &path)?;
             }
         }
     }
@@ -167,35 +164,32 @@ fn is_rooted(path: &Path) -> bool {
     )
 }
 
-fn confine_tar_symlink(root: &Path, path: &Path, metadata: &std::fs::Metadata) -> Result<()> {
-    let link = fs_err::read_link(path)?;
-    let normalized = link.clean();
+fn validate_tar_symlink(root: &Path, path: &Path) -> Result<()> {
+    let target = fs_err::read_link(path)?;
     let parent = fs_err::canonicalize(path.parent().context("Missing tar link parent")?)?;
-    let parent = parent
+    let mut depth = parent
         .strip_prefix(root)
-        .context("Tar link parent is outside the archive")?;
-    if is_rooted(&normalized) || parent.join(&normalized).clean().starts_with("..") {
-        bail!(
-            "Symlink `{}` points outside the archive: {}",
-            path.display(),
-            link.display()
-        );
-    }
-
-    // Store the same normalized target we checked. Otherwise an intermediate
-    // symlink can change the meaning of a later '..'. The target may not exist yet.
-    if link.as_os_str() != normalized.as_os_str() {
-        fs_err::remove_file(path)?;
-        #[cfg(unix)]
-        fs_err::os::unix::fs::symlink(&normalized, path)?;
-        #[cfg(windows)]
-        fs_err::os::windows::fs::symlink_file(&normalized, path)?;
-        #[allow(deprecated, reason = "std::fs::set_times_nofollow requires Rust 1.99")]
-        filetime::set_symlink_file_times(
-            path,
-            metadata.accessed()?.into(),
-            metadata.modified()?.into(),
-        )?;
+        .context("Tar link parent is outside the archive")?
+        .components()
+        .count();
+    let mut seen_name = false;
+    for part in target.components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(_) => seen_name = true,
+            // A name can itself be a symlink, so a later `..` has no known parent.
+            Component::ParentDir if seen_name => bail!(
+                "Symlink `{}` has an ambiguous `..` in target `{}`",
+                path.display(),
+                target.display()
+            ),
+            Component::ParentDir if depth > 0 => depth -= 1,
+            _ => bail!(
+                "Symlink `{}` points outside the archive: {}",
+                path.display(),
+                target.display()
+            ),
+        }
     }
     Ok(())
 }
@@ -247,8 +241,8 @@ mod tests {
         Ok(())
     }
 
-    /// Runtime distributions use relative links to other archive members,
-    /// including members that are absent or appear later in the archive.
+    /// Runtime links can point to missing or later members. Only leading `..`
+    /// components that stay inside the extraction directory are allowed.
     #[cfg(unix)]
     #[test]
     fn tar_links_must_stay_in_the_extraction_directory() -> Result<()> {
@@ -259,10 +253,11 @@ mod tests {
 
         const MTIME: u64 = 1_700_000_000;
 
-        for (target, expected) in [
-            ("../unused/../lib/tool", Some("../lib/tool")),
-            ("../lib/missing", Some("../lib/missing")),
-            ("../../../tool", None),
+        for (target, expected_error) in [
+            ("../lib/tool", None),
+            ("../lib/missing", None),
+            ("../unused/../lib/tool", Some("ambiguous `..`")),
+            ("../../../tool", Some("outside the archive")),
         ] {
             let temp = tempfile::tempdir()?;
             let path = temp.path().join("runtime.tar.gz");
@@ -283,23 +278,20 @@ mod tests {
             tar.into_inner()?.finish()?;
 
             let result = super::extract_archive(&path);
-            if let Some(expected) = expected {
-                let link = result?.join("bin/tool");
-                assert_eq!(fs_err::read_link(&link)?, Path::new(expected));
-                assert_eq!(
-                    fs_err::symlink_metadata(&link)?.modified()?,
-                    UNIX_EPOCH + Duration::from_secs(MTIME)
-                );
-                if expected == "../lib/tool" {
-                    assert_eq!(fs_err::read(link)?, b"tool");
-                }
-            } else {
-                assert!(
-                    result
-                        .unwrap_err()
-                        .to_string()
-                        .contains("outside the archive")
-                );
+            if let Some(expected_error) = expected_error {
+                let err = result.unwrap_err();
+                assert!(err.to_string().contains(expected_error), "{err}");
+                continue;
+            }
+
+            let link = result?.join("bin/tool");
+            assert_eq!(fs_err::read_link(&link)?, Path::new(target));
+            assert_eq!(
+                fs_err::symlink_metadata(&link)?.modified()?,
+                UNIX_EPOCH + Duration::from_secs(MTIME)
+            );
+            if target == "../lib/tool" {
+                assert_eq!(fs_err::read(link)?, b"tool");
             }
         }
         Ok(())

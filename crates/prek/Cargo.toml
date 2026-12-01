@@ -47,7 +47,6 @@ dunce = { workspace = true }
 etcetera = { workspace = true }
 fancy-regex = { workspace = true }
 fastrand = { workspace = true }
-filetime = { workspace = true }
 flate2 = { workspace = true }
 fs-err = { workspace = true }
 futures-util = { workspace = true }
