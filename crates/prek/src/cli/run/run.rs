@@ -127,6 +127,9 @@ pub(crate) async fn run(
     if hook_stage == Some(Stage::PostCheckout)
         && EnvVars::PREK_INTERNAL__SKIP_POST_CHECKOUT.is_set()
     {
+        if output_format == RunOutputFormat::Json {
+            JsonReport::default().write(false, printer)?;
+        }
         return Ok(ExitStatus::Success);
     }
 

@@ -1103,6 +1103,43 @@ fn json_output_format_no_hooks_for_stage() {
     "#);
 }
 
+/// The post-checkout recursion guard exits early, but JSON mode still writes one empty,
+/// successful document.
+#[test]
+fn json_output_format_post_checkout_recursion_guard() {
+    let context = TestEnv::new()
+        .with_file("file.txt", "original\n")
+        .with_config(indoc::indoc! {r#"
+            repos:
+              - repo: local
+                hooks:
+                  - id: pass
+                    name: Passing Hook
+                    language: system
+                    entry: "true"
+                    always_run: true
+                    stages: [post-checkout]
+        "#})
+        .init_git();
+
+    let output = context
+        .run()
+        .env("PREK_INTERNAL__SKIP_POST_CHECKOUT", "1")
+        .args(["--stage=post-checkout", "--output-format=json"])
+        .output()
+        .expect("prek should run");
+    assert_eq!(output.status.code(), Some(0));
+
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("stdout should be a single JSON document");
+    insta::assert_snapshot!(serde_json::to_string_pretty(&report).expect("report should serialize"), @r#"
+    {
+      "failed": false,
+      "hooks": []
+    }
+    "#);
+}
+
 /// Hooks that `--fail-fast` never started are still reported, as skipped with the
 /// `fail-fast` reason, so consumers can tell them apart from unselected hooks.
 #[test]
