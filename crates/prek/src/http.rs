@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -15,9 +14,9 @@ use crate::checksum::{HashReader, Sha256Digest};
 use crate::store::Store;
 use crate::warn_user;
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Default, strum::AsRefStr, strum::EnumString)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Default, strum::EnumString)]
 #[strum(serialize_all = "kebab-case")]
-pub(crate) enum DownloadChecksumPolicy {
+enum DownloadChecksumPolicy {
     #[default]
     WarnMissing,
     Required,
@@ -25,19 +24,17 @@ pub(crate) enum DownloadChecksumPolicy {
 }
 
 impl DownloadChecksumPolicy {
-    pub(crate) fn from_env(env_vars: &impl EnvVarsRead) -> Self {
-        match env_vars.var(EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY) {
-            Ok(value) => Self::from_str(&value).unwrap_or_else(|_| {
-                warn_user!(
-                    "Invalid value for {}: {:?}. Expected warn-missing, required, or disabled; using default ({:?})",
-                    EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY,
-                    value,
-                    Self::default().as_ref(),
-                );
-                Self::default()
-            }),
-            Err(_) => Self::default(),
-        }
+    fn from_env(env_vars: &impl EnvVarsRead) -> Result<Self> {
+        let Some(value) = env_vars.var_os(EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY) else {
+            return Ok(Self::default());
+        };
+        let policy = value.to_str().and_then(|value| value.parse().ok());
+        policy.with_context(|| {
+            format!(
+                "Invalid value for {}: {value:?}. Expected warn-missing, required, or disabled",
+                EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY,
+            )
+        })
     }
 }
 
@@ -68,25 +65,17 @@ pub(crate) async fn download_artifact(
     store: &Store,
     fetch_checksum: impl AsyncFn() -> Result<Option<Sha256Digest>>,
 ) -> Result<TempDownload> {
-    download_artifact_with(
-        url,
-        filename,
-        store,
-        DownloadChecksumPolicy::from_env(&EnvVars),
-        fetch_checksum,
-        |req| req,
-    )
-    .await
+    download_artifact_with(url, filename, store, fetch_checksum, |req| req).await
 }
 
 pub(crate) async fn download_artifact_with(
     url: &str,
     filename: &str,
     store: &Store,
-    checksum_policy: DownloadChecksumPolicy,
     fetch_checksum: impl AsyncFn() -> Result<Option<Sha256Digest>>,
     customize_request: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
 ) -> Result<TempDownload> {
+    let checksum_policy = DownloadChecksumPolicy::from_env(&EnvVars)?;
     if checksum_policy == DownloadChecksumPolicy::Disabled {
         let (download, _computed_digest) =
             download_to_temp_file(url, filename, store, customize_request).await?;
@@ -321,32 +310,28 @@ mod tests {
     }
 
     #[test]
-    fn download_checksum_policy_reads_env() {
+    fn download_checksum_policy_reads_env() -> Result<()> {
         assert_eq!(
-            DownloadChecksumPolicy::from_env(&EnvVars::from_map(&[])),
+            DownloadChecksumPolicy::from_env(&EnvVars::from_map(&[]))?,
             DownloadChecksumPolicy::WarnMissing
         );
         assert_eq!(
             DownloadChecksumPolicy::from_env(&EnvVars::from_map(&[(
                 EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY,
                 "required",
-            )])),
+            )]))?,
             DownloadChecksumPolicy::Required
         );
         assert_eq!(
             DownloadChecksumPolicy::from_env(&EnvVars::from_map(&[(
                 EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY,
                 "disabled",
-            )])),
+            )]))?,
             DownloadChecksumPolicy::Disabled
         );
-        assert_eq!(
-            DownloadChecksumPolicy::from_env(&EnvVars::from_map(&[(
-                EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY,
-                "always",
-            )])),
-            DownloadChecksumPolicy::WarnMissing
-        );
+        let typo = EnvVars::from_map(&[(EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY, "require")]);
+        assert!(DownloadChecksumPolicy::from_env(&typo).is_err());
+        Ok(())
     }
 
     /// Default roots trust public HTTPS. Unrelated or empty custom roots replace

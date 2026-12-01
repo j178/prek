@@ -111,6 +111,7 @@ Options:
 - `required`: require the checksum sidecar to be available and valid
 - `disabled`: skip checksum fetching and verification
 
+An invalid value stops the download before prek requests the artifact or its checksum.
 Checksum mismatches are hard errors whenever verification is enabled.
 
 ### `PREK_CONTAINER_RUNTIME`
