@@ -522,7 +522,7 @@ fn update_specific_repos() {
 }
 
 #[test]
-fn update_warns_for_missing_repos() {
+fn update_missing_repo_selectors() {
     let context = TestEnv::new().init_git();
 
     let repo_path = create_local_git_repo(&context, "configured-repo", &["v1.0.0", "v1.1.0"]);
@@ -536,9 +536,21 @@ fn update_warns_for_missing_repos() {
     ", repo_path});
     context.git().add(".");
 
+    // A typo in one target must stop the update before the valid target changes.
     cmd_snapshot!(context, context.update()
         .arg("--repo").arg(&repo_path)
-        .arg("--repo").arg("missing-from-repo")
+        .args(["--repo", "missing-from-repo", "--cooldown-days", "0"]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Unknown repositories passed to `--repo`: `missing-from-repo`
+    ");
+
+    // Tag filters for other repositories only warn. The configured repo still starts at v1.0.0.
+    cmd_snapshot!(context, context.update()
+        .arg("--repo").arg(&repo_path)
         .arg("--repo-include-tag").arg(format!("{repo_path}=v*"))
         .arg("--repo-include-tag").arg("missing-from-include=v*")
         .arg("--repo-exclude-tag").arg(format!("{repo_path}=nightly"))
@@ -552,7 +564,6 @@ fn update_warns_for_missing_repos() {
 
     ----- stderr -----
     warning: the following repository selectors were not found in the configuration:
-      - `--repo=missing-from-repo`
       - `--repo-include-tag=missing-from-include=v*`
       - `--repo-exclude-tag=missing-from-exclude=nightly`
     ");
