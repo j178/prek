@@ -13,7 +13,6 @@ use serde::Deserialize;
 use target_lexicon::{Architecture, HOST, OperatingSystem};
 use tracing::{debug, trace, warn};
 
-use crate::archive;
 use crate::checksum::{Sha256Digest, digest_from_sha256sums, fetch_checksum};
 use crate::fs::LockedFile;
 use crate::http::{REQWEST_CLIENT, download_artifact};
@@ -211,11 +210,9 @@ impl DenoInstaller {
         .await
         .context("Failed to download deno")?;
 
-        let extracted = archive::extract_archive(download.path())
-            .await
-            .context("Failed to extract deno")?;
+        let extracted = download.extract().await.context("Failed to extract deno")?;
 
-        Self::install_extracted(&target, &extracted).await?;
+        Self::install_extracted(&target, extracted.path()).await?;
 
         Ok(DenoResult::from_dir(&target, version.clone()))
     }
@@ -227,7 +224,7 @@ impl DenoInstaller {
         }
 
         // Deno ZIP contains just the binary at the root level.
-        // After strip_component, `extracted` may be the binary itself (if singular)
+        // After extraction, `extracted` may be the binary itself (if singular)
         // or a directory containing the binary.
         let extracted_binary = if extracted.is_file() {
             extracted.to_path_buf()

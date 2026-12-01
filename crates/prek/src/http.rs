@@ -50,6 +50,16 @@ impl TempDownload {
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Extract the archive and keep its usable path in the same scratch directory.
+    pub(crate) async fn extract(mut self) -> Result<Self> {
+        // The blocking task can outlive its caller and must own the scratch directory.
+        tokio::task::spawn_blocking(move || {
+            self.path = crate::archive::extract_archive(&self.path)?;
+            Ok(self)
+        })
+        .await?
+    }
 }
 
 pub(crate) async fn download_artifact(

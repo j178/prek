@@ -13,7 +13,6 @@ use target_lexicon::{Architecture, ArmArchitecture, Environment, HOST, Operating
 use tracing::{debug, trace, warn};
 
 use super::{inherited_mise_vars, mise_ceiling};
-use crate::archive;
 use crate::checksum::{digest_from_sha256sums, fetch_checksum};
 use crate::fs::{LockedFile, is_executable};
 use crate::git;
@@ -239,10 +238,19 @@ impl MiseInstaller {
             Err(err) => return Err(err.context("Failed to download mise")),
         };
 
+        let extracted = download.extract().await.context("Failed to extract mise")?;
+        let binary = mise_binary(extracted.path());
+        if !binary.is_file() {
+            anyhow::bail!("Missing mise executable: {}", binary.display());
+        }
+        crate::fs::make_executable(&binary)?;
+
         let install_dir = tempfile::Builder::new()
             .prefix(".install-")
             .tempdir_in(&self.root)?;
-        install_binary(download.path(), install_dir.path()).await?;
+        // Windows mise uses the adjacent mise-shim.exe to create tool shims.
+        crate::fs::rename_with_retry(extracted.path().join("bin"), install_dir.path().join("bin"))
+            .await?;
 
         let target = self.root.join(version.to_string());
         if target.exists() {
@@ -255,23 +263,6 @@ impl MiseInstaller {
             version: version.clone(),
         }))
     }
-}
-
-async fn install_binary(download: &Path, install_dir: &Path) -> Result<()> {
-    fs_err::tokio::create_dir_all(install_dir.join("bin")).await?;
-    let binary = mise_binary(install_dir);
-
-    if HOST.operating_system == OperatingSystem::Windows {
-        fs_err::tokio::copy(download, &binary).await?;
-    } else {
-        let extracted = archive::extract_archive(download)
-            .await
-            .context("Failed to extract mise")?;
-        crate::fs::rename_with_retry(mise_binary(&extracted), &binary).await?;
-    }
-
-    crate::fs::make_executable(&binary)?;
-    Ok(())
 }
 
 fn mise_binary(prefix: &Path) -> PathBuf {
@@ -312,9 +303,7 @@ fn release_platform(host: &Triple) -> Result<(String, &'static str)> {
     };
 
     let extension = if host.operating_system == OperatingSystem::Windows {
-        // mise's signed ZIP starts with a zipsign preamble, which async_zip's streaming reader
-        // cannot skip.
-        "exe"
+        "zip"
     } else {
         "tar.gz"
     };
