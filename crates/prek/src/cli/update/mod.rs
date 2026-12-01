@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use futures_util::{StreamExt, TryStreamExt};
 use globset::Glob;
+use itertools::Itertools;
+use owo_colors::OwoColorize;
 use rustc_hash::{FxHashMap, FxHashSet};
 use semver::Version;
 
@@ -241,18 +244,11 @@ fn project_has_repo(project: &Project, repo: &str) -> bool {
     )
 }
 
-fn warn_missing_cli_repos(
+fn warn_missing_tag_filter_repos(
     configured_repos: &FxHashSet<&str>,
-    filter_repos: &[String],
     cli_tag_filters: &CliTagFilterOptions,
 ) {
     let mut missing_selectors = BTreeSet::new();
-    missing_selectors.extend(
-        filter_repos
-            .iter()
-            .filter(|repo| !configured_repos.contains(repo.as_str()))
-            .map(|repo| (0, format!("--repo={repo}"))),
-    );
     for (order, option, patterns_by_repo) in [
         (1, "--repo-include-tag", &cli_tag_filters.repo_include),
         (2, "--repo-exclude-tag", &cli_tag_filters.repo_exclude),
@@ -314,21 +310,6 @@ fn warn_missing_project_repos(workspace: &Workspace) {
             }
         }
     }
-}
-
-fn warn_missing_repos(
-    workspace: &Workspace,
-    repo_sources: &[RepoSource<'_>],
-    filter_repos: &[String],
-    cli_tag_filters: &CliTagFilterOptions,
-) {
-    let configured_repos = repo_sources
-        .iter()
-        .flat_map(|repo_source| repo_source.targets.iter().map(|target| target.repo))
-        .collect::<FxHashSet<_>>();
-
-    warn_missing_cli_repos(&configured_repos, filter_repos, cli_tag_filters);
-    warn_missing_project_repos(workspace);
 }
 
 /// The successful result of evaluating one configured `repo + rev + hook set` target.
@@ -473,7 +454,26 @@ pub(crate) async fn update(
         &cli_tag_filters,
         filesystem.as_ref(),
     )?;
-    warn_missing_repos(&workspace, &repo_sources, &filter_repos, &cli_tag_filters);
+    let configured_repos = repo_sources
+        .iter()
+        .flat_map(|source| source.targets.iter().map(|target| target.repo))
+        .collect::<FxHashSet<_>>();
+    let missing_repos = filter_repos
+        .iter()
+        .map(String::as_str)
+        .filter(|repo| !configured_repos.contains(*repo))
+        .collect::<BTreeSet<_>>();
+    if !missing_repos.is_empty() {
+        writeln!(
+            printer.stderr(),
+            "{}: Unknown repositories passed to `--repo`: `{}`",
+            "error".red().bold(),
+            missing_repos.iter().format("`, `"),
+        )?;
+        return Ok(ExitStatus::Failure);
+    }
+    warn_missing_tag_filter_repos(&configured_repos, &cli_tag_filters);
+    warn_missing_project_repos(&workspace);
 
     for repo_source in &mut repo_sources {
         repo_source.targets.retain(|target| {
