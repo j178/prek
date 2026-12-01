@@ -62,6 +62,7 @@ These entries are implemented by `prek` and are not part of the documented upstr
   - [`env`](<https://prek.j178.dev/dev/reference/configuration/index.md#prek-only-env>)
   - [`shell`](<https://prek.j178.dev/dev/reference/configuration/index.md#shell>)
   - [`priority`](<https://prek.j178.dev/dev/reference/configuration/index.md#prek-only-priority>)
+  - [`stage_fixed`](<https://prek.j178.dev/dev/reference/configuration/index.md#stage_fixed>)
   - [`minimum_prek_version`](<https://prek.j178.dev/dev/reference/configuration/index.md#prek-only-minimum-prek-version-hook>)
   - [`groups`](<https://prek.j178.dev/dev/reference/configuration/index.md#groups>)
   - [A positive integer for `pass_filenames`](<https://prek.j178.dev/dev/reference/configuration/index.md#pass_filenames>)

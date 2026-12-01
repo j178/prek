@@ -1266,6 +1266,28 @@ Force a hook to run without parallel batches (one in-flight process for that hoo
 
 This is useful for tools that use global caches/locks or otherwise can’t handle concurrent execution.
 
+### `stage_fixed`
+
+Set `stage_fixed = true` on a formatter to include its fixes in the current commit without running `git add` and `git commit` again. It defaults to `false` and is only read from the project's hook configuration.
+
+> [!NOTE]
+>
+> **prek-only**
+>
+> Upstream `pre-commit` does not support `stage_fixed`.
+
+```toml
+[[repos]]
+repo = "builtin"
+hooks = [{ id = "end-of-file-fixer", stage_fixed = true }]
+```
+
+If the hook makes eligible changes and exits nonzero, prek runs it once more. The second run must pass without further edits. Builtins that can confirm a fix skip this second run; those that need verification check without writing again. If a later hook fails, the commit stops but the accepted fixes stay staged.
+
+Only the installed Git `pre-commit` hook can stage fixes. Manual runs, commits completing an in-progress merge, and commits with a temporary index (such as `git commit --only -- path` or `git commit -a`) keep the usual review behavior. Partially staged files are supported: prek sets aside your unstaged edits and restores them afterward. If restoration conflicts, it reverts the fixes and stops the commit.
+
+Each opted-in hook runs alone within its project and can stage fixes only to its matching staged files. Projects at the same depth can still run in parallel. If the project has tracked unstaged edits when the hook starts, for example from an earlier hook, its fixes stay in the worktree for review.
+
 ### `priority`
 
 > [!NOTE]
@@ -1282,7 +1304,7 @@ Scope:
 - `priority` does **not** coordinate across different config files. In workspace mode, each project’s config file is scheduled independently.
 - Numeric priorities and aliases can be mixed. Aliases resolve to their declared integer before scheduling.
 
-Hooks run in ascending priority order: **lower `priority` values run earlier**. Hooks that share the same `priority` value run concurrently, subject to `PREK_CONCURRENT_HOOKS`.
+Hooks run in ascending priority order: **lower `priority` values run earlier**. Hooks that share the same `priority` value run concurrently, subject to `PREK_CONCURRENT_HOOKS`. During a commit, a hook that can [stage its fixes](<#stage_fixed>) runs alone within its project even if other hooks share its priority. Other hooks in that group can still run together before or after it.
 
 When `priority` is omitted, `prek` assigns an implicit value based on hook order.
 
@@ -1361,13 +1383,13 @@ repos:
 >
 > **Parallel hooks modifying files**
 >
-> If two hooks run in the same priority group and both mutate the same files (or depend on shared state), results are undefined. Use separate priorities to avoid overlap.
+> If two hooks run concurrently and both mutate the same files (or depend on shared state), results are undefined. Use separate priorities to avoid overlap.
 
 > [!NOTE]
 >
 > **Hooks modifying files without a non-zero exit code**
 >
-> If a hook modifies files without emitting a non-zero exit code (e.g. `ruff format`), the priority group as a whole will fail. It is not possible for prek to attribute the failure to a specific hook in the group which modified files. Use separate priorities for clearer failure attribution.
+> By default, a hook that modifies files (e.g. `ruff format`) fails even if it exits zero. If several hooks ran together, prek reports the modification for the whole group because it cannot tell which hook wrote the files. Use separate priorities for clearer failure attribution, or enable [`stage_fixed`](<#stage_fixed>) on a formatter to accept its fixes during a commit.
 
 > [!NOTE]
 >

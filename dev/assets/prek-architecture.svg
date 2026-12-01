@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1040" viewBox="0 0 1200 1040" role="img" aria-labelledby="title desc">
   <title id="title">How prek runs hooks</title>
-  <desc id="desc">A system-level architecture diagram showing how prek resolves projects and hook sources, collects project file views, prepares reusable environments, and orders execution across projects, priority groups, hooks, and command batches.</desc>
+  <desc id="desc">A system-level architecture diagram showing how prek resolves projects and hook sources, collects project file views, prepares reusable environments, and orders execution across projects, hook groups, hooks, and command batches.</desc>
   <style>
     text {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -230,7 +230,7 @@
   <g data-graph-role="node" data-node-id="priority-groups">
     <rect x="510" y="755" width="180" height="110" rx="4" fill="#ffffff" stroke="#d1d5db"/>
     <text class="type-label" x="522" y="774">ORDERING BARRIER</text>
-    <text class="node-title" x="522" y="796">Priority groups</text>
+    <text class="node-title" x="522" y="796">Hook groups</text>
     <line x1="522" y1="807" x2="678" y2="807" stroke="#e5e7eb"/>
     <text class="node-copy" x="522" y="825">lower priority first</text>
     <text class="node-copy" x="522" y="843">next group waits</text>
@@ -240,7 +240,7 @@
     <text class="type-label" x="757" y="774">HOOK PARALLELISM</text>
     <text class="node-title" x="757" y="796">Hooks in one group</text>
     <line x1="757" y1="807" x2="913" y2="807" stroke="#e5e7eb"/>
-    <text class="node-copy" x="757" y="825">same priority concurrent</text>
+    <text class="node-copy" x="757" y="825">auto-staging runs alone</text>
     <text class="node-copy" x="757" y="843">bounded concurrency</text>
   </g>
   <g data-graph-role="node" data-node-id="hook-runner">

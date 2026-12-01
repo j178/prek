@@ -5,6 +5,7 @@
 - `prek` reads pre-commit YAML, `prek.toml`, and prek configuration tables in `pyproject.toml` and `Cargo.toml`. Use [`prek util yaml-to-toml`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-util-yaml-to-toml>) to convert an existing YAML config.
 - `prek` implements some common hooks from `pre-commit-hooks` in Rust for better performance.
 - `prek` supports `repo: builtin` for offline, zero-setup hooks.
+- Like upstream `pre-commit`, `prek` normally stops the commit when a formatter modifies a tracked file, even if it exits successfully. Set [`stage_fixed = true`](<https://prek.j178.dev/dev/reference/configuration/index.md#stage_fixed>) on that hook in your project config to include verified fixes to matching staged files in the same commit. Manual `prek run` still leaves fixes for review.
 - `prek` uses `~/.cache/prek` as the default cache directory for repos, environments and toolchains.
 - `prek` decouples hook environments from their repositories, allowing shared toolchains and environments across hooks.
 - `prek` supports `language_version` as a semver specifier and automatically installs the required toolchains.

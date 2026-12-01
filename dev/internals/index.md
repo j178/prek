@@ -40,7 +40,7 @@ For the remaining hooks, prek reuses healthy environments and installs only what
 
 ### 4\. Schedule and run hooks
 
-Nested projects are processed from the deepest level outward. Projects at the same depth can run concurrently. Within a project, lower priority values run first; hooks with the same priority can run concurrently, and the next priority group waits for the current group to finish. Each priority group is therefore a barrier: later hooks see file changes made by earlier groups.
+Nested projects are processed from the deepest level outward. Projects at the same depth can run concurrently. Within a project, prek orders hooks by priority and runs one group at a time. Hooks with the same priority can share a group, as can adjacent read-only hooks with implicit priorities. A hook that can [stage its fixes](<https://prek.j178.dev/dev/reference/configuration/index.md#stage_fixed>) runs in its own group so the next hook sees the updated index.
 
 Immediately before a hook runs, its own path and file-type filters narrow the project input. Hooks with no matching files are skipped unless they are configured to run unconditionally. A command may receive filenames in multiple batches to stay within the platform's argument limit, while hooks that require serial execution process those batches one at a time.
 

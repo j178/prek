@@ -84,10 +84,11 @@ Thank you to everyone supporting prek's development, including our private spons
 ### prek is easier to work with
 
 - No need to install Python or any other runtime just to use `prek`; it is a single binary.
+- Formatters can fix staged files without making you retry `git commit`. Enable [`stage_fixed`](<https://prek.j178.dev/reference/configuration/#stage_fixed>) on a formatter to include its fixes while keeping your unstaged edits out of the commit.
 - Its [language support](<https://prek.j178.dev/reference/language-support/>) covers every language available in `pre-commit`, plus Bun, Deno, mise, and PHP, and it automatically installs managed toolchains when needed for Python, Node.js, Bun, Deno, Go, mise, Rust, and Ruby.
 - It supports native [`prek.toml`](<https://prek.j178.dev/configuration/>) in addition to pre-commit YAML, and [`prek util yaml-to-toml`](<https://prek.j178.dev/reference/cli/#prek-util-yaml-to-toml>) helps migrate existing configs.
 - Keep hook configuration in the project manifest you already use. `prek` reads `[tool.prek]` from `pyproject.toml` and `[package.metadata.prek]` or `[workspace.metadata.prek]` from `Cargo.toml`.
-- Built-in support for [workspaces](<https://prek.j178.dev/monorepos/>) means monorepos can keep separate configs per project and still run everything from one command, while independent same-depth projects run concurrently without mixing file scopes.
+- Built-in support for [workspaces](<https://prek.j178.dev/monorepos/>) means monorepos can keep separate configs per project and still run everything from one command, while independent same-depth projects can run concurrently without mixing file scopes.
 - [`prek install`](<https://prek.j178.dev/reference/cli/#prek-install>) and [`prek uninstall`](<https://prek.j178.dev/reference/cli/#prek-uninstall>) honor repo-local and worktree-local `core.hooksPath`.
 - Hook [`groups`](<https://prek.j178.dev/reference/configuration/#groups>) let one config define workflows such as CI, linting, or formatting; `--group`, `--require-group`, and `--no-group` select them at runtime.
 - [`prek run`](<https://prek.j178.dev/reference/cli/#prek-run>) can select or skip multiple projects and hooks, target tracked files with repeatable `--glob` or `--directory` filters, pass explicit paths with `--files`, and preview the selection with `--dry-run`.
@@ -5418,6 +5419,28 @@ Force a hook to run without parallel batches (one in-flight process for that hoo
 
 This is useful for tools that use global caches/locks or otherwise can’t handle concurrent execution.
 
+### `stage_fixed`
+
+Set `stage_fixed = true` on a formatter to include its fixes in the current commit without running `git add` and `git commit` again. It defaults to `false` and is only read from the project's hook configuration.
+
+> [!NOTE]
+>
+> **prek-only**
+>
+> Upstream `pre-commit` does not support `stage_fixed`.
+
+```toml
+[[repos]]
+repo = "builtin"
+hooks = [{ id = "end-of-file-fixer", stage_fixed = true }]
+```
+
+If the hook makes eligible changes and exits nonzero, prek runs it once more. The second run must pass without further edits. Builtins that can confirm a fix skip this second run; those that need verification check without writing again. If a later hook fails, the commit stops but the accepted fixes stay staged.
+
+Only the installed Git `pre-commit` hook can stage fixes. Manual runs, commits completing an in-progress merge, and commits with a temporary index (such as `git commit --only -- path` or `git commit -a`) keep the usual review behavior. Partially staged files are supported: prek sets aside your unstaged edits and restores them afterward. If restoration conflicts, it reverts the fixes and stops the commit.
+
+Each opted-in hook runs alone within its project and can stage fixes only to its matching staged files. Projects at the same depth can still run in parallel. If the project has tracked unstaged edits when the hook starts, for example from an earlier hook, its fixes stay in the worktree for review.
+
 ### `priority`
 
 > [!NOTE]
@@ -5434,7 +5457,7 @@ Scope:
 - `priority` does **not** coordinate across different config files. In workspace mode, each project’s config file is scheduled independently.
 - Numeric priorities and aliases can be mixed. Aliases resolve to their declared integer before scheduling.
 
-Hooks run in ascending priority order: **lower `priority` values run earlier**. Hooks that share the same `priority` value run concurrently, subject to `PREK_CONCURRENT_HOOKS`.
+Hooks run in ascending priority order: **lower `priority` values run earlier**. Hooks that share the same `priority` value run concurrently, subject to `PREK_CONCURRENT_HOOKS`. During a commit, a hook that can [stage its fixes](<#stage_fixed>) runs alone within its project even if other hooks share its priority. Other hooks in that group can still run together before or after it.
 
 When `priority` is omitted, `prek` assigns an implicit value based on hook order.
 
@@ -5513,13 +5536,13 @@ repos:
 >
 > **Parallel hooks modifying files**
 >
-> If two hooks run in the same priority group and both mutate the same files (or depend on shared state), results are undefined. Use separate priorities to avoid overlap.
+> If two hooks run concurrently and both mutate the same files (or depend on shared state), results are undefined. Use separate priorities to avoid overlap.
 
 > [!NOTE]
 >
 > **Hooks modifying files without a non-zero exit code**
 >
-> If a hook modifies files without emitting a non-zero exit code (e.g. `ruff format`), the priority group as a whole will fail. It is not possible for prek to attribute the failure to a specific hook in the group which modified files. Use separate priorities for clearer failure attribution.
+> By default, a hook that modifies files (e.g. `ruff format`) fails even if it exits zero. If several hooks ran together, prek reports the modification for the whole group because it cannot tell which hook wrote the files. Use separate priorities for clearer failure attribution, or enable [`stage_fixed`](<#stage_fixed>) on a formatter to accept its fixes during a commit.
 
 > [!NOTE]
 >
@@ -7771,7 +7794,7 @@ For the remaining hooks, prek reuses healthy environments and installs only what
 
 ### 4\. Schedule and run hooks
 
-Nested projects are processed from the deepest level outward. Projects at the same depth can run concurrently. Within a project, lower priority values run first; hooks with the same priority can run concurrently, and the next priority group waits for the current group to finish. Each priority group is therefore a barrier: later hooks see file changes made by earlier groups.
+Nested projects are processed from the deepest level outward. Projects at the same depth can run concurrently. Within a project, prek orders hooks by priority and runs one group at a time. Hooks with the same priority can share a group, as can adjacent read-only hooks with implicit priorities. A hook that can [stage its fixes](<https://prek.j178.dev/dev/reference/configuration/index.md#stage_fixed>) runs in its own group so the next hook sees the updated index.
 
 Immediately before a hook runs, its own path and file-type filters narrow the project input. Hooks with no matching files are skipped unless they are configured to run unconditionally. A command may receive filenames in multiple batches to stay within the platform's argument limit, while hooks that require serial execution process those batches one at a time.
 
@@ -8202,6 +8225,7 @@ These entries are implemented by `prek` and are not part of the documented upstr
   - [`env`](<https://prek.j178.dev/dev/reference/configuration/index.md#prek-only-env>)
   - [`shell`](<https://prek.j178.dev/dev/reference/configuration/index.md#shell>)
   - [`priority`](<https://prek.j178.dev/dev/reference/configuration/index.md#prek-only-priority>)
+  - [`stage_fixed`](<https://prek.j178.dev/dev/reference/configuration/index.md#stage_fixed>)
   - [`minimum_prek_version`](<https://prek.j178.dev/dev/reference/configuration/index.md#prek-only-minimum-prek-version-hook>)
   - [`groups`](<https://prek.j178.dev/dev/reference/configuration/index.md#groups>)
   - [A positive integer for `pass_filenames`](<https://prek.j178.dev/dev/reference/configuration/index.md#pass_filenames>)
@@ -8217,6 +8241,7 @@ See [Configuration](<https://prek.j178.dev/dev/configuration/index.md>) for conf
 - `prek` reads pre-commit YAML, `prek.toml`, and prek configuration tables in `pyproject.toml` and `Cargo.toml`. Use [`prek util yaml-to-toml`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-util-yaml-to-toml>) to convert an existing YAML config.
 - `prek` implements some common hooks from `pre-commit-hooks` in Rust for better performance.
 - `prek` supports `repo: builtin` for offline, zero-setup hooks.
+- Like upstream `pre-commit`, `prek` normally stops the commit when a formatter modifies a tracked file, even if it exits successfully. Set [`stage_fixed = true`](<https://prek.j178.dev/dev/reference/configuration/index.md#stage_fixed>) on that hook in your project config to include verified fixes to matching staged files in the same commit. Manual `prek run` still leaves fixes for review.
 - `prek` uses `~/.cache/prek` as the default cache directory for repos, environments and toolchains.
 - `prek` decouples hook environments from their repositories, allowing shared toolchains and environments across hooks.
 - `prek` supports `language_version` as a semver specifier and automatically installs the required toolchains.
