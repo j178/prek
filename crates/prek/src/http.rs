@@ -28,9 +28,9 @@ impl DownloadChecksumPolicy {
         let Some(value) = env_vars.var_os(EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY) else {
             return Ok(Self::default());
         };
-        let policy = value.to_str().and_then(|value| value.parse().ok());
-        policy.with_context(|| {
-            format!(
+        let value = value.to_string_lossy();
+        value.parse().map_err(|_| {
+            anyhow::anyhow!(
                 "Invalid value for {}: {value:?}. Expected warn-missing, required, or disabled",
                 EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY,
             )
