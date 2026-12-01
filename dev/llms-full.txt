@@ -86,6 +86,7 @@ Thank you to everyone supporting prek's development, including our private spons
 - No need to install Python or any other runtime just to use `prek`; it is a single binary.
 - Its [language support](<https://prek.j178.dev/reference/language-support/>) covers every language available in `pre-commit`, plus Bun, Deno, mise, and PHP, and it automatically installs managed toolchains when needed for Python, Node.js, Bun, Deno, Go, mise, Rust, and Ruby.
 - It supports native [`prek.toml`](<https://prek.j178.dev/configuration/>) in addition to pre-commit YAML, and [`prek util yaml-to-toml`](<https://prek.j178.dev/reference/cli/#prek-util-yaml-to-toml>) helps migrate existing configs.
+- Keep hook configuration in the project manifest you already use. `prek` reads `[tool.prek]` from `pyproject.toml` and `[package.metadata.prek]` or `[workspace.metadata.prek]` from `Cargo.toml`.
 - Built-in support for [workspaces](<https://prek.j178.dev/monorepos/>) means monorepos can keep separate configs per project and still run everything from one command, while independent same-depth projects run concurrently without mixing file scopes.
 - [`prek install`](<https://prek.j178.dev/reference/cli/#prek-install>) and [`prek uninstall`](<https://prek.j178.dev/reference/cli/#prek-uninstall>) honor repo-local and worktree-local `core.hooksPath`.
 - Hook [`groups`](<https://prek.j178.dev/reference/configuration/#groups>) let one config define workflows such as CI, linting, or formatting; `--group`, `--require-group`, and `--no-group` select them at runtime.
@@ -870,15 +871,33 @@ Use a project config to choose hooks and customize their options. If you need a 
 
 ## Choose a config file
 
-prek reads one config per project. Keep an existing `.pre-commit-config.yaml`, or use `prek.toml` for a new setup. Both formats describe the same configuration model.
+prek reads one config per project. You can keep a standalone config or put the same settings in your Python or Cargo project manifest.
 
 | Filename | Format |
 | --- | --- |
 | `prek.toml` | TOML |
 | `.pre-commit-config.yaml` | YAML |
 | `.pre-commit-config.yml` | YAML |
+| `pyproject.toml` | TOML under `[tool.prek]` |
+| `Cargo.toml` | TOML under `[package.metadata.prek]` or `[workspace.metadata.prek]` |
 
-If several of these files exist in one directory, prek uses the first one in the order above. Use one file per project to make it clear which config applies.
+If several files in one directory contain a prek config, prek uses the first in the order above. A Python or Cargo manifest only counts when it defines one of the listed tables. If a Cargo manifest defines both, the package table takes precedence over the workspace table. Each project uses the selected config in full.
+
+The following examples enable `check-json` in each manifest.
+
+```toml
+[[tool.prek.repos]]
+repo = "builtin"
+hooks = [{ id = "check-json" }]
+```
+
+```toml
+[[package.metadata.prek.repos]]
+repo = "builtin"
+hooks = [{ id = "check-json" }]
+```
+
+To configure a Cargo workspace at its root, use `[[workspace.metadata.prek.repos]]`.
 
 To convert a YAML config, run [`prek util yaml-to-toml`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-util-yaml-to-toml>). The conversion does not preserve YAML comments. If the config must also work with upstream pre-commit, keep YAML and read [Sharing a config with pre-commit](<#sharing-a-config-with-pre-commit>).
 
@@ -970,7 +989,7 @@ prek validate-config prek.toml
 prek run --all-files
 ```
 
-Use the repository's YAML config filename instead if applicable. [`prek validate-config`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-validate-config>) accepts one or more config files. See [Debugging](<https://prek.j178.dev/dev/debugging/index.md#a-hook-is-skipped-or-receives-no-files>) if a hook is skipped unexpectedly.
+For an embedded config, pass the manifest name, for example `prek validate-config pyproject.toml`. [`prek validate-config`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-validate-config>) accepts one or more config files. See [Debugging](<https://prek.j178.dev/dev/debugging/index.md#a-hook-is-skipped-or-receives-no-files>) if a hook is skipped unexpectedly.
 
 If you want IDE completion / validation, prek publishes a JSON Schema through the [JSON Schema Store](<https://www.schemastore.org/prek.json>), so some editors may pick it up automatically.
 
@@ -983,6 +1002,8 @@ prek update
 ```
 
 Review the config diff, then run `prek run --all-files` to check the updated hooks against the repository. Use `prek update --check` to check for available updates without changing the config. See [`prek update`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-update>) for selecting repositories and controlling updates.
+
+When using `prek update --freeze` with TOML, put `rev` on its own line so prek can append the `# frozen:` comment.
 
 ## User settings
 
@@ -1225,7 +1246,7 @@ repo = "builtin"
 hooks = [{ id = "check-json" }]
 ```
 
-Each directory containing a config is a **project**. Projects can also use `.pre-commit-config.yaml` or `.pre-commit-config.yml`, and can contain further nested projects. See [Local Hooks](<https://prek.j178.dev/dev/local-hooks/index.md>) to run a project's existing linter or formatter.
+Each directory containing a config is a **project** and can contain further nested projects. Projects can use a standalone config or a prek table in their Python or Cargo manifest. See [Configuration](<https://prek.j178.dev/dev/configuration/index.md#choose-a-config-file>) for the supported locations and [Local Hooks](<https://prek.j178.dev/dev/local-hooks/index.md>) to run a project's existing linter or formatter.
 
 If you prefer a starter config, `prek init frontend --no-install` creates one in an existing project directory. Edit it to choose that project's hooks.
 
@@ -7445,7 +7466,7 @@ A workspace consists of a root project and any discovered projects below it. Eac
 
 ## Discovery
 
-Without `--config`, prek searches upward from the current working directory for `prek.toml`, `.pre-commit-config.yaml`, or `.pre-commit-config.yml`. It stops at the first directory with a config, which becomes the workspace root. The search never goes above the Git repository root.
+Without `--config`, prek searches upward from the current working directory for a standalone config or a `pyproject.toml` or `Cargo.toml` with a prek configuration table. The first directory with a config becomes the workspace root. The search stops at the Git repository root.
 
 From the workspace root, prek recursively discovers projects in subdirectories. The workspace root can be inside the Git repository; it need not be the Git root. `-C` / `--cd` changes the working directory before discovery, so it can change which projects are found.
 
@@ -7464,7 +7485,7 @@ Discovery exclusions control which configs become projects. They do not remove f
 
 ### Refreshing discovery
 
-prek caches discovered projects. Changes to or removal of known config files invalidate the cache. New configs and changes to `.prekignore` may need an explicit refresh:
+prek caches discovered projects. Changes to or removal of known config files invalidate the cache. New configs and changes to `.prekignore` may need an explicit refresh. Adding a prek table to an existing manifest also counts as a new config.
 
 ```bash
 prek list --refresh
@@ -8193,7 +8214,7 @@ See [Configuration](<https://prek.j178.dev/dev/configuration/index.md>) for conf
 
 ## General differences
 
-- `prek` supports `.pre-commit-config.yaml`, `.pre-commit-config.yml`, and native `prek.toml` configuration files. Use [`prek util yaml-to-toml`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-util-yaml-to-toml>) to convert an existing YAML config.
+- `prek` reads pre-commit YAML, `prek.toml`, and prek configuration tables in `pyproject.toml` and `Cargo.toml`. Use [`prek util yaml-to-toml`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-util-yaml-to-toml>) to convert an existing YAML config.
 - `prek` implements some common hooks from `pre-commit-hooks` in Rust for better performance.
 - `prek` supports `repo: builtin` for offline, zero-setup hooks.
 - `prek` uses `~/.cache/prek` as the default cache directory for repos, environments and toolchains.
@@ -8257,7 +8278,7 @@ For a compatibility-focused command mapping, see [Compatibility with pre-commit]
 
 ### `prek validate-config`
 
-- `prek validate-config` accepts both `prek.toml` and `.pre-commit-config.yaml`.
+- `prek validate-config` accepts all [supported project configs](<https://prek.j178.dev/dev/configuration/index.md#choose-a-config-file>).
 
 ### `prek list`
 

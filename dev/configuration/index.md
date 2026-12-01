@@ -4,15 +4,33 @@ Use a project config to choose hooks and customize their options. If you need a 
 
 ## Choose a config file
 
-prek reads one config per project. Keep an existing `.pre-commit-config.yaml`, or use `prek.toml` for a new setup. Both formats describe the same configuration model.
+prek reads one config per project. You can keep a standalone config or put the same settings in your Python or Cargo project manifest.
 
 | Filename | Format |
 | --- | --- |
 | `prek.toml` | TOML |
 | `.pre-commit-config.yaml` | YAML |
 | `.pre-commit-config.yml` | YAML |
+| `pyproject.toml` | TOML under `[tool.prek]` |
+| `Cargo.toml` | TOML under `[package.metadata.prek]` or `[workspace.metadata.prek]` |
 
-If several of these files exist in one directory, prek uses the first one in the order above. Use one file per project to make it clear which config applies.
+If several files in one directory contain a prek config, prek uses the first in the order above. A Python or Cargo manifest only counts when it defines one of the listed tables. If a Cargo manifest defines both, the package table takes precedence over the workspace table. Each project uses the selected config in full.
+
+The following examples enable `check-json` in each manifest.
+
+```toml
+[[tool.prek.repos]]
+repo = "builtin"
+hooks = [{ id = "check-json" }]
+```
+
+```toml
+[[package.metadata.prek.repos]]
+repo = "builtin"
+hooks = [{ id = "check-json" }]
+```
+
+To configure a Cargo workspace at its root, use `[[workspace.metadata.prek.repos]]`.
 
 To convert a YAML config, run [`prek util yaml-to-toml`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-util-yaml-to-toml>). The conversion does not preserve YAML comments. If the config must also work with upstream pre-commit, keep YAML and read [Sharing a config with pre-commit](<#sharing-a-config-with-pre-commit>).
 
@@ -104,7 +122,7 @@ prek validate-config prek.toml
 prek run --all-files
 ```
 
-Use the repository's YAML config filename instead if applicable. [`prek validate-config`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-validate-config>) accepts one or more config files. See [Debugging](<https://prek.j178.dev/dev/debugging/index.md#a-hook-is-skipped-or-receives-no-files>) if a hook is skipped unexpectedly.
+For an embedded config, pass the manifest name, for example `prek validate-config pyproject.toml`. [`prek validate-config`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-validate-config>) accepts one or more config files. See [Debugging](<https://prek.j178.dev/dev/debugging/index.md#a-hook-is-skipped-or-receives-no-files>) if a hook is skipped unexpectedly.
 
 If you want IDE completion / validation, prek publishes a JSON Schema through the [JSON Schema Store](<https://www.schemastore.org/prek.json>), so some editors may pick it up automatically.
 
@@ -117,6 +135,8 @@ prek update
 ```
 
 Review the config diff, then run `prek run --all-files` to check the updated hooks against the repository. Use `prek update --check` to check for available updates without changing the config. See [`prek update`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-update>) for selecting repositories and controlling updates.
+
+When using `prek update --freeze` with TOML, put `rev` on its own line so prek can append the `# frozen:` comment.
 
 ## User settings
 

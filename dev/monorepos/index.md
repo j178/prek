@@ -35,7 +35,7 @@ repo = "builtin"
 hooks = [{ id = "check-json" }]
 ```
 
-Each directory containing a config is a **project**. Projects can also use `.pre-commit-config.yaml` or `.pre-commit-config.yml`, and can contain further nested projects. See [Local Hooks](<https://prek.j178.dev/dev/local-hooks/index.md>) to run a project's existing linter or formatter.
+Each directory containing a config is a **project** and can contain further nested projects. Projects can use a standalone config or a prek table in their Python or Cargo manifest. See [Configuration](<https://prek.j178.dev/dev/configuration/index.md#choose-a-config-file>) for the supported locations and [Local Hooks](<https://prek.j178.dev/dev/local-hooks/index.md>) to run a project's existing linter or formatter.
 
 If you prefer a starter config, `prek init frontend --no-install` creates one in an existing project directory. Edit it to choose that project's hooks.
 

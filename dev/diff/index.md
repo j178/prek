@@ -2,7 +2,7 @@
 
 ## General differences
 
-- `prek` supports `.pre-commit-config.yaml`, `.pre-commit-config.yml`, and native `prek.toml` configuration files. Use [`prek util yaml-to-toml`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-util-yaml-to-toml>) to convert an existing YAML config.
+- `prek` reads pre-commit YAML, `prek.toml`, and prek configuration tables in `pyproject.toml` and `Cargo.toml`. Use [`prek util yaml-to-toml`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-util-yaml-to-toml>) to convert an existing YAML config.
 - `prek` implements some common hooks from `pre-commit-hooks` in Rust for better performance.
 - `prek` supports `repo: builtin` for offline, zero-setup hooks.
 - `prek` uses `~/.cache/prek` as the default cache directory for repos, environments and toolchains.
@@ -66,7 +66,7 @@ For a compatibility-focused command mapping, see [Compatibility with pre-commit]
 
 ### `prek validate-config`
 
-- `prek validate-config` accepts both `prek.toml` and `.pre-commit-config.yaml`.
+- `prek validate-config` accepts all [supported project configs](<https://prek.j178.dev/dev/configuration/index.md#choose-a-config-file>).
 
 ### `prek list`
 

@@ -4,7 +4,7 @@ A workspace consists of a root project and any discovered projects below it. Eac
 
 ## Discovery
 
-Without `--config`, prek searches upward from the current working directory for `prek.toml`, `.pre-commit-config.yaml`, or `.pre-commit-config.yml`. It stops at the first directory with a config, which becomes the workspace root. The search never goes above the Git repository root.
+Without `--config`, prek searches upward from the current working directory for a standalone config or a `pyproject.toml` or `Cargo.toml` with a prek configuration table. The first directory with a config becomes the workspace root. The search stops at the Git repository root.
 
 From the workspace root, prek recursively discovers projects in subdirectories. The workspace root can be inside the Git repository; it need not be the Git root. `-C` / `--cd` changes the working directory before discovery, so it can change which projects are found.
 
@@ -23,7 +23,7 @@ Discovery exclusions control which configs become projects. They do not remove f
 
 ### Refreshing discovery
 
-prek caches discovered projects. Changes to or removal of known config files invalidate the cache. New configs and changes to `.prekignore` may need an explicit refresh:
+prek caches discovered projects. Changes to or removal of known config files invalidate the cache. New configs and changes to `.prekignore` may need an explicit refresh. Adding a prek table to an existing manifest also counts as a new config.
 
 ```bash
 prek list --refresh
