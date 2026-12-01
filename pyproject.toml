@@ -32,7 +32,7 @@ dev = ["rooster"]
 docs = [
   "llmstxt-standalone>=0.2.0",
   "mike",
-  "zensical>=0.1.0",
+  "zensical>=0.1.3",
 ]
 docker = ["cargo-zigbuild>=0.24.1"]
 
