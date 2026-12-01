@@ -1218,9 +1218,9 @@ fn json_output_format_rejects_show_diff_on_failure() {
     ----- stdout -----
 
     ----- stderr -----
-    error: No `prek.toml` or `.pre-commit-config.yaml` found in the current directory or parent directories.
+    error: No prek configuration found in the current directory or parent directories.
 
-    hint: If you just added one, rerun your command with the `--refresh` flag to rescan the workspace.
+    hint: If you just added a configuration, rerun your command with the `--refresh` flag to rescan the workspace.
     ");
 }
 
