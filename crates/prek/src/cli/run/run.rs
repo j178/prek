@@ -250,7 +250,7 @@ pub(crate) async fn run(
         if let Some(stage) = stage_filter {
             debug!("No hooks found for stage {stage} after filtering, exit early");
             if output_format == RunOutputFormat::Json {
-                JsonReport::default().write(false, &[], printer)?;
+                JsonReport::default().write(false, printer)?;
             }
         } else {
             warn_user!(
@@ -363,18 +363,30 @@ pub(crate) async fn run(
     }
     .await;
 
-    let Some(stash) = stash else {
-        return result;
+    let restore = match stash {
+        Some(stash) => stash.restore(),
+        None => Ok(RestoreOutcome::Restored),
+    };
+    let (mut outcome, changes_reverted) = match (result, restore) {
+        (result, Ok(RestoreOutcome::Restored)) => (result?, false),
+        (result, Ok(RestoreOutcome::HookChangesReverted)) => {
+            let mut outcome = result?;
+            outcome.status = ExitStatus::Failure;
+            (outcome, true)
+        }
+        (Ok(_), Err(err)) => return Err(err),
+        (Err(err), Err(restore_err)) => {
+            return Err(anyhow::anyhow!(
+                "{err:#}\n\nWorktree restoration also failed:\n{restore_err:#}"
+            ));
+        }
     };
 
-    match (result, stash.restore()) {
-        (result, Ok(RestoreOutcome::Restored)) => result,
-        (result, Ok(RestoreOutcome::HookChangesReverted)) => result.map(|_| ExitStatus::Failure),
-        (Ok(_), Err(err)) => Err(err),
-        (Err(err), Err(restore_err)) => Err(anyhow::anyhow!(
-            "{err:#}\n\nWorktree restoration also failed:\n{restore_err:#}"
-        )),
+    // The JSON report is written last so that it reflects a failed worktree restoration.
+    if let Some(json_report) = outcome.json_report.take() {
+        json_report.write(changes_reverted, printer)?;
     }
+    Ok(outcome.status)
 }
 
 fn infer_stage_and_input_mode(
@@ -592,7 +604,7 @@ async fn run_hooks<'paths>(
     stage_fixes: bool,
     verbose: bool,
     printer: Printer,
-) -> Result<ExitStatus> {
+) -> Result<RunOutcome> {
     debug_assert!(!hooks.is_empty(), "No hooks to run");
 
     // Group hooks by project to run them in order of their depth in the workspace.
@@ -690,11 +702,19 @@ async fn run_hooks<'paths>(
     let status = report
         .finish(summary, workspace, show_diff_on_failure)
         .await?;
-    if let Some(json_report) = json_report {
-        json_report.write(failed, hooks, printer)?;
-    }
+    let json_report = json_report.map(|json_report| json_report.finalize(failed, hooks));
 
-    Ok(status)
+    Ok(RunOutcome {
+        status,
+        json_report,
+    })
+}
+
+/// Result of running hooks. The JSON report is not written yet, because the worktree
+/// restoration that follows can still turn a passing run into a failure.
+struct RunOutcome {
+    status: ExitStatus,
+    json_report: Option<JsonReport>,
 }
 
 struct ProjectRun<'project> {

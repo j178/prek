@@ -78,20 +78,22 @@ impl JsonReport {
         }
     }
 
-    /// Writes the report. `selected` lists every hook chosen for the run, so hooks that
+    /// Completes the report. `selected` lists every hook chosen for the run, so hooks that
     /// fail-fast stopped before they started still appear.
-    pub(super) fn write(
-        mut self,
-        failed: bool,
-        selected: &[ScheduledHook],
-        printer: Printer,
-    ) -> Result<()> {
+    pub(super) fn finalize(mut self, failed: bool, selected: &[ScheduledHook]) -> Self {
         for hook in selected {
             if !self.reported.contains(&hook.key()) {
                 self.hooks.push(JsonHook::not_started(hook));
             }
         }
         self.failed = failed;
+        self
+    }
+
+    /// Writes the report. `changes_reverted` marks a run whose hook changes were discarded
+    /// while restoring the worktree, which counts as a failure.
+    pub(super) fn write(mut self, changes_reverted: bool, printer: Printer) -> Result<()> {
+        self.failed |= changes_reverted;
         let json = serde_json::to_string_pretty(&self)?;
         writeln!(printer.stdout_important(), "{json}")?;
         Ok(())
