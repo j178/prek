@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.6.0
+
+Released on 2026-12-01.
+
+### Breaking changes
+
+Most users can upgrade to 0.6 without changing their configuration or scripts. The two CLI changes below align prek's exit codes with `pre-commit`.
+
+- If you pass hook names and `--hook-stage` to `prek run`, it now exits with status `1` when none of those hooks matches the requested stage. To run every hook configured for a stage, omit the hook names. ([\#3105](<https://github.com/j178/prek/pull/3105>))
+- `prek update` and `prek autoupdate` now validate every `--repo` argument before updating any revisions. A single unknown repository makes the command exit with status `1`. Use the `repo` value as written in your config. ([\#3106](<https://github.com/j178/prek/pull/3106>))
+- When `SSL_CERT_FILE` or `SSL_CERT_DIR` is non-empty, prek's HTTP client (`reqwest`) trusts only the CA certificates loaded from those paths, even if it finds none. If you used these variables to add a private CA, include the public roots you need in the same trust bundle. To use the system trust store, unset both variables and set `PREK_SYSTEM_CERTS=true`. `PREK_NATIVE_TLS` remains a deprecated alias. ([\#2964](<https://github.com/j178/prek/pull/2964>))
+
+### Highlights
+
+#### Faster repeat checks with `prek update`
+
+`prek update` now reuses Git objects from earlier checks while still looking for new upstream tags. In our GitHub benchmark, repeat runs of `prek update --check` took **62–74% less time** with a warm cache. Median time fell from 2.20 s to 0.84 s for `pre-commit/pre-commit-hooks` and from 3.04 s to 0.80 s for `crate-ci/typos`. ([\#3080](<https://github.com/j178/prek/pull/3080>))
+
+#### Configure hooks in `pyproject.toml` or `Cargo.toml`
+
+Keep your hooks in the manifest you already use. Put the same settings you would use in `prek.toml` under `[tool.prek]` in `pyproject.toml`, or under `[package.metadata.prek]` or `[workspace.metadata.prek]` in `Cargo.toml`. A standalone hook configuration in the same directory still takes precedence. ([\#3093](<https://github.com/j178/prek/pull/3093>))
+
+#### Include formatter fixes in the same commit
+
+Set `stage_fixed = true` on a formatter to let the installed Git `pre-commit` hook include verified fixes to matching staged files in the same commit. This saves a second round of `git add` and `git commit`. Manual `prek run` invocations still leave fixes in the working tree for review. ([\#3085](<https://github.com/j178/prek/pull/3085>))
+
+```toml
+# pyproject.toml
+[[tool.prek.repos]]
+repo = "builtin"
+hooks = [{ id = "end-of-file-fixer", stage_fixed = true }]
+```
+
+### Enhancements
+
+- Allow pre-commit hooks to stage verified fixes ([\#3085](<https://github.com/j178/prek/pull/3085>))
+- Load hook configuration from pyproject.toml and Cargo.toml ([\#3093](<https://github.com/j178/prek/pull/3093>))
+- Restore prebuilt packages for RISC-V Linux ([\#3087](<https://github.com/j178/prek/pull/3087>))
+- Skip the full history walk for new pre-push refs ([\#3035](<https://github.com/j178/prek/pull/3035>))
+- Support `{config_dir}` in hook entries and arguments ([\#3089](<https://github.com/j178/prek/pull/3089>))
+
+### Performance
+
+- Extract toolchain archives with synchronous tar and ZIP readers ([\#3094](<https://github.com/j178/prek/pull/3094>))
+- Keep small packs when fetching hook repositories ([\#3076](<https://github.com/j178/prek/pull/3076>))
+- Read pre-push diff bases from git rev-list ([\#3090](<https://github.com/j178/prek/pull/3090>))
+- Reuse Git objects across hook update checks ([\#3080](<https://github.com/j178/prek/pull/3080>))
+- Reuse cached Git objects when fetching another hook revision ([\#3078](<https://github.com/j178/prek/pull/3078>))
+- Reuse installed hook environments across try-repo runs ([\#3082](<https://github.com/j178/prek/pull/3082>))
+- Reuse the installed hook manifest during update checks ([\#3083](<https://github.com/j178/prek/pull/3083>))
+- Skip tag discovery when fetching hook repositories ([\#3075](<https://github.com/j178/prek/pull/3075>))
+
+### Contributors
+
+- @j178
+- @eshattow
+- @patrick-immometrica
+
 ## 0.5.12
 
 Released on 2026-11-26.
