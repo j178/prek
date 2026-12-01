@@ -1160,8 +1160,8 @@ fn hook_impl_does_not_fail_when_no_hooks_match_stage() {
 
     context.git().add(".");
 
-    // Install the git hook (which invokes `prek hook-impl`).
-    cmd_snapshot!(context, context.install(), @r#"
+    // Git supplies the stage even when the installed shim names a specific hook.
+    cmd_snapshot!(context, context.install().arg("manual-only"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
