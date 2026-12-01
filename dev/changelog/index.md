@@ -2234,7 +2234,7 @@ For detailed changes between 0.1.6 and 0.2.0, see [0.2.0-alpha.2](<https://githu
 
 ### Bug fixes
 
-- Fix `trailing-whitespace` &amp; `mixed-line-ending` write file path ([\#708](<https://github.com/j178/prek/pull/708>))
+- Fix `trailing-whitespace` & `mixed-line-ending` write file path ([\#708](<https://github.com/j178/prek/pull/708>))
 - Fix file path handling for meta hooks in workspace mode ([\#699](<https://github.com/j178/prek/pull/699>))
 
 ### Documentation

@@ -134,7 +134,7 @@ npm add -D @j178/prek
 
 ### Nix
 
-prek is available via [Nixpkgs](<https://search.nixos.org/packages?channel=unstable&amp;show=prek&amp;query=prek>).
+prek is available via [Nixpkgs](<https://search.nixos.org/packages?channel=unstable&show=prek&query=prek>).
 
 ```shell
 # Choose what's appropriate for your use case.
