@@ -258,10 +258,7 @@ impl Cmd {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| self.exec_error(std::io::Error::other("missing piped stdin")))?;
+        let mut stdin = child.stdin.take().expect("stdin was configured as piped");
 
         let write = async move { stdin.write_all(input).await };
         let (output, written) = tokio::join!(child.wait_with_output(), write);

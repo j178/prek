@@ -597,11 +597,7 @@ impl Hook {
             .map_err(|error| hook_error(&id, error))?;
         let ctx = ExpandContext {
             hook_repo: repo.path().unwrap_or(project.path()),
-            config_dir: project
-                .config_file()
-                .parent()
-                .context("Configuration file must have a parent directory")
-                .map_err(|error| hook_error(&id, error))?,
+            config_dir: project.config_dir(),
         };
         let args = ctx.expand_args(args.unwrap_or_default());
         let entry = match (shell, implementation) {

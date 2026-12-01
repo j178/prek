@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::Stdio;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use owo_colors::{OwoColorize, Styled};
 use prek_consts::env_vars::EnvVars;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -357,7 +357,7 @@ impl RunReport {
             .arg(root)
             .stdout(Stdio::piped())
             .spawn()?;
-        let mut diff = child.stdout.take().context("Failed to capture git diff")?;
+        let mut diff = child.stdout.take().expect("stdout was configured as piped");
 
         // Delay the heading until Git produces output, without buffering the whole patch.
         let mut buffer = [0; 4096];
@@ -540,12 +540,8 @@ impl HookRunResult {
         }
 
         let file = Path::new(file);
-        let config_file = self.hook.project().config_file();
         let file = if file.is_relative() {
-            let config_dir = config_file
-                .parent()
-                .context("Configuration file must have a parent directory")?;
-            config_dir.join(file)
+            self.hook.project().config_dir().join(file)
         } else {
             file.to_path_buf()
         };

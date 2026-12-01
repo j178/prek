@@ -916,7 +916,7 @@ impl HookRunner<'_> {
         let start = std::time::Instant::now();
         let (hook_output, changes) = if self.dry_run {
             (
-                hooks::HookOutput::unchanged(0, dry_run_hook(installed_hook, input.filenames())?),
+                hooks::HookOutput::unchanged(0, dry_run_hook(installed_hook, input.filenames())),
                 RunChanges::Unchanged,
             )
         } else {
@@ -1199,18 +1199,15 @@ impl HookRunResult {
     }
 }
 
-fn dry_run_hook(hook: &InstalledHook, filenames: &[&Path]) -> Result<Vec<u8>> {
-    let mut output = Vec::new();
-    if !filenames.is_empty() {
-        writeln!(
-            output,
-            "`{hook}` would be run on {} files:",
-            filenames.len()
-        )?;
-        for filename in filenames {
-            writeln!(output, "- {}", filename.display())?;
-        }
+fn dry_run_hook(hook: &InstalledHook, filenames: &[&Path]) -> Vec<u8> {
+    if filenames.is_empty() {
+        return Vec::new();
     }
 
-    Ok(output)
+    let mut output = format!("`{hook}` would be run on {} files:\n", filenames.len()).into_bytes();
+    for filename in filenames {
+        writeln!(output, "- {}", filename.display()).expect("writing to a Vec cannot fail");
+    }
+
+    output
 }

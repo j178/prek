@@ -217,7 +217,7 @@ impl LanguageBackend for Pygrep {
             .check(false)
             .spawn()?;
 
-        let mut stdin = cmd.stdin.take().context("Failed to take stdin")?;
+        let mut stdin = cmd.stdin.take().expect("stdin was configured as piped");
         // TODO: avoid this clone if possible.
         let filenames: Vec<_> = filenames.iter().map(PathBuf::from).collect();
 

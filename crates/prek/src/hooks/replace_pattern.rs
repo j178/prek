@@ -205,7 +205,7 @@ fn replace(
     let mut first_changed = None;
     for captures in regex.captures_iter(contents) {
         let captures = captures?;
-        let matched = captures.get(0).context("Missing full regex match")?;
+        let matched = captures.get(0).expect("group 0 is the full match");
         output.extend_from_slice(&contents[copied..matched.start()]);
         let start = output.len();
         for part in replacement {

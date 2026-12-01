@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use crate::git;
 
@@ -59,13 +59,14 @@ impl<'a> DiffTracker<'a> {
             return Ok(false);
         }
 
-        let previous = self
-            .baseline
-            .as_mut()
-            .context("Missing worktree baseline for hook group")?;
+        debug_assert!(
+            self.baseline.is_some(),
+            "hooks that do not report writes need a pre-run worktree baseline"
+        );
         let current = git::diff_worktree(self.path).await?;
-        let modified = *previous != current;
-        *previous = current;
+        // In release builds, a missing baseline must block the commit and allow stash restoration.
+        let modified = self.baseline.as_ref() != Some(&current);
+        self.baseline = Some(current);
         Ok(modified)
     }
 }
