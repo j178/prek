@@ -29,14 +29,12 @@ impl<'a> DiffTracker<'a> {
         Self { path, baseline }
     }
 
-    /// Captures an unknown baseline before a group that requires diff tracking.
-    pub(super) async fn prepare_for_group(
-        &mut self,
-        needs_diff: impl FnOnce() -> bool,
-    ) -> Result<()> {
-        if self.baseline.is_none() && needs_diff() {
-            self.baseline = Some(git::diff_worktree(self.path).await?);
-        }
+    pub(super) fn has_baseline(&self) -> bool {
+        self.baseline.is_some()
+    }
+
+    pub(super) async fn capture_baseline(&mut self) -> Result<()> {
+        self.baseline = Some(git::diff_worktree(self.path).await?);
         Ok(())
     }
 

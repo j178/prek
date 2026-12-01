@@ -814,26 +814,40 @@ impl HookRunner<'_> {
 
     async fn observe_group(
         &self,
-        group_hooks: Vec<ScheduledHook>,
+        mut group_hooks: Vec<ScheduledHook>,
         project_input: &ProjectHookInput<'_, '_>,
         tag_cache: &FileTagCache,
         semaphore: Rc<Semaphore>,
         diff_tracker: &mut DiffTracker<'_>,
     ) -> Result<HookGroupResult> {
-        diff_tracker
-            .prepare_for_group(|| {
-                !self.dry_run
-                    && group_hooks.iter().filter_map(HookPlan::as_run).any(|hook| {
-                        hook.requires_diff_tracking()
-                            && !(self.stage_fixes && hook.stage_fixed)
-                            && (hook.always_run || project_input.matches_hook(hook, tag_cache))
-                    })
-            })
-            .await?;
+        let mut skipped = Vec::new();
+        if !self.dry_run && !diff_tracker.has_baseline() {
+            let tracks_changes = |hook: &ScheduledHook| {
+                hook.as_run().is_some_and(|hook| {
+                    hook.requires_diff_tracking() && !(self.stage_fixes && hook.stage_fixed)
+                })
+            };
+            let first_runnable = group_hooks.iter().position(|hook| {
+                tracks_changes(hook)
+                    && (hook.always_run || project_input.matches_hook(hook, tag_cache))
+            });
+            // Every tracked hook in the searched prefix had no matching files.
+            // Report those skips without scanning the project again.
+            let checked = first_runnable.unwrap_or(group_hooks.len());
+            skipped.extend(
+                group_hooks
+                    .extract_if(..checked, |hook| tracks_changes(hook))
+                    .map(HookRunResult::no_files),
+            );
+            if first_runnable.is_some() {
+                diff_tracker.capture_baseline().await?;
+            }
+        }
 
-        let group_results = self
+        let mut group_results = self
             .run_hook_group(group_hooks, project_input, tag_cache, semaphore)
             .await?;
+        group_results.extend(skipped);
 
         let modified = diff_tracker
             .finish_group(group_results.iter().map(|result| result.changes))
