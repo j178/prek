@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use futures_util::{StreamExt, TryStreamExt};
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::{EnvParseError, EnvVar, EnvVars, EnvVarsRead};
 use rustc_hash::FxHashMap;
 use tracing::trace;
 
@@ -18,23 +18,22 @@ fn cpu_count() -> usize {
         .unwrap_or(1)
 }
 
-fn resolve_concurrency(env_vars: &impl EnvVarsRead, primary_env_var: &str) -> usize {
-    if env_vars.is_set(EnvVars::PREK_NO_CONCURRENCY) {
+fn resolve_concurrency(env: &impl EnvVarsRead, primary_env_var: EnvVar<'_>) -> usize {
+    if EnvVars::PREK_NO_CONCURRENCY.in_env(env).is_set() {
         return 1;
     }
 
-    let cpu = cpu_count();
-    let Ok(value) = env_vars.var(primary_env_var) else {
-        return cpu;
-    };
-    if let Ok(cap) = value.parse::<usize>() {
-        return cap.max(1);
+    match primary_env_var.in_env(env).parse::<usize>() {
+        Ok(Some(cap)) => cap.max(1),
+        Ok(None) | Err(EnvParseError::NotUnicode(_)) => cpu_count(),
+        Err(EnvParseError::Invalid { value, .. }) => {
+            let cpu = cpu_count();
+            warn_user!(
+                "Invalid value for {primary_env_var}: {value:?}. Expected a positive integer; using default ({cpu})"
+            );
+            cpu
+        }
     }
-    warn_user!(
-        "Invalid value for {primary_env_var}: {value:?}. Expected a positive integer; using default ({cpu})"
-    );
-
-    cpu
 }
 
 pub(crate) static INTERNAL_CONCURRENCY: LazyLock<usize> = LazyLock::new(cpu_count);
@@ -331,7 +330,10 @@ mod tests {
         assert_eq!(output.output, b"firstsecond");
     }
 
-    fn resolve_concurrency_from_map(values: &[(&str, &str)], primary_env_var: &str) -> usize {
+    fn resolve_concurrency_from_map(
+        values: &[(EnvVar<'_>, &str)],
+        primary_env_var: EnvVar<'_>,
+    ) -> usize {
         resolve_concurrency(&EnvVars::from_map(values), primary_env_var)
     }
 

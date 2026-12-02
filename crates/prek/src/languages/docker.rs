@@ -124,8 +124,8 @@ impl RuntimeKind {
     const AUTO_ORDER: [Self; 3] = [Self::Docker, Self::Podman, Self::AppleContainer];
 
     /// Detect a container runtime, prioritising Docker over Podman and Apple Container.
-    fn resolve(env_vars: &impl EnvVarsRead, is_available: impl Fn(&str) -> bool) -> Self {
-        let requested = match env_vars.var(EnvVars::PREK_CONTAINER_RUNTIME) {
+    fn resolve(env: &impl EnvVarsRead, is_available: impl Fn(&str) -> bool) -> Self {
+        let requested = match EnvVars::PREK_CONTAINER_RUNTIME.in_env(env).str() {
             Ok(value) if value.eq_ignore_ascii_case("auto") => None,
             Ok(value) => {
                 if let Ok(runtime) = value.parse::<Self>() {
@@ -321,7 +321,7 @@ impl Docker {
         Self::docker_run_cmd_with_env(work_dir, &EnvVars)
     }
 
-    fn docker_run_cmd_with_env(work_dir: &Path, env_vars: &impl EnvVarsRead) -> Cmd {
+    fn docker_run_cmd_with_env(work_dir: &Path, env: &impl EnvVarsRead) -> Cmd {
         let mut command = Cmd::new(CONTAINER_RUNTIME.cmd());
         command.arg("run").arg("--rm");
 
@@ -359,7 +359,7 @@ impl Docker {
         let work_dir = CONTAINER_RUNTIME.map_to_host_path(work_dir);
         let volume = format!("{}:/src:rw,Z", work_dir.display());
 
-        if Self::should_add_init(env_vars) {
+        if Self::should_add_init(env) {
             // Run an init inside the container that forwards signals and reaps processes
             command.arg("--init");
         }
@@ -372,9 +372,10 @@ impl Docker {
         command
     }
 
-    fn should_add_init(env_vars: &impl EnvVarsRead) -> bool {
-        let no_init = env_vars
-            .var_as_bool(EnvVars::PREK_DOCKER_NO_INIT)
+    fn should_add_init(env: &impl EnvVarsRead) -> bool {
+        let no_init = EnvVars::PREK_DOCKER_NO_INIT
+            .in_env(env)
+            .bool()
             .unwrap_or_else(|value| {
                 warn_user!(
                     "Invalid value for {}: {:?}. Expected a boolean value; using default ({:?})",
@@ -477,6 +478,8 @@ impl LanguageBackend for Docker {
 
 #[cfg(test)]
 mod tests {
+    use prek_consts::env_vars::EnvVar;
+
     use super::*;
     use pretty_assertions::assert_eq;
     use std::io::Write;
@@ -644,7 +647,7 @@ mod tests {
     #[test]
     fn test_detect_container_runtime() {
         fn runtime_with(
-            env_vars: &[(&str, &str)],
+            env_vars: &[(EnvVar<'_>, &str)],
             docker_available: bool,
             podman_available: bool,
             apple_container_available: bool,

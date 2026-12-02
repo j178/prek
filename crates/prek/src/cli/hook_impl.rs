@@ -8,7 +8,7 @@ use anstream::eprintln;
 use anyhow::Result;
 use itertools::Itertools;
 use owo_colors::OwoColorize;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::cli::{self, ExitStatus, RunArgs, RunOptions};
@@ -46,8 +46,7 @@ pub(crate) async fn hook_impl(
         );
     }
 
-    let allow_missing_config =
-        skip_on_missing_config || EnvVars.is_set(EnvVars::PREK_ALLOW_NO_CONFIG);
+    let allow_missing_config = skip_on_missing_config || EnvVars::PREK_ALLOW_NO_CONFIG.is_set();
     let warn_for_no_config = || {
         eprintln!(
             "- To temporarily silence this, run `{}`",
@@ -177,7 +176,7 @@ async fn run_legacy(
     args: &[OsString],
     stdin: &[u8],
 ) -> Result<u8> {
-    if EnvVars.is_set(EnvVars::PREK_RUNNING_LEGACY) {
+    if EnvVars::PREK_RUNNING_LEGACY.is_set() {
         anyhow::bail!(
             "prek's Git shim is installed in migration mode\n\
             run `prek install -f --hook-type {hook_type}` to reinstall the shim"

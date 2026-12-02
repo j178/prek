@@ -8,7 +8,7 @@ fn read_only_hooks_run_concurrently() -> anyhow::Result<()> {
     use std::net::TcpListener;
     use std::time::Duration;
 
-    use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+    use prek_consts::env_vars::EnvVars;
     use tokio::io::AsyncWriteExt;
 
     let context = TestEnv::new()
@@ -97,7 +97,7 @@ fn read_only_hooks_run_concurrently() -> anyhow::Result<()> {
     });
     let path = std::env::join_paths(
         std::iter::once(context.child(".git/bin").to_path_buf()).chain(std::env::split_paths(
-            &EnvVars.var_os(EnvVars::PATH).unwrap_or_default(),
+            &EnvVars::PATH.os_str().unwrap_or_default(),
         )),
     )?;
     let real_git = which::which("git")?;

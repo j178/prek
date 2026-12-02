@@ -5,7 +5,7 @@ use std::str;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use tracing::debug;
 
 use crate::cli::reporter::HookInstallReporter;
@@ -284,7 +284,7 @@ fn validate_r_entry(entry: &[OsString]) -> Result<()> {
 }
 
 fn rscript_executable() -> PathBuf {
-    if let Some(r_home) = EnvVars.var_os(EnvVars::R_HOME) {
+    if let Some(r_home) = EnvVars::R_HOME.os_str() {
         PathBuf::from(r_home)
             .join("bin/Rscript")
             .with_extension(EXE_EXTENSION)

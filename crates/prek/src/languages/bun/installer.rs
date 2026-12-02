@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result};
 use asyncband::once::OnceMap;
 use itertools::Itertools;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use rustc_hash::FxBuildHasher;
 use target_lexicon::{Architecture, HOST, OperatingSystem, Triple};
 use tracing::{debug, trace, warn};
@@ -40,7 +40,7 @@ impl Display for BunResult {
 
 /// Override the Bun binary name for testing.
 static BUN_BINARY_NAME: LazyLock<String> = LazyLock::new(|| {
-    if let Ok(name) = EnvVars.var(EnvVars::PREK_INTERNAL__BUN_BINARY_NAME) {
+    if let Ok(name) = EnvVars::PREK_INTERNAL__BUN_BINARY_NAME.str() {
         name
     } else {
         "bun".to_string()

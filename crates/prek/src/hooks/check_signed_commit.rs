@@ -2,7 +2,7 @@ use std::io::Write as _;
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 
 use crate::concurrency::INTERNAL_CONCURRENCY;
 use crate::git;
@@ -71,8 +71,8 @@ pub(crate) async fn run(hook: &Hook) -> Result<HookOutput> {
 /// normal `pre-push` invocation). Otherwise falls back to just `HEAD`, so the hook still does
 /// something useful when run manually (`prek run check-signed-commit --hook-stage manual`).
 async fn resolve_range() -> Result<Option<String>> {
-    let from_ref = EnvVars.var(EnvVars::PRE_COMMIT_FROM_REF).ok();
-    let to_ref = EnvVars.var(EnvVars::PRE_COMMIT_TO_REF).ok();
+    let from_ref = EnvVars::PRE_COMMIT_FROM_REF.str().ok();
+    let to_ref = EnvVars::PRE_COMMIT_TO_REF.str().ok();
 
     if let Some(to_ref) = to_ref {
         return Ok(Some(match from_ref {

@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use fancy_regex::Regex;
 use itertools::Itertools;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 
 use crate::git;
 use crate::hook::Hook;
@@ -105,7 +105,7 @@ pub(crate) async fn run(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput> 
     }
 
     let mut output = Vec::new();
-    match EnvVars.var(EnvVars::PREK_HOOK_STAGE).as_deref() {
+    match EnvVars::PREK_HOOK_STAGE.str().as_deref() {
         Ok("commit-msg") => {
             if filenames.is_empty() {
                 anyhow::bail!("Expected a commit message filename");
@@ -133,10 +133,10 @@ pub(crate) async fn run(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput> 
             }
         }
         Ok("pre-push") => {
-            let to = EnvVars
-                .var(EnvVars::PRE_COMMIT_TO_REF)
+            let to = EnvVars::PRE_COMMIT_TO_REF
+                .str()
                 .context("The pre-push stage requires a commit range")?;
-            let range = match EnvVars.var(EnvVars::PRE_COMMIT_FROM_REF) {
+            let range = match EnvVars::PRE_COMMIT_FROM_REF.str() {
                 Ok(from) => format!("{from}..{to}"),
                 Err(_) => to,
             };

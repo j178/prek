@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock};
 use anyhow::{Context, Result};
 use asyncband::once::OnceMap;
 use itertools::Itertools;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use rustc_hash::FxBuildHasher;
 use serde::Deserialize;
 use target_lexicon::{Architecture, HOST, OperatingSystem, Triple};
@@ -40,7 +40,7 @@ impl Display for NodeResult {
 
 /// Override the Node binary name for testing.
 static NODE_BINARY_NAME: LazyLock<String> = LazyLock::new(|| {
-    if let Ok(name) = EnvVars.var(EnvVars::PREK_INTERNAL__NODE_BINARY_NAME) {
+    if let Ok(name) = EnvVars::PREK_INTERNAL__NODE_BINARY_NAME.str() {
         name
     } else {
         "node".to_string()

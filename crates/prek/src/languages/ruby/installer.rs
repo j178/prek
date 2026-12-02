@@ -22,8 +22,8 @@ use crate::store::Store;
 
 const RV_RUBY_DEFAULT_URL: &str = "https://github.com/spinel-coop/rv-ruby";
 
-fn rv_ruby_base_url(env_vars: &impl EnvVarsRead) -> String {
-    match env_vars.var(EnvVars::PREK_RUBY_MIRROR) {
+fn rv_ruby_base_url(env: &impl EnvVarsRead) -> String {
+    match EnvVars::PREK_RUBY_MIRROR.in_env(env).str() {
         Ok(mirror) => mirror.trim_end_matches('/').to_string(),
         Err(_) => RV_RUBY_DEFAULT_URL.to_string(),
     }
@@ -36,8 +36,8 @@ fn rv_ruby_base_url(env_vars: &impl EnvVarsRead) -> String {
 /// When the mirror is a `github.com` URL, the path is rewritten to use the
 /// `api.github.com` host (e.g. `https://github.com/org/repo` becomes
 /// `https://api.github.com/repos/org/repo/releases/latest`).
-fn rv_ruby_api_url(env_vars: &impl EnvVarsRead) -> (String, bool) {
-    let base = rv_ruby_base_url(env_vars);
+fn rv_ruby_api_url(env: &impl EnvVarsRead) -> (String, bool) {
+    let base = rv_ruby_base_url(env);
     if let Some(path) = github_repo_path(&base) {
         (
             format!("https://api.github.com/repos{path}/releases/latest"),
@@ -75,10 +75,10 @@ fn github_repo_path(url: &str) -> Option<String> {
 fn maybe_add_github_auth(
     req: reqwest::RequestBuilder,
     is_github: bool,
-    env_vars: &impl EnvVarsRead,
+    env: &impl EnvVarsRead,
 ) -> reqwest::RequestBuilder {
     if is_github {
-        if let Ok(token) = env_vars.var(EnvVars::GITHUB_TOKEN) {
+        if let Ok(token) = EnvVars::GITHUB_TOKEN.in_env(env).str() {
             return req.bearer_auth(token);
         }
     }
@@ -420,7 +420,7 @@ async fn try_ruby_path(ruby_path: &Path, request: &RubyRequest) -> Option<RubyRe
 /// Search version manager directories for suitable Ruby installations
 #[cfg(not(target_os = "windows"))]
 async fn search_version_managers(request: &RubyRequest) -> Option<RubyResult> {
-    let home = EnvVars.var(EnvVars::HOME).ok()?;
+    let home = EnvVars::HOME.str().ok()?;
     let home_path = PathBuf::from(home);
 
     // Common version manager and Homebrew directories

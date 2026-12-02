@@ -1,11 +1,10 @@
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use futures_util::TryStreamExt;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::{EnvParseError, EnvVars, EnvVarsRead};
 use reqwest::Certificate;
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::StreamReader;
@@ -25,18 +24,18 @@ pub(crate) enum DownloadChecksumPolicy {
 }
 
 impl DownloadChecksumPolicy {
-    pub(crate) fn from_env(env_vars: &impl EnvVarsRead) -> Self {
-        match env_vars.var(EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY) {
-            Ok(value) => Self::from_str(&value).unwrap_or_else(|_| {
+    pub(crate) fn from_env(env: &impl EnvVarsRead) -> Self {
+        let var = EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY.in_env(env);
+        match var.parse() {
+            Ok(Some(policy)) => policy,
+            Ok(None) | Err(EnvParseError::NotUnicode(_)) => Self::default(),
+            Err(EnvParseError::Invalid { value, .. }) => {
                 warn_user!(
-                    "Invalid value for {}: {:?}. Expected warn-missing, required, or disabled; using default ({:?})",
-                    EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY,
-                    value,
+                    "Invalid value for {var}: {value:?}. Expected warn-missing, required, or disabled; using default ({:?})",
                     Self::default().as_ref(),
                 );
                 Self::default()
-            }),
-            Err(_) => Self::default(),
+            }
         }
     }
 }
@@ -175,13 +174,13 @@ pub(crate) fn reqwest_client() -> Result<&'static reqwest::Client, &'static Clie
 
 fn reqwest_client_from_env() -> Result<reqwest::Client, ClientError> {
     // TODO: Remove PREK_NATIVE_TLS compatibility in the next breaking release.
-    let system_certs_var = if EnvVars.is_set(EnvVars::PREK_SYSTEM_CERTS) {
+    let system_certs_var = if EnvVars::PREK_SYSTEM_CERTS.is_set() {
         EnvVars::PREK_SYSTEM_CERTS
     } else {
         EnvVars::PREK_NATIVE_TLS
     };
-    let system_certs = EnvVars
-        .var_as_bool(system_certs_var)
+    let system_certs = system_certs_var
+        .bool()
         .unwrap_or_else(|value| {
             warn_user!(
                 "Invalid value for {}: {:?}. Expected a boolean value; using default ({:?})",

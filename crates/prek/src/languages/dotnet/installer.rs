@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
 use itertools::Itertools;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use tracing::{debug, trace, warn};
 
 use super::version::DotnetVersion;
@@ -18,7 +18,7 @@ use crate::languages::version::{
 use crate::process::Cmd;
 
 static DOTNET_BINARY_NAME: LazyLock<String> = LazyLock::new(|| {
-    if let Ok(name) = EnvVars.var(EnvVars::PREK_INTERNAL__DOTNET_BINARY_NAME) {
+    if let Ok(name) = EnvVars::PREK_INTERNAL__DOTNET_BINARY_NAME.str() {
         name
     } else {
         "dotnet".to_string()

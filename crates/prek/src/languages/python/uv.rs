@@ -22,8 +22,8 @@ use crate::warn_user;
 // The default version of `uv` to install. Should update periodically.
 const DEFAULT_UV_VERSION: &str = "0.13.10";
 static UV_INSTALL_VERSION: LazyLock<String> = LazyLock::new(|| {
-    EnvVars
-        .var(EnvVars::PREK_UV_VERSION)
+    EnvVars::PREK_UV_VERSION
+        .str()
         .unwrap_or_else(|_| DEFAULT_UV_VERSION.to_string())
 });
 static UV_VERSION_RANGE: LazyLock<VersionReq> =
@@ -662,8 +662,8 @@ impl Uv {
     }
 }
 
-fn uv_source_from_env(env_vars: &impl EnvVarsRead) -> UvSource {
-    let Ok(var) = env_vars.var(EnvVars::PREK_UV_SOURCE) else {
+fn uv_source_from_env(env: &impl EnvVarsRead) -> UvSource {
+    let Ok(var) = EnvVars::PREK_UV_SOURCE.in_env(env).str() else {
         return UvSource::Auto;
     };
     match var.as_str() {

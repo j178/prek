@@ -1,10 +1,13 @@
 use std::process::Command;
 
 use anyhow::{Context, Result};
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVar;
+
+const CHILD: EnvVar<'static> = EnvVar::new("PREK_UPDATE_TEST_CHILD");
+pub(crate) const EXPECTED: EnvVar<'static> = EnvVar::new("PREK_UPDATE_TEST_EXPECTED");
 
 pub(crate) fn is_child() -> bool {
-    EnvVars.is_set("PREK_UPDATE_TEST_CHILD")
+    CHILD.is_set()
 }
 
 /// Exercise environment-dependent behavior without changing the test runner's environment.
@@ -14,7 +17,7 @@ pub(crate) fn child() -> Result<Command> {
     let mut command = Command::new(std::env::current_exe()?);
     command
         .args(["--exact", name, "--nocapture"])
-        .env("PREK_UPDATE_TEST_CHILD", "1");
+        .env(CHILD, "1");
     Ok(command)
 }
 

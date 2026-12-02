@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVar;
 use reqwest::{Client, Url};
 use semver::Version;
 use serde::Deserialize;
@@ -31,8 +31,8 @@ fn github_api(app_name: &str) -> Result<String> {
     let enterprise_variable = format!("{app_name}_INSTALLER_GHE_BASE_URL");
     let github_variable = format!("{app_name}_INSTALLER_GITHUB_BASE_URL");
     match (
-        EnvVars.var(&enterprise_variable),
-        EnvVars.var(&github_variable),
+        EnvVar::new(&enterprise_variable).str(),
+        EnvVar::new(&github_variable).str(),
     ) {
         (Ok(_), Ok(_)) => {
             bail!("Only one of {enterprise_variable} and {github_variable} may be set");
@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn api_configuration() -> Result<()> {
         if crate::tests::is_child() {
-            let expected = EnvVars.var("PREK_UPDATE_TEST_EXPECTED")?;
+            let expected = crate::tests::EXPECTED.str()?;
             let actual = github_api("some-app");
             if expected == "error" {
                 assert!(actual.is_err());
@@ -220,7 +220,7 @@ mod tests {
             command
                 .env_remove("SOME_APP_INSTALLER_GITHUB_BASE_URL")
                 .env_remove("SOME_APP_INSTALLER_GHE_BASE_URL")
-                .env("PREK_UPDATE_TEST_EXPECTED", expected);
+                .env(crate::tests::EXPECTED, expected);
             if let Some(github) = github {
                 command.env("SOME_APP_INSTALLER_GITHUB_BASE_URL", github);
             }

@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use anyhow::Result;
 use etcetera::BaseStrategy;
 use futures_util::StreamExt;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use rustc_hash::{FxHashMap, FxHashSet};
 use seahash::SeaHasher;
 use thiserror::Error;
@@ -114,7 +114,7 @@ impl Store {
     }
 
     fn open_configured(lock: fn(&Path) -> std::io::Result<LockedFile>) -> Result<Self, Error> {
-        let path = if let Some(path) = EnvVars.var_os(EnvVars::PREK_HOME) {
+        let path = if let Some(path) = EnvVars::PREK_HOME.os_str() {
             expand_tilde(PathBuf::from(path))
         } else {
             etcetera::choose_base_strategy()

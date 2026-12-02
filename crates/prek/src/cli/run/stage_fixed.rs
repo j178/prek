@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use bstr::ByteSlice;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use rustc_hash::FxHashSet;
 
 use super::HookRunReporter;
@@ -20,7 +20,7 @@ pub(super) fn supports_current_commit() -> Result<bool> {
 
     // Path-limited commits use a second index. Updating only the hook's
     // temporary index would leave a reverse diff after Git publishes the commit.
-    let Some(index) = EnvVars.var_os(EnvVars::GIT_INDEX_FILE) else {
+    let Some(index) = EnvVars::GIT_INDEX_FILE.os_str() else {
         return Ok(true);
     };
 

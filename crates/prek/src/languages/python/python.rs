@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(&args[2..], expected_args);
         assert_eq!(
             env_map(&cmd)
-                .get(EnvVars::UV_PYTHON_INSTALL_DIR)
+                .get(EnvVars::UV_PYTHON_INSTALL_DIR.name())
                 .cloned()
                 .flatten(),
             uses_prek_managed_store.then(|| {
@@ -477,8 +477,8 @@ mod tests {
         let cmd = Python::create_venv_command(&uv, &store, &info, &request, VenvAttempt::External);
         let envs = env_map(&cmd);
 
-        assert_eq!(envs.get(EnvVars::UV_SYSTEM_PYTHON), Some(&None));
-        assert_eq!(envs.get(EnvVars::UV_PYTHON), Some(&None));
+        assert_eq!(envs.get(EnvVars::UV_SYSTEM_PYTHON.name()), Some(&None));
+        assert_eq!(envs.get(EnvVars::UV_PYTHON.name()), Some(&None));
     }
 
     #[test]
@@ -528,7 +528,7 @@ mod tests {
         let cmd = Python::pip_install_command(&uv, &store, &info.env_path);
         let envs = env_map(&cmd);
 
-        assert_eq!(envs.get(EnvVars::UV_SYSTEM_PYTHON), Some(&None));
-        assert_eq!(envs.get(EnvVars::UV_PYTHON), Some(&None));
+        assert_eq!(envs.get(EnvVars::UV_SYSTEM_PYTHON.name()), Some(&None));
+        assert_eq!(envs.get(EnvVars::UV_PYTHON.name()), Some(&None));
     }
 }

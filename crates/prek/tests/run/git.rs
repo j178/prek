@@ -635,8 +635,6 @@ fn restore_when_interrupted_during_git_operations() -> Result<()> {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    use prek_consts::env_vars::EnvVarsRead;
-
     for operation in ["rm", "write-tree", "checkout-index", "apply", "add"] {
         let context = TestEnv::new()
             .with_config(indoc::indoc! {r"
@@ -682,7 +680,7 @@ fn restore_when_interrupted_during_git_operations() -> Result<()> {
         listener.set_nonblocking(true)?;
         let path = std::env::join_paths(
             std::iter::once(context.child(".git/bin").path().to_path_buf()).chain(
-                std::env::split_paths(&EnvVars.var_os(EnvVars::PATH).unwrap_or_default()),
+                std::env::split_paths(&EnvVars::PATH.os_str().unwrap_or_default()),
             ),
         )?;
         let mut child = context

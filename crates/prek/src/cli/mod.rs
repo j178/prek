@@ -182,7 +182,7 @@ pub(crate) struct GlobalArgs {
         global = true,
         long,
         value_enum,
-        env = EnvVars::PREK_COLOR,
+        env = EnvVars::PREK_COLOR.name(),
         default_value_t = ColorChoice::Auto,
     )]
     pub(crate) color: ColorChoice,
@@ -205,7 +205,7 @@ pub(crate) struct GlobalArgs {
     ///
     /// Repeating this option, e.g., `-qq`, will enable a silent mode in which
     /// prek will write no output to stdout.
-    #[arg(global = true, short, long, env = EnvVars::PREK_QUIET, conflicts_with = "verbose", action = ArgAction::Count)]
+    #[arg(global = true, short, long, env = EnvVars::PREK_QUIET.name(), conflicts_with = "verbose", action = ArgAction::Count)]
     pub quiet: u8,
 
     /// Use verbose output.
@@ -1253,7 +1253,7 @@ pub(crate) struct SelfUpdateArgs {
 
     /// A GitHub token for authentication.
     /// A token is not required but can be used to reduce the chance of encountering rate limits.
-    #[arg(long, env = EnvVars::GITHUB_TOKEN)]
+    #[arg(long, env = EnvVars::GITHUB_TOKEN.name())]
     pub token: Option<String>,
 }
 
@@ -1335,7 +1335,7 @@ mod _gen {
     use anyhow::{Result, bail};
     use clap::{Command, CommandFactory};
     use itertools::Itertools;
-    use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+    use prek_consts::env_vars::EnvVars;
     use pretty_assertions::StrComparison;
     use std::cmp::max;
     use std::path::PathBuf;
@@ -1621,7 +1621,7 @@ mod _gen {
 
     #[test]
     fn generate_cli_reference() -> Result<()> {
-        let mode = if EnvVars.is_set(EnvVars::PREK_GENERATE) {
+        let mode = if EnvVars::PREK_GENERATE.is_set() {
             Mode::Write
         } else {
             Mode::Check

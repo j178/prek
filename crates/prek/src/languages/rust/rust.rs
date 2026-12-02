@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use itertools::{Either, Itertools};
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use prek_consts::prepend_paths;
 use serde::Deserialize;
 use tracing::debug;
@@ -150,7 +150,7 @@ impl CargoInstaller<'_> {
     }
 
     fn binstall_executable() -> anyhow::Result<Option<PathBuf>> {
-        let enabled = match EnvVars.var_as_bool(EnvVars::PREK_USE_CARGO_BINSTALL) {
+        let enabled = match EnvVars::PREK_USE_CARGO_BINSTALL.bool() {
             Ok(enabled) => enabled.unwrap_or(false),
             Err(value) => {
                 bail!(
