@@ -9,6 +9,7 @@ use itertools::Itertools;
 use prek_consts::env_vars::EnvVars;
 use rustc_hash::FxHashSet;
 use same_file::is_same_file;
+use semver::Version;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::RwLock;
 use tracing::{debug, instrument, warn};
@@ -64,6 +65,24 @@ pub(crate) static GIT: LazyLock<Result<PathBuf, which::Error>> = LazyLock::new(|
     }
     Ok(git)
 });
+
+/// The upstream major, minor, and patch version of the selected Git executable.
+pub(crate) static GIT_VERSION: LazyLock<Option<Version>> = LazyLock::new(|| {
+    let output = git_cmd().ok()?.arg("--version").output_sync().ok()?;
+    parse_git_version(&output.stdout)
+});
+
+fn parse_git_version(output: &[u8]) -> Option<Version> {
+    let version = str::from_utf8(output.strip_prefix(b"git version ")?).ok()?;
+    let (major, rest) = version.split_once('.')?;
+    let (minor, rest) = rest.split_once('.')?;
+    let patch = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+    Some(Version::new(
+        major.parse().ok()?,
+        minor.parse().ok()?,
+        patch.parse().ok()?,
+    ))
+}
 
 // Git can expose `GIT_DIR` without `GIT_WORK_TREE` to hooks. Keep the derived
 // work tree in process-local state and add it only when preserving the current
@@ -1284,6 +1303,21 @@ mod tests {
     #[cfg(unix)]
     use super::{Repo, lfs_files};
     use assert_cmd::assert::OutputAssertExt;
+    use semver::Version;
+
+    /// Feature checks use the upstream patch number even when Git includes a vendor build number.
+    #[test]
+    fn parse_git_version() {
+        assert_eq!(
+            super::parse_git_version(b"git version 2.44.1.windows.1\r\n"),
+            Some(Version::new(2, 44, 1))
+        );
+        assert_eq!(
+            super::parse_git_version(b"git version 2.54.0 (Apple Git-157)\n"),
+            Some(Version::new(2, 54, 0))
+        );
+        assert_eq!(super::parse_git_version(b"git version unknown\n"), None);
+    }
 
     fn run_git(path: &Path, args: &[&str]) {
         let mut command = Command::new(GIT.as_ref().unwrap());
