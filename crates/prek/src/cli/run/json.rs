@@ -18,6 +18,8 @@ use super::run::{
 #[serde(rename_all = "kebab-case")]
 enum JsonStatus {
     Passed,
+    /// The hook modified files and prek staged the verified fixes.
+    Fixed,
     Failed,
     Skipped,
     DryRun,
@@ -123,6 +125,7 @@ impl JsonHook {
     fn new(project: &str, result: &HookRunResult, modification: Option<ModificationScope>) -> Self {
         let (status, skip_reason) = match result.status {
             RunStatus::Passed => (JsonStatus::Passed, None),
+            RunStatus::Fixed => (JsonStatus::Fixed, None),
             RunStatus::Failed => (JsonStatus::Failed, None),
             RunStatus::DryRun => (JsonStatus::DryRun, None),
             RunStatus::Skipped(SkipReason::Explicit) => {
@@ -137,7 +140,7 @@ impl JsonHook {
         let files_modified = if result.status.was_executed() {
             match modification {
                 Some(ModificationScope::SingleHook) => Some(JsonModification::Hook),
-                Some(ModificationScope::PriorityGroup) => Some(JsonModification::Group),
+                Some(ModificationScope::HookGroup) => Some(JsonModification::Group),
                 None => None,
             }
         } else {
