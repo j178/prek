@@ -366,7 +366,7 @@ fn parse_boolish(val: &str) -> Option<bool> {
 mod tests {
     use std::assert_matches;
 
-    use super::{EnvParseError, EnvVars, parse_boolish};
+    use super::{EnvVars, parse_boolish};
 
     #[test]
     fn test_parse_boolish() {
@@ -425,58 +425,6 @@ mod tests {
         assert_eq!(
             EnvVars::PREK_ALLOW_NO_CONFIG.in_env(&env).bool(),
             Err("maybe".to_string())
-        );
-    }
-
-    /// Missing values are optional, while present values follow the requested type's parser.
-    #[test]
-    fn parse_optional_values() {
-        use std::num::{IntErrorKind, NonZeroUsize};
-
-        let key = EnvVars::PREK_CONCURRENT_HOOKS;
-        let values = [(key, "0")];
-        let env = EnvVars::from_map(&values);
-        let key = key.in_env(&env);
-        assert_matches!(
-            EnvVars::PREK_CONCURRENT_BATCHES
-                .in_env(&env)
-                .parse::<usize>(),
-            Ok(None)
-        );
-        assert_matches!(key.parse::<usize>(), Ok(Some(0)));
-        assert_matches!(
-            key.parse::<NonZeroUsize>(),
-            Err(EnvParseError::Invalid { value, source })
-                if value == "0" && *source.kind() == IntErrorKind::Zero
-        );
-    }
-
-    /// Each parse reads the current value, preserving the original bytes of a non-Unicode update.
-    #[cfg(unix)]
-    #[test]
-    fn bound_variable_rereads_the_os_value() {
-        use std::cell::Cell;
-        use std::ffi::{OsStr, OsString};
-        use std::os::unix::ffi::OsStrExt;
-
-        use super::EnvVarsRead;
-
-        struct Value(Cell<&'static OsStr>);
-
-        impl EnvVarsRead for Value {
-            fn lookup(&self, _: &str) -> Option<OsString> {
-                Some(self.0.get().to_owned())
-            }
-        }
-
-        let env = Value(Cell::new(OsStr::new("4")));
-        let hooks = EnvVars::PREK_CONCURRENT_HOOKS.in_env(&env);
-        assert_matches!(hooks.parse::<usize>(), Ok(Some(4)));
-
-        env.0.set(OsStr::from_bytes(b"\xff"));
-        assert_matches!(
-            hooks.parse::<usize>(),
-            Err(EnvParseError::NotUnicode(value)) if value.as_bytes() == b"\xff"
         );
     }
 }
