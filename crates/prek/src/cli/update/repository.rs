@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -114,6 +113,9 @@ impl<'a> UpdateRepository<'a> {
         else {
             return Ok(());
         };
+        if !git_supports_no_lazy_fetch() {
+            return Ok(());
+        }
 
         // Hook installation may have modified the working copy. Read the committed bytes.
         let manifest = tempfile::NamedTempFile::new_in(self.scratch)?;
@@ -136,6 +138,12 @@ impl<'a> UpdateRepository<'a> {
             .await?;
         Ok(())
     }
+}
+
+fn git_supports_no_lazy_fetch() -> bool {
+    git::GIT_VERSION
+        .as_ref()
+        .is_some_and(|version| *version >= Version::new(2, 45, 0))
 }
 
 /// Resolves any revision-like string to the underlying commit SHA.
@@ -161,9 +169,7 @@ pub(super) async fn is_commit_present(
     repo: &UpdateRepository<'_>,
     commit: &str,
 ) -> Result<CommitPresence> {
-    static GIT_SUPPORTS_NO_LAZY_FETCH: OnceLock<bool> = OnceLock::new();
-
-    if matches!(GIT_SUPPORTS_NO_LAZY_FETCH.get(), Some(false)) {
+    if !git_supports_no_lazy_fetch() {
         return Ok(CommitPresence::Unknown);
     }
 
@@ -174,32 +180,15 @@ pub(super) async fn is_commit_present(
         .args(["rev-list", "--max-count=1"])
         .arg(format!("{commit}^{{commit}}"))
         .args(["--not", "FETCH_HEAD", "--tags", "--"])
-        .env(EnvVars::LC_ALL, "C")
         .check(false)
         .output()
         .await?;
 
-    if output.status.success() {
-        let _ = GIT_SUPPORTS_NO_LAZY_FETCH.set(true);
-        return Ok(if output.stdout.is_empty() {
-            CommitPresence::Present
-        } else {
-            CommitPresence::Absent
-        });
+    if output.status.success() && output.stdout.is_empty() {
+        Ok(CommitPresence::Present)
+    } else {
+        Ok(CommitPresence::Absent)
     }
-
-    if no_lazy_fetch_unsupported(&output.stderr) {
-        let _ = GIT_SUPPORTS_NO_LAZY_FETCH.set(false);
-        return Ok(CommitPresence::Unknown);
-    }
-
-    let _ = GIT_SUPPORTS_NO_LAZY_FETCH.set(true);
-    Ok(CommitPresence::Absent)
-}
-
-pub(super) fn no_lazy_fetch_unsupported(stderr: &[u8]) -> bool {
-    let stderr = String::from_utf8_lossy(stderr);
-    stderr.contains("--no-lazy-fetch") && stderr.contains("unknown option")
 }
 
 pub(super) fn get_tags_pointing_at_revision<'a>(
@@ -509,8 +498,8 @@ pub(super) async fn checkout_and_validate_manifest(
 #[cfg(test)]
 mod tests {
     use super::{
-        UpdateRepository, levenshtein_distance, list_tag_metadata, no_lazy_fetch_unsupported,
-        resolve_bleeding_edge, select_best_tag, select_update_revision,
+        UpdateRepository, levenshtein_distance, list_tag_metadata, resolve_bleeding_edge,
+        select_best_tag, select_update_revision,
     };
     use crate::cli::update::{RevisionSelection, SkippedDowngrade};
     use crate::git;
@@ -922,15 +911,5 @@ mod tests {
             .unwrap();
         let tags: Vec<&str> = timestamps.iter().map(|tag| tag.tag.as_str()).collect();
         assert_eq!(tags, vec!["alpha", "beta", "gamma"]);
-    }
-
-    #[test]
-    fn test_no_lazy_fetch_unsupported() {
-        assert!(no_lazy_fetch_unsupported(
-            b"unknown option: --no-lazy-fetch\n"
-        ));
-        assert!(!no_lazy_fetch_unsupported(
-            b"fatal: Not a valid object name 1234567890abcdef1234567890abcdef12345678^{commit}\n"
-        ));
     }
 }
