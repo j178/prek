@@ -30,10 +30,10 @@ impl CondaInstaller {
     const AUTO_ORDER: [Self; 4] = [Self::Pixi, Self::Micromamba, Self::Mamba, Self::Conda];
 
     fn resolve(
-        env_vars: &impl EnvVarsRead,
+        env: &impl EnvVarsRead,
         find_executable: impl Fn(&str) -> Option<PathBuf>,
     ) -> Result<(Self, PathBuf)> {
-        let requested = match env_vars.var(EnvVars::PREK_CONDA_INSTALLER) {
+        let requested = match EnvVars::PREK_CONDA_INSTALLER.in_env(env).str() {
             Ok(value) if value == "auto" => None,
             Ok(value) => {
                 let Ok(installer) = value.parse::<Self>() else {
@@ -46,9 +46,9 @@ impl CondaInstaller {
             }
             Err(std::env::VarError::NotPresent) => {
                 // TODO: Remove these pre-commit compatibility variables in the next breaking release.
-                if env_vars.is_set(EnvVars::PRE_COMMIT_USE_MICROMAMBA) {
+                if EnvVars::PRE_COMMIT_USE_MICROMAMBA.in_env(env).is_set() {
                     Some(Self::Micromamba)
-                } else if env_vars.is_set(EnvVars::PRE_COMMIT_USE_MAMBA) {
+                } else if EnvVars::PRE_COMMIT_USE_MAMBA.in_env(env).is_set() {
                     Some(Self::Mamba)
                 } else {
                     None

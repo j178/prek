@@ -12,7 +12,7 @@ use futures_util::TryStreamExt;
 use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 use owo_colors::OwoColorize;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use prek_identify::{TagSet, tags_from_path};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use tracing::{debug, error, trace};
@@ -122,7 +122,7 @@ pub(crate) async fn run(
 
     // Prevent recursive post-checkout hooks.
     if hook_stage == Some(Stage::PostCheckout)
-        && EnvVars.is_set(EnvVars::PREK_INTERNAL__SKIP_POST_CHECKOUT)
+        && EnvVars::PREK_INTERNAL__SKIP_POST_CHECKOUT.is_set()
     {
         return Ok(ExitStatus::Success);
     }

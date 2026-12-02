@@ -1840,6 +1840,7 @@ dependencies = [
 name = "prek-consts"
 version = "0.6.0"
 dependencies = [
+ "thiserror",
  "tracing",
 ]
 

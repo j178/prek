@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::{EnvVar, EnvVars};
 use tracing::debug;
 
 use super::installer::{MiseInstaller, MiseResult, is_supported_version};
@@ -31,7 +31,7 @@ impl MiseEnvironment {
         }
     }
 
-    fn vars(&self) -> [(&'static str, OsString); 9] {
+    fn vars(&self) -> [(EnvVar<'static>, OsString); 9] {
         let path = |name| self.root.join(name).into_os_string();
 
         [
@@ -219,7 +219,7 @@ fn managed_mise_path(mise: &Path) -> Result<OsString> {
         .parent()
         .context("mise executable must have a parent directory")?
         .to_path_buf();
-    let base_path = EnvVars.var_os(EnvVars::PATH);
+    let base_path = EnvVars::PATH.os_str();
     let inherited = base_path.iter().flat_map(std::env::split_paths);
 
     std::env::join_paths(std::iter::once(bin_dir).chain(inherited))

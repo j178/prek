@@ -2,7 +2,7 @@ use std::env::consts::EXE_EXTENSION;
 
 use anyhow::Result;
 use assert_fs::fixture::PathChild;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 
 use crate::common::{TestEnv, cmd_snapshot, make_executable};
 
@@ -130,8 +130,8 @@ fn system_mise_installs_and_activates_dependencies() -> Result<()> {
     let ambient_data = context.work_dir().join("ambient-mise-data");
     let path = std::env::join_paths(
         std::iter::once(system_bin.to_path_buf()).chain(
-            EnvVars
-                .var_os(EnvVars::PATH)
+            EnvVars::PATH
+                .os_str()
                 .as_ref()
                 .into_iter()
                 .flat_map(std::env::split_paths),

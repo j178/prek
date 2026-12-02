@@ -8,7 +8,7 @@ use etcetera::BaseStrategy;
 use globset::Glob;
 use itertools::Itertools;
 use owo_colors::OwoColorize;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use serde::Deserialize;
 
 use crate::config::{HideStatus, StringOrList, UpdateOptions as ProjectUpdateOptions};
@@ -60,7 +60,7 @@ pub(crate) fn warn_unused_paths(path: &Path, entries: &[String]) {
 }
 
 fn user_config_path() -> Option<PathBuf> {
-    if let Some(path) = EnvVars.var_os(EnvVars::PREK_INTERNAL__USER_CONFIG_PATH) {
+    if let Some(path) = EnvVars::PREK_INTERNAL__USER_CONFIG_PATH.os_str() {
         return Some(PathBuf::from(path));
     }
 

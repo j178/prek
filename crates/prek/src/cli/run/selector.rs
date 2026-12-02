@@ -10,7 +10,7 @@ use crate::warn_user;
 use anyhow::anyhow;
 use itertools::Itertools;
 use owo_colors::OwoColorize;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use rustc_hash::FxHashSet;
 use tracing::trace;
 
@@ -816,8 +816,8 @@ pub(crate) fn load_skips<FS: FileSystem>(
     workspace_root: &Path,
     fs: FS,
 ) -> Result<Vec<Selector>, Error> {
-    let prek_skip = EnvVars.var(EnvVars::PREK_SKIP);
-    let skip = EnvVars.var(EnvVars::SKIP);
+    let prek_skip = EnvVars::PREK_SKIP.str();
+    let skip = EnvVars::SKIP.str();
 
     let (skips, source) = if !cli_skips.is_empty() {
         (
@@ -827,12 +827,12 @@ pub(crate) fn load_skips<FS: FileSystem>(
     } else if let Ok(s) = &prek_skip {
         (
             parse_comma_separated(s).collect(),
-            SelectorSource::EnvVar(EnvVars::PREK_SKIP),
+            SelectorSource::EnvVar(EnvVars::PREK_SKIP.name()),
         )
     } else if let Ok(s) = &skip {
         (
             parse_comma_separated(s).collect(),
-            SelectorSource::EnvVar(EnvVars::SKIP),
+            SelectorSource::EnvVar(EnvVars::SKIP.name()),
         )
     } else {
         return Ok(vec![]);

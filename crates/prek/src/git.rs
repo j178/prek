@@ -6,7 +6,7 @@ use std::sync::{LazyLock, OnceLock};
 
 use anyhow::Result;
 use itertools::Itertools;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use rustc_hash::FxHashSet;
 use same_file::is_same_file;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -71,7 +71,7 @@ pub(crate) static GIT: LazyLock<Result<PathBuf, which::Error>> = LazyLock::new(|
 static GIT_WORK_TREE: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 pub(crate) fn init_git_work_tree() -> Result<()> {
-    if !EnvVars.is_set(EnvVars::GIT_DIR) || EnvVars.is_set(EnvVars::GIT_WORK_TREE) {
+    if !EnvVars::GIT_DIR.is_set() || EnvVars::GIT_WORK_TREE.is_set() {
         let _ = GIT_WORK_TREE.set(None);
         return Ok(());
     }

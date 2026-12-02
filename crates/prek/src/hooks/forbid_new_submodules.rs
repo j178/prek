@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::fmt::Write;
 use std::path::Path;
 
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 
 use crate::git;
 use crate::hook::Hook;
@@ -12,8 +12,8 @@ use crate::hooks::{FilenamesArgs, HookOutput, hook_filenames, parse_hook_args};
 pub(crate) async fn run(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput, anyhow::Error> {
     let args: FilenamesArgs = parse_hook_args(hook)?;
     let diff_arg = if let (Ok(from_ref), Ok(to_ref)) = (
-        EnvVars.var(EnvVars::PRE_COMMIT_FROM_REF),
-        EnvVars.var(EnvVars::PRE_COMMIT_TO_REF),
+        EnvVars::PRE_COMMIT_FROM_REF.str(),
+        EnvVars::PRE_COMMIT_TO_REF.str(),
     ) {
         Cow::Owned(format!("{from_ref}...{to_ref}"))
     } else {

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::{EnvParseError, EnvVars, EnvVarsRead};
 use target_lexicon::HOST;
 use tracing::{debug, trace};
 
@@ -20,8 +20,8 @@ pub(crate) struct Rustup {
 }
 
 static RUSTUP_BINARY_NAME: LazyLock<String> = LazyLock::new(|| {
-    EnvVars
-        .var(EnvVars::PREK_INTERNAL__RUSTUP_BINARY_NAME)
+    EnvVars::PREK_INTERNAL__RUSTUP_BINARY_NAME
+        .str()
         .unwrap_or_else(|_| "rustup".to_string())
 });
 
@@ -34,22 +34,20 @@ enum RustupProfile {
     Complete,
 }
 
-fn rustup_profile(env_vars: &impl EnvVarsRead) -> RustupProfile {
-    let Ok(value) = env_vars.var(EnvVars::PREK_RUST_PROFILE) else {
-        return RustupProfile::default();
-    };
-
-    value.parse().unwrap_or_else(|_| {
-        let default = RustupProfile::default();
-        warn_user!(
-            "Invalid value for {}: {:?}. Expected minimal, default, or complete; using default ({:?})",
-            EnvVars::PREK_RUST_PROFILE,
-            value,
-            default.as_ref(),
-        );
-
-        default
-    })
+fn rustup_profile(env: &impl EnvVarsRead) -> RustupProfile {
+    let var = EnvVars::PREK_RUST_PROFILE.in_env(env);
+    match var.parse() {
+        Ok(Some(profile)) => profile,
+        Ok(None) | Err(EnvParseError::NotUnicode(_)) => RustupProfile::default(),
+        Err(EnvParseError::Invalid { value, .. }) => {
+            let default = RustupProfile::default();
+            warn_user!(
+                "Invalid value for {var}: {value:?}. Expected minimal, default, or complete; using default ({:?})",
+                default.as_ref(),
+            );
+            default
+        }
+    }
 }
 
 impl Rustup {

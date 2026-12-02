@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use prek_consts::env_vars::EnvVars;
+use prek_consts::env_vars::{EnvVar, EnvVars};
 use prek_consts::prepend_paths;
 use tracing::debug;
 
@@ -90,7 +90,7 @@ fn bin_dir(env_path: &Path) -> PathBuf {
     env_path.join("bin")
 }
 
-fn perl_env(env_path: &Path) -> Result<[(&'static str, OsString); 3]> {
+fn perl_env(env_path: &Path) -> Result<[(EnvVar<'static>, OsString); 3]> {
     let env_path_str = env_path.to_string_lossy();
     let quoted_env_path = shlex::try_quote(&env_path_str)
         .context("Failed to quote Perl environment path")?

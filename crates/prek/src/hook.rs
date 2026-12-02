@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result, bail};
 use prek_consts::PRE_COMMIT_HOOKS_YAML;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use prek_identify::{TagSet, tags};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -441,8 +441,7 @@ enum HookImpl {
 
 impl HookImpl {
     fn resolve(repo: &Repo, spec: &HookSpec) -> Result<(Self, HookEffect)> {
-        static NO_FAST_PATH: LazyLock<bool> =
-            LazyLock::new(|| EnvVars.is_set(EnvVars::PREK_NO_FAST_PATH));
+        static NO_FAST_PATH: LazyLock<bool> = LazyLock::new(|| EnvVars::PREK_NO_FAST_PATH.is_set());
 
         let remote = match repo {
             Repo::Builtin => {

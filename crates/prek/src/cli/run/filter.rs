@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use globset::Glob;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use prek_identify::{TagQuery, TagSet, tags, tags_from_filename, tags_from_path_with};
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -606,7 +606,7 @@ pub(crate) async fn collect_run_input(root: &Path, opts: CollectOptions) -> Resu
     }
 
     // Sort filenames if in tests to make the order consistent.
-    if EnvVars.is_set(EnvVars::PREK_INTERNAL__SORT_FILENAMES) {
+    if EnvVars::PREK_INTERNAL__SORT_FILENAMES.is_set() {
         files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     }
 

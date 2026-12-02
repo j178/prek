@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use prek_consts::prepend_paths;
 use semver::Version;
 use tracing::debug;
@@ -182,7 +182,7 @@ impl LanguageBackend for Swift {
             if let Some(bin_path) = hook.install_info().and_then(|i| i.get_extra(BIN_PATH_KEY)) {
                 prepend_paths(&[Path::new(bin_path)]).context("Failed to join PATH")?
             } else {
-                EnvVars.var_os(EnvVars::PATH).unwrap_or_default()
+                EnvVars::PATH.os_str().unwrap_or_default()
             };
 
         let mut environment = ExecutionEnvironment::new();

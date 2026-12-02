@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result};
 use asyncband::once::OnceMap;
 use itertools::Itertools;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use rustc_hash::FxBuildHasher;
 use semver::Version;
 use target_lexicon::{Architecture, ArmArchitecture, Environment, HOST, OperatingSystem, Triple};
@@ -28,8 +28,8 @@ use crate::store::Store;
 const MIN_MISE_VERSION: Version = Version::new(2026, 5, 18);
 
 static MISE_BINARY_NAME: LazyLock<String> = LazyLock::new(|| {
-    EnvVars
-        .var(EnvVars::PREK_INTERNAL__MISE_BINARY_NAME)
+    EnvVars::PREK_INTERNAL__MISE_BINARY_NAME
+        .str()
         .unwrap_or_else(|_| "mise".to_string())
 });
 

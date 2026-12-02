@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use prek_identify::parse_shebang;
 use tracing::{instrument, trace};
 
@@ -236,11 +236,12 @@ fn is_path_env(key: impl AsRef<OsStr>) -> bool {
     let key = key.as_ref();
     #[cfg(windows)]
     {
-        key.to_string_lossy().eq_ignore_ascii_case(EnvVars::PATH)
+        key.to_string_lossy()
+            .eq_ignore_ascii_case(EnvVars::PATH.name())
     }
     #[cfg(not(windows))]
     {
-        key == OsStr::new(EnvVars::PATH)
+        key == EnvVars::PATH.as_ref()
     }
 }
 
@@ -632,7 +633,7 @@ pub(crate) fn resolve_command(
     };
 
     let env_path = if paths.is_none() {
-        EnvVars.var_os(EnvVars::PATH)
+        EnvVars::PATH.os_str()
     } else {
         None
     };

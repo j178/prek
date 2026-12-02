@@ -2,7 +2,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use semver::Version;
 use serde::Deserialize;
 
@@ -88,27 +88,27 @@ impl Receipt {
 
 fn receipt_directories() -> Result<Vec<PathBuf>> {
     // Retain axoupdater's overrides for existing standalone installations.
-    if EnvVars.var("AXOUPDATER_CONFIG_WORKING_DIR").is_ok() {
+    if EnvVars::AXOUPDATER_CONFIG_WORKING_DIR.str().is_ok() {
         return Ok(vec![env::current_dir()?]);
     }
-    if let Ok(path) = EnvVars.var("AXOUPDATER_CONFIG_PATH") {
+    if let Ok(path) = EnvVars::AXOUPDATER_CONFIG_PATH.str() {
         return Ok(vec![PathBuf::from(path)]);
     }
 
     let mut directories = Vec::new();
-    if let Ok(path) = EnvVars.var("XDG_CONFIG_HOME") {
+    if let Ok(path) = EnvVars::XDG_CONFIG_HOME.str() {
         let path = PathBuf::from(path).join("prek");
         if path.exists() {
             directories.push(path);
         }
     }
     let home = if cfg!(windows) {
-        EnvVars
-            .var_os("LOCALAPPDATA")
+        EnvVars::LOCALAPPDATA
+            .os_str()
             .map(|path| PathBuf::from(path).join("prek"))
     } else {
-        EnvVars
-            .var_os(EnvVars::HOME)
+        EnvVars::HOME
+            .os_str()
             .map(PathBuf::from)
             .or_else(env::home_dir)
             .map(|path| path.join(".config/prek"))
@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn discovery_precedence() -> Result<()> {
         if crate::tests::is_child() {
-            let expected = EnvVars.var("PREK_UPDATE_TEST_EXPECTED")?;
+            let expected = crate::tests::EXPECTED.str()?;
             let result = Receipt::load();
             if expected == "error" {
                 assert!(result.is_err());
@@ -260,16 +260,16 @@ mod tests {
             command
                 .current_dir(root)
                 .env("HOME", &home)
-                .env("LOCALAPPDATA", &local_app_data)
-                .env_remove("XDG_CONFIG_HOME")
-                .env_remove("AXOUPDATER_CONFIG_PATH")
-                .env_remove("AXOUPDATER_CONFIG_WORKING_DIR")
-                .env("PREK_UPDATE_TEST_EXPECTED", expected);
+                .env(EnvVars::LOCALAPPDATA, &local_app_data)
+                .env_remove(EnvVars::XDG_CONFIG_HOME)
+                .env_remove(EnvVars::AXOUPDATER_CONFIG_PATH)
+                .env_remove(EnvVars::AXOUPDATER_CONFIG_WORKING_DIR)
+                .env(crate::tests::EXPECTED, expected);
             if case != "missing" {
                 write_receipt(&config, "4.0.0")?;
             }
             if !matches!(case, "home" | "missing") {
-                command.env("XDG_CONFIG_HOME", &xdg);
+                command.env(EnvVars::XDG_CONFIG_HOME, &xdg);
                 if case == "xdg-empty" {
                     fs_err::create_dir_all(xdg.join("prek"))?;
                 } else if case != "xdg-missing" {
@@ -277,14 +277,14 @@ mod tests {
                 }
             }
             if matches!(case, "explicit" | "working-directory" | "explicit-missing") {
-                command.env("AXOUPDATER_CONFIG_PATH", &explicit);
+                command.env(EnvVars::AXOUPDATER_CONFIG_PATH, &explicit);
                 if case != "explicit-missing" {
                     write_receipt(&explicit, "2.0.0")?;
                 }
             }
             if case == "working-directory" {
                 write_receipt(root, "1.0.0")?;
-                command.env("AXOUPDATER_CONFIG_WORKING_DIR", "");
+                command.env(EnvVars::AXOUPDATER_CONFIG_WORKING_DIR, "");
             }
             if case == "xdg-corrupt" {
                 fs_err::write(xdg.join("prek/prek-receipt.json"), "invalid JSON")?;
