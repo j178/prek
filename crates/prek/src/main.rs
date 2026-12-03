@@ -491,7 +491,7 @@ fn exit_interrupted() -> ! {
     });
 }
 
-fn main() -> ExitCode {
+fn try_main() -> Result<ExitStatus> {
     static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
     CompleteEnv::with_factory(Cli::command)
@@ -502,7 +502,12 @@ fn main() -> ExitCode {
         INTERRUPTED.store(true, Ordering::Relaxed);
         exit_interrupted();
     })
-    .expect("Error setting Ctrl-C handler");
+    .map_err(|err| match err {
+        // ctrlc omits the OS error from its Display and Error::source implementations.
+        ctrlc::Error::System(source) => anyhow::Error::new(source),
+        other => other.into(),
+    })
+    .context("Failed to install Ctrl-C handler")?;
 
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -515,7 +520,7 @@ fn main() -> ExitCode {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("Failed to create tokio runtime");
+        .context("Failed to create Tokio runtime")?;
     let result = runtime.block_on(Box::pin(run(cli)));
     runtime.shutdown_background();
 
@@ -528,13 +533,16 @@ fn main() -> ExitCode {
         exit_interrupted();
     }
 
-    match result {
+    result
+}
+
+fn main() -> ExitCode {
+    match try_main() {
         Ok(code) => code.into(),
         Err(err) => {
-            let mut causes = err.chain();
-            eprintln!("{}: {}", "error".red().bold(), causes.next().unwrap());
-            for err in causes {
-                eprintln!("  {}: {}", "caused by".red().bold(), err);
+            eprintln!("{}: {err}", "error".red().bold());
+            for cause in err.chain().skip(1) {
+                eprintln!("  {}: {cause}", "caused by".red().bold());
             }
             ExitStatus::Error.into()
         }
