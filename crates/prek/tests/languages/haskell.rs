@@ -1,9 +1,12 @@
+use std::env::consts::EXE_EXTENSION;
+
+use assert_cmd::assert::OutputAssertExt;
 use prek_consts::env_vars::EnvVars;
 
 use crate::common::{TestEnv, cmd_snapshot};
 
 #[test]
-fn local_hook() {
+fn local_hook() -> anyhow::Result<()> {
     let context = TestEnv::new()
         .with_config(indoc::indoc! {r"
         repos:
@@ -54,7 +57,18 @@ fn local_hook() {
     ----- stderr -----
     ");
 
-    // Run again to check `health_check` works correctly.
+    // The cached hook must contain the executable itself, independent of Cabal's store.
+    let hook_dir = fs_err::read_dir(context.home_dir().join("hooks"))?
+        .next()
+        .transpose()?
+        .ok_or_else(|| anyhow::anyhow!("Missing installed hello hook"))?;
+    let bin = hook_dir
+        .path()
+        .join("bin/hello")
+        .with_extension(EXE_EXTENSION);
+    assert!(fs_err::symlink_metadata(&bin)?.is_file());
+
+    // A healthy cached hook can run again.
     cmd_snapshot!(context, context.run().env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1"), @"
     success: true
     exit_code: 0
@@ -67,6 +81,18 @@ fn local_hook() {
 
     ----- stderr -----
     ");
+
+    // A missing executable or dangling link in the cache should trigger a reinstall.
+    fs_err::remove_file(&bin)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(bin.with_file_name("missing"), &bin)?;
+    context
+        .run()
+        .env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1")
+        .assert()
+        .success();
+
+    Ok(())
 }
 
 #[test]
