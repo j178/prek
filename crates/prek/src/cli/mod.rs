@@ -397,10 +397,13 @@ pub(crate) struct InstallArgs {
     #[arg(long)]
     pub(crate) allow_missing_config: bool,
 
-    /// Choose which worktrees will run the installed hooks.
+    /// Choose where to register the hooks.
     ///
     /// Defaults to `repo` in the main checkout and `worktree` in a linked worktree.
-    /// A worktree registration overrides a repository registration for the same event.
+    /// Use `global` to install for every repository on Git 2.54 or later. Without an
+    /// explicit `--config`, global hooks discover each repository's config and skip
+    /// repositories without one. Worktree hooks override repository hooks, which
+    /// override global hooks for the same event.
     #[arg(long, value_enum, conflicts_with = "git_dir")]
     pub(crate) scope: Option<install::HookScope>,
 
@@ -474,7 +477,8 @@ pub(crate) struct UninstallArgs {
     /// Choose which hook registrations to remove.
     ///
     /// Defaults to `repo` in the main checkout and `worktree` in a linked worktree.
-    /// Removing a worktree registration restores any inherited repository hook.
+    /// Use `global` to remove a user-wide registration. Removing a repository or
+    /// worktree registration restores any inherited hook for the same event.
     #[arg(long, value_enum, conflicts_with = "git_dir")]
     pub(crate) scope: Option<install::HookScope>,
 
@@ -1118,6 +1122,10 @@ pub(crate) struct HookImplArgs {
     pub(crate) hook_type: HookType,
     #[arg(long)]
     pub(crate) hook_dir: Option<PathBuf>,
+
+    /// Set by hooks installed with `prek install --scope global`.
+    #[arg(long, hide = true)]
+    pub(crate) from_global: bool,
     #[arg(long)]
     pub(crate) skip_on_missing_config: bool,
     /// The prek version that installs the hook.

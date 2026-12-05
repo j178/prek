@@ -325,6 +325,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
                 args.skips,
                 args.hook_type,
                 args.hook_dir,
+                args.from_global,
                 args.skip_on_missing_config,
                 args.script_version,
                 args.args,
