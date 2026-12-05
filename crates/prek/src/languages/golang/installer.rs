@@ -5,7 +5,6 @@ use std::str::FromStr;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
-use itertools::Itertools;
 use prek_consts::env_vars::EnvVars;
 use serde::Deserialize;
 use target_lexicon::{Architecture, HOST, OperatingSystem};
@@ -152,20 +151,18 @@ impl GoInstaller {
     }
 
     fn find_installed(&self, request: &GoRequest) -> Result<GoResult> {
-        let installed = installed_version_dirs::<GoVersion>(&self.root)
-            .sorted_unstable_by(|(a, _), (b, _)| a.cmp(b))
-            .rev();
-
-        for (version, path) in installed {
-            if request.matches(&version) {
-                trace!(%version, "Found matching installed go");
-                return Ok(GoResult::from_dir(&path, version));
-            }
-
-            trace!(%version, "Installed go does not match request");
-        }
-
-        anyhow::bail!("No installed go version matches the request")
+        let (version, path) = installed_version_dirs::<GoVersion>(&self.root)
+            .filter(|(version, _)| {
+                let matches = request.matches(version);
+                if !matches {
+                    trace!(%version, "Installed go does not match request");
+                }
+                matches
+            })
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .context("No installed go version matches the request")?;
+        trace!(%version, "Found matching installed go");
+        Ok(GoResult::from_dir(&path, version))
     }
 
     async fn resolve_version(&self, req: &GoRequest) -> Result<GoVersion> {
@@ -184,8 +181,8 @@ impl GoInstaller {
                 let tag = tag.strip_prefix("refs/tags/go")?;
                 GoVersion::from_str(tag).ok()
             })
-            .sorted_unstable_by(|a, b| b.cmp(a))
-            .find(|version| req.matches(version))
+            .filter(|version| req.matches(version))
+            .max_by(|a, b| a.cmp(b))
             .with_context(|| format!("Version `{req}` not found on remote"))?;
         Ok(version)
     }

@@ -6,7 +6,6 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use asyncband::once::OnceMap;
-use itertools::Itertools;
 use prek_consts::env_vars::EnvVars;
 use rustc_hash::FxBuildHasher;
 use serde::Deserialize;
@@ -134,9 +133,8 @@ impl DenoInstaller {
     /// Get the installed version of Deno.
     fn find_installed(&self, req: &DenoRequest) -> Result<DenoResult> {
         installed_version_dirs::<DenoVersion>(&self.root)
-            .sorted_unstable_by(|(a, _), (b, _)| a.cmp(b))
-            .rev()
-            .find(|(version, path)| req.matches(version, Some(path)))
+            .filter(|(version, path)| req.matches(version, Some(path)))
+            .max_by(|(a, _), (b, _)| a.cmp(b))
             .map(|(version, path)| DenoResult::from_dir(&path, version))
             .context("No installed deno version matches the request")
     }
