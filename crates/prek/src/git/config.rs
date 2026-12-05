@@ -12,7 +12,7 @@ use tempfile::{Builder, TempPath};
 use super::{Error, git_cmd, git_cmd_at};
 use crate::process::{self, Cmd};
 
-fn command(file: &Path) -> Result<Cmd, Error> {
+pub(super) fn command(file: &Path) -> Result<Cmd, Error> {
     let mut cmd = git_cmd()?;
     cmd.arg("config").arg("--file").arg(file);
     Ok(cmd)
@@ -42,6 +42,11 @@ pub(super) async fn scoped_value(scope: Option<&str>, key: &str) -> Result<Optio
         Err(Error::Command(process::Error::Status { .. })) => Ok(None),
         result => result,
     }
+}
+
+pub(crate) async fn is_true(file: &Path, key: &str) -> Result<bool, Error> {
+    let value = read_value(command(file)?.arg("--bool"), key).await?;
+    Ok(value.as_deref() == Some(b"true"))
 }
 
 async fn read_value(cmd: &mut Cmd, key: &str) -> Result<Option<Vec<u8>>, Error> {
@@ -148,7 +153,7 @@ impl LockedConfig {
 /// Use Git's lock filename so concurrent writers cannot overwrite the draft.
 /// Follow symlinks before taking the lock so publishing the edit preserves
 /// the link, including when a dotfile manager links to a file yet to be created.
-pub(crate) fn lock(file: &Path) -> Result<LockedConfig> {
+pub(crate) fn lock(file: &Path, mode_from: Option<&Path>) -> Result<LockedConfig> {
     let mut file = file.to_owned();
     if file.try_exists()? && !file.is_file() {
         bail!(
@@ -167,6 +172,8 @@ pub(crate) fn lock(file: &Path) -> Result<LockedConfig> {
         .into_temp_path();
     if file.try_exists()? {
         fs_err::copy(&file, &lock)?;
+    } else if let Some(source) = mode_from {
+        fs_err::set_permissions(&lock, fs_err::metadata(source)?.permissions())?;
     }
     Ok(LockedConfig {
         target: file,

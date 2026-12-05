@@ -272,7 +272,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
                 args.hook_types,
                 args.all,
                 printer,
-                HookTarget::from_args(args.git_dir.as_deref()),
+                HookTarget::from_args(args.scope, args.git_dir.as_deref())?,
             )
             .await
         }

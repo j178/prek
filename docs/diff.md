@@ -64,6 +64,7 @@ For a compatibility-focused command mapping, see [Compatibility with pre-commit]
 ### `prek install`
 
 - On Git 2.54 or later, `prek install` registers new hooks in the repository's Git config. Reinstalling an existing prek or pre-commit shim preserves its legacy hook.
+- In a linked checkout, `prek install` and `prek uninstall` default to `--scope worktree` (Git 2.54 or later). Use `--scope repo` to manage hooks shared by all worktrees. See [Worktree installation](faq.md#how-do-i-install-hooks-for-one-worktree).
 - `prek install` and `prek uninstall` honor repo-local and worktree-local `core.hooksPath` when choosing where to manage Git shims.
 
 ### `prek validate-config`

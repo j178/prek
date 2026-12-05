@@ -50,31 +50,53 @@ impl FromStr for HookCommand {
     }
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum HookScope {
+    Repo,
+    Worktree,
+}
+
+impl HookScope {
+    fn description(self) -> &'static str {
+        match self {
+            Self::Repo => "this repository",
+            Self::Worktree => "this worktree",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum HookTarget<'a> {
-    Repository,
+    Scoped(HookScope),
     Directory(&'a Path),
 }
 
 impl<'a> HookTarget<'a> {
-    pub(crate) fn from_args(git_dir: Option<&'a Path>) -> Self {
-        match git_dir {
-            Some(dir) => Self::Directory(dir),
-            None => Self::Repository,
+    pub(crate) fn from_args(scope: Option<HookScope>, git_dir: Option<&'a Path>) -> Result<Self> {
+        if let Some(dir) = git_dir {
+            return Ok(Self::Directory(dir));
         }
+        let scope = match scope {
+            Some(scope) => scope,
+            None if is_same_file(git::git_dir()?, git::common_dir()?)? => HookScope::Repo,
+            None => HookScope::Worktree,
+        };
+        Ok(Self::Scoped(scope))
     }
 
     /// A shim written to the shared hooks directory or the one selected by
     /// `core.hooksPath` needs the repository lock and conflict checks, even
     /// when the caller selects that directory with `--git-dir`.
     async fn repository_target(self) -> Self {
-        if let Self::Directory(dir) = self
-            && git::hooks_dir().await.is_ok_and(|active| {
-                let hooks = dir.join("hooks");
-                active == hooks || is_same_file(active, hooks).unwrap_or(false)
-            })
-        {
-            return Self::Repository;
+        if let Self::Directory(dir) = self {
+            let hooks = dir.join("hooks");
+            let matches =
+                |active: &Path| active == hooks || is_same_file(active, &hooks).unwrap_or(false);
+            if git::common_dir().is_ok_and(|common| matches(&common.join("hooks")))
+                || git::hooks_dir().await.is_ok_and(matches)
+            {
+                return Self::Scoped(HookScope::Repo);
+            }
         }
         self
     }
@@ -95,7 +117,7 @@ fn lock_installation(target: HookTarget<'_>) -> Result<Option<tempfile::NamedTem
     {
         Ok(lock) => Ok(Some(lock)),
         Err(err)
-            if matches!(target, HookTarget::Repository)
+            if matches!(target, HookTarget::Scoped(HookScope::Repo))
                 && matches!(
                     err.kind(),
                     std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
@@ -148,7 +170,7 @@ async fn shim_install_dir(force: bool) -> Result<PathBuf> {
                 ),
                 "note:".yellow().bold(),
                 "hint:".yellow().bold(),
-                "prek install --force".cyan(),
+                "prek install --scope repo --force".cyan(),
                 "git config --unset-all --global core.hooksPath".cyan(),
                 "git config --unset-all --system core.hooksPath".cyan(),
                 "git config --local core.hooksPath <path>".cyan(),
@@ -177,7 +199,7 @@ pub(crate) async fn install(
     refresh: bool,
     printer: Printer,
 ) -> Result<ExitStatus> {
-    let target = HookTarget::from_args(args.git_dir.as_deref());
+    let target = HookTarget::from_args(args.scope, args.git_dir.as_deref())?;
     let project = match Project::discover(config.as_deref(), project_dir) {
         Ok(project) => Some(project),
         Err(err) => {
@@ -204,7 +226,11 @@ pub(crate) async fn install(
         selectors.as_ref(),
         args.hook_command,
         args.allow_missing_config,
-        "prek install",
+        match target {
+            HookTarget::Scoped(HookScope::Repo) => "prek install --scope repo",
+            HookTarget::Scoped(HookScope::Worktree) => "prek install --scope worktree",
+            HookTarget::Directory(_) => "prek install",
+        },
     )?;
 
     let repository_target = target.repository_target().await;
@@ -216,7 +242,17 @@ pub(crate) async fn install(
             shims = hook_types;
             Some(dir.join("hooks"))
         }
-        HookTarget::Repository => {
+        HookTarget::Scoped(HookScope::Worktree) => {
+            git::root()?;
+            if !git_config::supported() {
+                anyhow::bail!(
+                    "Worktree-scoped hooks require Git 2.54 or later. To install for all worktrees, run `prek install --scope repo`."
+                );
+            }
+            configured = hook_types;
+            None
+        }
+        HookTarget::Scoped(HookScope::Repo) => {
             let active = git::effective_hooks_dir()?;
             let supports_config = git_config::supported();
             let registered = git_config::repo_hooks().await?;
@@ -236,14 +272,18 @@ pub(crate) async fn install(
             }
         }
     };
-    if hooks_path.is_some() && matches!(repository_target, HookTarget::Repository) {
-        git_config::check_shim_install(&shims).await?;
+    if let Some(path) = &hooks_path
+        && matches!(repository_target, HookTarget::Scoped(HookScope::Repo))
+    {
+        git_config::check_shim_install(path, &shims).await?;
     }
-    if !configured.is_empty() {
+    if let HookTarget::Scoped(scope) = target
+        && !configured.is_empty()
+    {
         if lock.is_none() {
             anyhow::bail!("Cannot register hooks in read-only Git configuration");
         }
-        git_config::install(&configured, &invocation, printer).await?;
+        git_config::install(scope, &configured, &invocation, printer).await?;
     }
     if let Some(hooks_path) = hooks_path {
         fs_err::create_dir_all(&hooks_path)?;
@@ -657,8 +697,12 @@ pub(crate) async fn uninstall(
     };
 
     let lock = lock_installation(target.repository_target().await)?;
-    let with_config =
-        matches!(target, HookTarget::Repository) && !git_config::repo_hooks().await?.is_empty();
+    if let HookTarget::Scoped(HookScope::Worktree) = target {
+        git_config::uninstall(HookScope::Worktree, &types, printer).await?;
+        return Ok(ExitStatus::Success);
+    }
+    let with_config = matches!(target, HookTarget::Scoped(HookScope::Repo))
+        && !git_config::repo_hooks().await?.is_empty();
     let shims = if with_config {
         let mut shims = Vec::new();
         // Repositories can have both config hooks and shims, including a prek
@@ -691,7 +735,7 @@ pub(crate) async fn uninstall(
         if lock.is_none() {
             anyhow::bail!("Cannot unregister hooks from read-only Git configuration");
         }
-        git_config::uninstall(&types, printer).await?;
+        git_config::uninstall(HookScope::Repo, &types, printer).await?;
     }
     let Some(hooks_path) = hooks_path else {
         return Ok(ExitStatus::Success);
