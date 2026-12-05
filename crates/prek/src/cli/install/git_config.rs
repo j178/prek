@@ -2,11 +2,12 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use bstr::ByteSlice;
 use itertools::Itertools;
 use owo_colors::OwoColorize;
 use tempfile::{Builder, TempPath};
 
-use super::{HookInvocation, Shim};
+use super::{HookInvocation, HookScope, Shim};
 use crate::cli::HookType;
 use crate::fs::{Simplified, path_from_bytes};
 use crate::git::{self, GitCommandExt};
@@ -14,6 +15,7 @@ use crate::printer::Printer;
 use crate::process::Cmd;
 
 const REPO_INCLUDE: &str = "prek-repo-hooks.config";
+const WORKTREE_INCLUDE: &str = "prek-worktree-hooks.config";
 
 pub(super) fn supported() -> bool {
     git::GIT_VERSION
@@ -25,88 +27,144 @@ pub(super) fn repo_file() -> Result<PathBuf> {
     Ok(git::common_dir()?.join(REPO_INCLUDE))
 }
 
-pub(super) async fn registered(event: HookType) -> Result<bool> {
-    let file = repo_file()?;
+pub(super) async fn registered(file: &Path, event: HookType) -> Result<bool> {
     Ok(file.try_exists()?
-        && value(&file, &format!("hook.prek-managed-{event}.event"))
+        && value(file, &format!("hook.prek-managed-{event}.event"), false)
             .await?
             .is_some())
 }
 
-pub(super) async fn install(hooks: &[HookInvocation], printer: Printer) -> Result<()> {
+pub(super) async fn install(
+    scope: HookScope,
+    hooks: &[HookInvocation],
+    printer: Printer,
+) -> Result<()> {
     let events = hooks.iter().map(|hook| hook.hook_type).collect::<Vec<_>>();
     let common = git::common_dir()?;
-    let file = common.join(REPO_INCLUDE);
-    for checkout in checkouts().await? {
-        let mut cmd = git_at(&checkout)?;
-        let hooks_dir = cmd
-            .args(["rev-parse", "--git-path", "hooks"])
-            .output()
-            .await?
-            .stdout;
-        let hooks_dir = checkout.join(path_from_bytes(
-            hooks_dir.strip_suffix(b"\n").unwrap_or(&hooks_dir),
-        )?);
+    let repository_file = common.join(REPO_INCLUDE);
+    let roots = match scope {
+        HookScope::Repo => checkouts().await?,
+        HookScope::Worktree => vec![git::root()?.to_owned()],
+    };
+    for checkout in roots {
+        let hooks_dir = git_path(&checkout, &["--git-path", "hooks"]).await?;
         for event in &events {
             let path = hooks_dir.join(event.as_ref());
-            if Shim::read(&path, true)?.is_some() {
+            if let Some(shim) = Shim::read(&path, true)? {
+                let uninstall = match shim {
+                    Shim::Prek => format!("prek uninstall --scope repo --hook-type {event}"),
+                    Shim::PreCommit => format!("pre-commit uninstall --hook-type {event}"),
+                };
                 bail!(
-                    "Git already runs a prek or pre-commit shim at `{}`. Uninstall that shim before registering `{event}` in Git config.",
-                    path.user_display()
+                    "Git already runs a shim at `{}`. To register `{event}` for {}, first remove the existing shim with `{uninstall}` in the checkout that owns it.",
+                    path.user_display(),
+                    scope.description()
                 );
             }
         }
-        check_names(&checkout, &events, &[&file]).await?;
+        let private_file = git_path(&checkout, &["--absolute-git-dir"])
+            .await?
+            .join(WORKTREE_INCLUDE);
+        check_names(&checkout, &events, &[&repository_file, &private_file]).await?;
     }
 
+    if let HookScope::Worktree = scope {
+        enable_worktree_config(common).await?;
+    }
     let changes = hooks
         .iter()
         .map(|hook| (hook.hook_type, Some(hook.config_command())))
         .collect::<Vec<_>>();
-    update(common, REPO_INCLUDE, &common.join("config"), &changes).await?;
+    update(scope, &changes).await?;
     for hook in hooks {
         writeln!(
             printer.stdout(),
-            "Registered `{}` for this repository{}",
+            "Registered `{}` for {}{}",
             hook.hook_type.as_ref().cyan(),
+            scope.description(),
             hook.hint
         )?;
     }
     Ok(())
 }
 
-pub(super) async fn uninstall(events: &[HookType], printer: Printer) -> Result<()> {
-    let common = git::common_dir()?;
+pub(super) async fn uninstall(
+    scope: HookScope,
+    events: &[HookType],
+    printer: Printer,
+) -> Result<()> {
+    if let HookScope::Worktree = scope {
+        git::root()?;
+    }
     let changes = events
         .iter()
         .map(|&event| (event, None))
         .collect::<Vec<_>>();
-    for event in update(common, REPO_INCLUDE, &common.join("config"), &changes).await? {
+    for event in update(scope, &changes).await? {
         writeln!(
             printer.stdout(),
-            "Unregistered `{}` from this repository",
-            event.as_ref().cyan()
+            "Unregistered `{}` from {}",
+            event.as_ref().cyan(),
+            scope.description()
         )?;
     }
     Ok(())
 }
 
-pub(super) async fn check_shim_install(hooks: &[HookInvocation]) -> Result<()> {
-    for hook in hooks {
-        let event = hook.hook_type;
-        if registered(event).await? {
-            bail!(
-                "`{event}` is already registered in Git config. Run `prek uninstall -t {event}` before installing a shim."
-            );
+pub(super) async fn check_shim_install(hooks_dir: &Path, hooks: &[HookInvocation]) -> Result<()> {
+    let common = git::common_dir()?;
+    if let Some(event) = registered_event(&common.join(REPO_INCLUDE), hooks).await? {
+        bail!(
+            "`{event}` is already registered in Git config. Run `prek uninstall --scope repo --hook-type {event}` before installing a shim."
+        );
+    }
+
+    // A script installed in the shared directory also runs in other worktrees.
+    // Repositories with no private registrations don't need per-checkout Git lookups.
+    if !admin_dirs(common)?
+        .iter()
+        .any(|dir| dir.join(WORKTREE_INCLUDE).is_file())
+    {
+        return Ok(());
+    }
+    for checkout in checkouts().await? {
+        let dir = git_path(&checkout, &["--absolute-git-dir"]).await?;
+        if let Some(event) = registered_event(&dir.join(WORKTREE_INCLUDE), hooks).await? {
+            let active = git_path(&checkout, &["--git-path", "hooks"]).await?;
+            if active == hooks_dir || same_file::is_same_file(&active, hooks_dir).unwrap_or(false) {
+                bail!(
+                    "`{event}` is already registered for the worktree at `{}`. Run `prek uninstall --scope worktree --hook-type {event}` there before installing a shim in its hooks directory.",
+                    checkout.user_display()
+                );
+            }
         }
     }
     Ok(())
+}
+
+async fn registered_event(file: &Path, hooks: &[HookInvocation]) -> Result<Option<HookType>> {
+    for hook in hooks {
+        if registered(file, hook.hook_type).await? {
+            return Ok(Some(hook.hook_type));
+        }
+    }
+    Ok(None)
 }
 
 fn git_at(dir: &Path) -> Result<Cmd> {
     let mut cmd = git::git_cmd()?;
     cmd.sanitize_git_repo_env().current_dir(dir);
     Ok(cmd)
+}
+
+async fn git_path(checkout: &Path, args: &[&str]) -> Result<PathBuf> {
+    let out = git_at(checkout)?
+        .arg("rev-parse")
+        .args(args)
+        .output()
+        .await?
+        .stdout;
+    Ok(checkout.join(path_from_bytes(out.strip_suffix(b"\n").unwrap_or(&out))?))
 }
 
 /// A repository registration affects each checkout, including ones with their own `core.hooksPath`.
@@ -116,8 +174,13 @@ async fn checkouts() -> Result<Vec<PathBuf>> {
         .output()
         .await?;
     let mut roots = Vec::new();
-    for field in output.stdout.split(|&byte| byte == 0) {
-        if let Some(path) = field.strip_prefix(b"worktree ") {
+    for record in output.stdout.split_str(b"\0\0") {
+        let mut fields = record.split(|&byte| byte == 0);
+        if let Some(path) = fields
+            .next()
+            .and_then(|field| field.strip_prefix(b"worktree "))
+            && !fields.any(|field| field.starts_with(b"prunable"))
+        {
             let path = path_from_bytes(path)?;
             if path.is_dir() {
                 roots.push(path);
@@ -170,15 +233,18 @@ fn config(file: &Path) -> Result<Cmd> {
     Ok(cmd)
 }
 
-async fn value(file: &Path, key: &str) -> Result<Option<Vec<u8>>> {
+async fn value(file: &Path, key: &str, boolean: bool) -> Result<Option<Vec<u8>>> {
     let mut cmd = config(file)?;
+    if boolean {
+        cmd.arg("--bool");
+    }
     cmd.args(["--null", "--get", key]).check(false);
     let out = cmd.output().await?;
     if out.status.code() == Some(1) {
         return Ok(None);
     }
     let mut data = cmd.check_output(out)?.stdout;
-    data.pop(); // --null terminates even an empty value.
+    data.pop(); // --null terminates each value, including an empty one.
     Ok(Some(data))
 }
 
@@ -202,6 +268,103 @@ fn lock_config(file: &Path) -> Result<TempPath> {
     Ok(lock)
 }
 
+fn admin_dirs(common: &Path) -> Result<Vec<PathBuf>> {
+    let mut dirs = vec![common.to_owned()];
+    let linked = common.join("worktrees");
+    if linked.try_exists()? {
+        for entry in fs_err::read_dir(linked)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                dirs.push(path);
+            }
+        }
+    }
+    Ok(dirs)
+}
+
+async fn enable_worktree_config(common: &Path) -> Result<()> {
+    let file = dunce::canonicalize(common.join("config"))?;
+    let extension = "extensions.worktreeConfig";
+    if value(&file, extension, true).await?.as_deref() == Some(b"true") {
+        return Ok(());
+    }
+    let draft = lock_config(&file)?;
+    if value(&draft, extension, true).await?.as_deref() == Some(b"true") {
+        return Ok(());
+    }
+
+    // Without the extension, Git applies these common settings only to the main
+    // worktree. Publish their removal together with enabling the extension so a
+    // linked checkout can never see the main checkout's path or become bare.
+    let bare = value(&draft, "core.bare", true).await?.as_deref() == Some(b"true");
+    let worktree = value(&draft, "core.worktree", false).await?;
+    check_inactive_configs(common, bare, worktree.as_deref()).await?;
+    config(&draft)?
+        .args(["--replace-all", extension, "true"])
+        .output()
+        .await?;
+    if bare || worktree.is_some() {
+        let main = common.join("config.worktree");
+        let main_draft = lock_config(&main)?;
+        if bare {
+            config(&main_draft)?
+                .args(["--replace-all", "core.bare", "true"])
+                .output()
+                .await?;
+            config(&draft)?
+                .args(["--unset-all", "core.bare"])
+                .output()
+                .await?;
+        }
+        if let Some(path) = worktree {
+            config(&main_draft)?
+                .args(["--replace-all", "core.worktree"])
+                .arg(path_from_bytes(&path)?)
+                .output()
+                .await?;
+            config(&draft)?
+                .args(["--unset-all", "core.worktree"])
+                .output()
+                .await?;
+        }
+        main_draft.persist(&main)?;
+    }
+    draft.persist(file)?;
+    Ok(())
+}
+
+/// Enabling the extension activates config.worktree in every checkout. A
+/// previous installation or a user may have left dormant settings there.
+async fn check_inactive_configs(common: &Path, bare: bool, worktree: Option<&[u8]>) -> Result<()> {
+    for dir in admin_dirs(common)? {
+        let file = dir.join("config.worktree");
+        if !file.try_exists()? {
+            continue;
+        }
+        let settings = config(&file)?
+            .args(["--null", "--list"])
+            .output()
+            .await?
+            .stdout;
+        for entry in settings.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+            // A retry may find the main-only values we prepared for migration.
+            if dir == common
+                && ((bare && entry == b"core.bare\ntrue")
+                    || entry
+                        .strip_prefix(b"core.worktree\n")
+                        .is_some_and(|path| Some(path) == worktree))
+            {
+                continue;
+            }
+            bail!(
+                "Enabling worktree configuration would activate existing settings in `{}`. Review that file and enable `extensions.worktreeConfig` before retrying.",
+                file.user_display()
+            );
+        }
+    }
+    Ok(())
+}
+
 async fn update_event(file: &Path, event: HookType, command: Option<&str>) -> Result<bool> {
     let section = format!("hook.prek-managed-{event}");
     let key = format!("{section}.event");
@@ -216,7 +379,7 @@ async fn update_event(file: &Path, event: HookType, command: Option<&str>) -> Re
             .args(["--replace-all", &format!("{section}.command"), command])
             .output()
             .await?;
-    } else if value(file, &key).await?.is_some() {
+    } else if value(file, &key, false).await?.is_some() {
         config(file)?
             .args(["--remove-section", &section])
             .output()
@@ -227,15 +390,31 @@ async fn update_event(file: &Path, event: HookType, command: Option<&str>) -> Re
     Ok(true)
 }
 
-async fn update(
-    dir: &Path,
-    include: &str,
-    parent: &Path,
-    changes: &[(HookType, Option<String>)],
-) -> Result<Vec<HookType>> {
+async fn remove_include(parent: &Path, include: &str) -> Result<()> {
+    let mut cmd = config(parent)?;
+    cmd.args(["--fixed-value", "--unset-all", "include.path", include])
+        .check(false);
+    let out = cmd.output().await?;
+    if out.status.code() != Some(5) {
+        cmd.check_output(out)?;
+    }
+    Ok(())
+}
+
+async fn update(scope: HookScope, changes: &[(HookType, Option<String>)]) -> Result<Vec<HookType>> {
+    // Git copies config.worktree during worktree add. A relative include resolves
+    // in each checkout's private Git directory, so a new checkout starts without overrides.
+    let (dir, parent, include) = match scope {
+        HookScope::Repo => (git::common_dir()?, "config", REPO_INCLUDE),
+        HookScope::Worktree => (git::git_dir()?, "config.worktree", WORKTREE_INCLUDE),
+    };
+    let parent = dir.join(parent);
     let file = dir.join(include);
     let installing = changes.iter().any(|(_, cmd)| cmd.is_some());
     if !installing && !file.try_exists()? {
+        if matches!(scope, HookScope::Worktree) && parent.try_exists()? {
+            remove_include(&parent, include).await?;
+        }
         return Ok(Vec::new());
     }
     let draft = lock_config(&file)?;
@@ -256,17 +435,11 @@ async fn update(
         .stdout
         .is_empty()
     {
-        let mut cmd = config(parent)?;
-        cmd.args(["--fixed-value", "--unset-all", "include.path", include])
-            .check(false);
-        let out = cmd.output().await?;
-        if out.status.code() != Some(5) {
-            cmd.check_output(out)?;
-        }
+        remove_include(&parent, include).await?;
         fs_err::remove_file(file)?;
     } else {
         if installing {
-            config(parent)?
+            config(&parent)?
                 .args([
                     "--fixed-value",
                     "--replace-all",

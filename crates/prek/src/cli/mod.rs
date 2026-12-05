@@ -241,7 +241,8 @@ pub(crate) enum Command {
     /// Install prek Git hooks.
     ///
     /// Register new hooks in Git config on Git 2.54 or later. Older Git versions
-    /// install shims in the effective hooks directory. Reinstalling updates existing hooks in place.
+    /// install repository shims in the effective hooks directory. Existing shims are updated in place.
+    /// A linked worktree defaults to a private installation, which requires Git 2.54 or later.
     ///
     /// The Git hooks installed by this command are determined by `--hook-type`
     /// or `default_install_hook_types` in the config file, falling back to
@@ -425,6 +426,13 @@ pub(crate) struct InstallArgs {
     #[arg(long)]
     pub(crate) allow_missing_config: bool,
 
+    /// Choose which worktrees will run the installed hooks.
+    ///
+    /// Defaults to `repo` in the main checkout and `worktree` in a linked worktree.
+    /// A worktree registration overrides a repository registration for the same event.
+    #[arg(long, value_enum, conflicts_with = "git_dir")]
+    pub(crate) scope: Option<install::HookScope>,
+
     /// Install Git shims into the `hooks` subdirectory of the given git directory (`<GIT_DIR>/hooks/`).
     ///
     /// When this flag is used, `prek install` bypasses the safety check that normally
@@ -491,6 +499,13 @@ pub(crate) struct UninstallArgs {
     /// Use `--all` to remove all prek-managed hooks.
     #[arg(short = 't', long = "hook-type", value_name = "HOOK_TYPE", value_enum)]
     pub(crate) hook_types: Vec<HookType>,
+
+    /// Choose which hook registrations to remove.
+    ///
+    /// Defaults to `repo` in the main checkout and `worktree` in a linked worktree.
+    /// Removing a worktree registration restores any inherited repository hook.
+    #[arg(long, value_enum, conflicts_with = "git_dir")]
+    pub(crate) scope: Option<install::HookScope>,
 
     /// Uninstall Git shims from the `hooks` subdirectory of the given git directory (`<GIT_DIR>/hooks/`).
     ///

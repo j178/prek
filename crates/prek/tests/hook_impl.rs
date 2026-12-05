@@ -948,7 +948,7 @@ fn workspace_hook_impl_subdirectory() {
     ----- stdout -----
     Installed Git hook at `[TEMP_DIR]/.git/hooks/pre-commit` for workspace `[TEMP_DIR]/project2`
 
-    hint: this hook installed for `[TEMP_DIR]/project2` only; run `prek install` from `[TEMP_DIR]/` to install for the entire repo.
+    hint: this hook is installed for `[TEMP_DIR]/project2` only. Run `prek install` from `[TEMP_DIR]/` to include all projects in this checkout.
 
     ----- stderr -----
     ");
@@ -1008,7 +1008,7 @@ fn workspace_hook_impl_worktree_subdirectory() {
     ----- stdout -----
     Installed Git hook at `[TEMP_DIR]/.git/hooks/pre-commit` for workspace `[TEMP_DIR]/project2`
 
-    hint: this hook installed for `[TEMP_DIR]/project2` only; run `prek install` from `[TEMP_DIR]/` to install for the entire repo.
+    hint: this hook is installed for `[TEMP_DIR]/project2` only. Run `prek install` from `[TEMP_DIR]/` to include all projects in this checkout.
 
     ----- stderr -----
     ");
@@ -1072,9 +1072,9 @@ fn workspace_hook_impl_no_project_found() {
     error: No prek configuration found in the current directory or parent directories.
 
     hint: If you just added a configuration, rerun your command with the `--refresh` flag to rescan the workspace.
-    - To temporarily silence this, run `PREK_ALLOW_NO_CONFIG=1 git ...`
-    - To permanently silence this, install hooks with the `--allow-missing-config` flag
-    - To uninstall hooks, run `prek uninstall`
+    hint: Run `PREK_ALLOW_NO_CONFIG=1 git ...` to continue without a configuration this time.
+    hint: Reinstall the hook with `--allow-missing-config` to skip prek whenever the configuration is missing.
+    hint: Uninstall this hook with `prek uninstall --scope repo --hook-type pre-commit`.
     ");
 
     // Commit with `PREK_ALLOW_NO_CONFIG=1`

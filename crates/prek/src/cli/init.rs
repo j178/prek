@@ -66,7 +66,7 @@ pub(crate) async fn init(
         false,
         false,
         printer,
-        HookTarget::Repository,
+        HookTarget::from_args(None, None)?,
     )
     .await
 }

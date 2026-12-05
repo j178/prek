@@ -383,7 +383,7 @@ fn install_with_git_dir_allows_external_hooks_path_set() {
     note: Git will execute hooks from the configured global/system hooks directory, not from this repository's hooks directory.
 
     hint: To install into this repository's default hooks directory anyway, rerun with:
-      prek install --force
+      prek install --scope repo --force
 
     Otherwise, remove the global/system setting or move `core.hooksPath` into repo scope:
       git config --unset-all --global core.hooksPath
@@ -486,7 +486,7 @@ fn install_refuses_empty_external_hooks_path_set() {
     note: Git will execute hooks from the configured global/system hooks directory, not from this repository's hooks directory.
 
     hint: To install into this repository's default hooks directory anyway, rerun with:
-      prek install --force
+      prek install --scope repo --force
 
     Otherwise, remove the global/system setting or move `core.hooksPath` into repo scope:
       git config --unset-all --global core.hooksPath
@@ -596,7 +596,7 @@ fn install_with_worktree_hooks_path_installs_to_configured_directory() -> anyhow
 
     existing_shim(&context, worktree_hooks.join("pre-commit"));
     let mut install = context.install();
-    install.current_dir(&worktree);
+    install.current_dir(&worktree).args(["--scope", "repo"]);
     install.assert().success();
 
     context
@@ -1026,7 +1026,7 @@ fn uninstall_with_worktree_hooks_path_removes_configured_hook() -> anyhow::Resul
     );
 
     let mut install = context.install();
-    install.current_dir(&worktree);
+    install.current_dir(&worktree).args(["--scope", "repo"]);
     install.assert().success();
     assert!(
         worktree_hooks.join("pre-commit").exists(),
@@ -1035,7 +1035,7 @@ fn uninstall_with_worktree_hooks_path_removes_configured_hook() -> anyhow::Resul
     );
 
     let mut uninstall = context.uninstall();
-    uninstall.current_dir(&worktree);
+    uninstall.current_dir(&worktree).args(["--scope", "repo"]);
     cmd_snapshot!(context, uninstall, @r#"
     success: true
     exit_code: 0
@@ -1518,7 +1518,7 @@ fn workspace_install() {
     ----- stdout -----
     Installed Git hook at `[TEMP_DIR]/.git/hooks/pre-commit` for workspace `[TEMP_DIR]/project3`
 
-    hint: this hook installed for `[TEMP_DIR]/project3` only; run `prek install` from `[TEMP_DIR]/` to install for the entire repo.
+    hint: this hook is installed for `[TEMP_DIR]/project3` only. Run `prek install` from `[TEMP_DIR]/` to include all projects in this checkout.
 
     ----- stderr -----
     ");
