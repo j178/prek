@@ -26,7 +26,7 @@ use crate::cli::run::{
     CollectOptions, FileSelection, FileTagCache, GroupFilters, HookFileFilter, ProjectFiles,
     RunFileIndex, RunInput, Selectors, collect_run_input,
 };
-use crate::cli::{ExitStatus, RunArgs, RunExtraArgs, RunOptions, flag};
+use crate::cli::{ExitStatus, RunArgs, RunExtraArgs, RunOptions, RunOutputFormat, flag};
 use crate::concurrency::HOOK_CONCURRENCY;
 use crate::config::{HideStatus, PassFilenames, Stage};
 use crate::fs::CWD;
@@ -37,6 +37,7 @@ use crate::store::Store;
 use crate::workspace::{HookInitFilters, Project, Workspace};
 use crate::{fs, git, hooks, warn_user};
 
+use super::json::JsonReport;
 use super::output::{ReportFilter, RunReport};
 use super::selector::HookSelection;
 use super::stage_fixed;
@@ -97,6 +98,7 @@ pub(crate) async fn run(
         required_groups,
         no_groups,
     } = args;
+    options.validate()?;
     let RunOptions {
         includes,
         skips,
@@ -107,6 +109,7 @@ pub(crate) async fn run(
         dry_run,
         hide_status,
         no_hide_status,
+        output_format,
         extra: extra_args,
     } = options;
 
@@ -124,6 +127,9 @@ pub(crate) async fn run(
     if hook_stage == Some(Stage::PostCheckout)
         && EnvVars::PREK_INTERNAL__SKIP_POST_CHECKOUT.is_set()
     {
+        if output_format == RunOutputFormat::Json {
+            JsonReport::default().write(false, printer)?;
+        }
         return Ok(ExitStatus::Success);
     }
 
@@ -165,7 +171,12 @@ pub(crate) async fn run(
         workspace.check_configs_staged(&status.unstaged)?;
     }
 
-    let reporter = HookInitReporter::new(printer);
+    // JSON mode must not draw progress or styled text while hooks are prepared.
+    let setup_printer = match output_format {
+        RunOutputFormat::Text | RunOutputFormat::Concise => printer,
+        RunOutputFormat::Json => Printer::Silent,
+    };
+    let reporter = HookInitReporter::new(setup_printer);
     let hooks = {
         let write_guard = store.write_lock().await?;
         write_guard.track_configs(workspace.config_files())?;
@@ -241,6 +252,9 @@ pub(crate) async fn run(
 
         if let Some(stage) = stage_filter {
             debug!("No hooks found for stage {stage} after filtering, exit early");
+            if output_format == RunOutputFormat::Json {
+                JsonReport::default().write(false, printer)?;
+            }
         } else {
             warn_user!(
                 "all hooks selected by group filters require `commit-msg` or `prepare-commit-msg` stage and were not run; pass `--stage commit-msg` or `--stage prepare-commit-msg` to run them"
@@ -274,8 +288,13 @@ pub(crate) async fn run(
             .any(|path| path.starts_with(workspace.root()))
     {
         Some(
-            WorktreeStash::save(store, workspace.root(), status)
-                .context("Failed to clean work tree")?,
+            WorktreeStash::save(
+                store,
+                workspace.root(),
+                status,
+                output_format != RunOutputFormat::Json,
+            )
+            .context("Failed to clean work tree")?,
         )
     } else {
         None
@@ -318,7 +337,7 @@ pub(crate) async fn run(
         );
         let installed_hooks = ensure_hooks_installed(
             store,
-            printer,
+            setup_printer,
             &workspace,
             &input,
             &file_index,
@@ -333,6 +352,7 @@ pub(crate) async fn run(
             &installed_hooks,
             store,
             show_diff_on_failure,
+            output_format,
             fail_fast,
             dry_run,
             hide_status,
@@ -346,18 +366,30 @@ pub(crate) async fn run(
     }
     .await;
 
-    let Some(stash) = stash else {
-        return result;
+    let restore = match stash {
+        Some(stash) => stash.restore(),
+        None => Ok(RestoreOutcome::Restored),
+    };
+    let (mut outcome, changes_reverted) = match (result, restore) {
+        (result, Ok(RestoreOutcome::Restored)) => (result?, false),
+        (result, Ok(RestoreOutcome::HookChangesReverted)) => {
+            let mut outcome = result?;
+            outcome.status = ExitStatus::Failure;
+            (outcome, true)
+        }
+        (Ok(_), Err(err)) => return Err(err),
+        (Err(err), Err(restore_err)) => {
+            return Err(anyhow::anyhow!(
+                "{err:#}\n\nWorktree restoration also failed:\n{restore_err:#}"
+            ));
+        }
     };
 
-    match (result, stash.restore()) {
-        (result, Ok(RestoreOutcome::Restored)) => result,
-        (result, Ok(RestoreOutcome::HookChangesReverted)) => result.map(|_| ExitStatus::Failure),
-        (Ok(_), Err(err)) => Err(err),
-        (Err(err), Err(restore_err)) => Err(anyhow::anyhow!(
-            "{err:#}\n\nWorktree restoration also failed:\n{restore_err:#}"
-        )),
+    // The JSON report is written last so that it reflects a failed worktree restoration.
+    if let Some(json_report) = outcome.json_report.take() {
+        json_report.write(changes_reverted, printer)?;
     }
+    Ok(outcome.status)
 }
 
 fn infer_stage_and_input_mode(
@@ -566,6 +598,7 @@ async fn run_hooks<'paths>(
     hooks: &[ScheduledHook],
     store: &Store,
     show_diff_on_failure: bool,
+    output_format: RunOutputFormat,
     fail_fast: Option<bool>,
     dry_run: bool,
     hide_status: Option<&[HideStatus]>,
@@ -574,7 +607,7 @@ async fn run_hooks<'paths>(
     stage_fixes: bool,
     verbose: bool,
     printer: Printer,
-) -> Result<ExitStatus> {
+) -> Result<RunOutcome> {
     debug_assert!(!hooks.is_empty(), "No hooks to run");
 
     // Group hooks by project to run them in order of their depth in the workspace.
@@ -590,7 +623,23 @@ async fn run_hooks<'paths>(
 
     let show_project_headers =
         project_to_hooks.len() > 1 || project_to_hooks.keys().any(|project| !project.is_root());
-    let report = RunReport::new(hooks, verbose, show_project_headers, printer);
+    // JSON mode renders nothing through the text report, so stdout only carries the document.
+    let mut json_report = match output_format {
+        RunOutputFormat::Text | RunOutputFormat::Concise => None,
+        RunOutputFormat::Json => Some(JsonReport::default()),
+    };
+    let report_printer = if json_report.is_some() {
+        Printer::Silent
+    } else {
+        printer
+    };
+    let report = RunReport::new(
+        hooks,
+        verbose,
+        show_project_headers,
+        output_format,
+        report_printer,
+    );
     let runner = HookRunner {
         store,
         report: &report,
@@ -641,6 +690,9 @@ async fn run_hooks<'paths>(
         for project_result in project_results {
             stop_after_level |= project_result.stop_after_level;
             summary.include(&project_result);
+            if let Some(json_report) = &mut json_report {
+                json_report.add(&project_result);
+            }
             report.write_project(project_result)?;
         }
 
@@ -649,9 +701,23 @@ async fn run_hooks<'paths>(
         }
     }
 
-    report
+    let failed = summary.failed;
+    let status = report
         .finish(summary, workspace, show_diff_on_failure)
-        .await
+        .await?;
+    let json_report = json_report.map(|json_report| json_report.finalize(failed, hooks));
+
+    Ok(RunOutcome {
+        status,
+        json_report,
+    })
+}
+
+/// Result of running hooks. The JSON report is not written yet, because the worktree
+/// restoration that follows can still turn a passing run into a failure.
+struct RunOutcome {
+    status: ExitStatus,
+    json_report: Option<JsonReport>,
 }
 
 struct ProjectRun<'project> {
