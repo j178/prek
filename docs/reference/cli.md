@@ -25,13 +25,13 @@ prek [OPTIONS] [HOOK|PROJECT]... [COMMAND]
 
 <h3 class="cli-reference">Commands</h3>
 
-<dl class="cli-reference"><dt><a href="#prek-init"><code>prek init</code></a></dt><dd><p>Create a prek configuration and install Git hook shims</p></dd>
-<dt><a href="#prek-install"><code>prek install</code></a></dt><dd><p>Install prek Git hook shims</p></dd>
+<dl class="cli-reference"><dt><a href="#prek-init"><code>prek init</code></a></dt><dd><p>Create a prek configuration and install Git hooks</p></dd>
+<dt><a href="#prek-install"><code>prek install</code></a></dt><dd><p>Install prek Git hooks</p></dd>
 <dt><a href="#prek-prepare-hooks"><code>prek prepare-hooks</code></a></dt><dd><p>Prepare environments for configured hooks</p></dd>
 <dt><a href="#prek-run"><code>prek run</code></a></dt><dd><p>Run configured hooks</p></dd>
 <dt><a href="#prek-exec"><code>prek exec</code></a></dt><dd><p>Run a command in the environment prepared for a configured hook</p></dd>
 <dt><a href="#prek-list"><code>prek list</code></a></dt><dd><p>List configured hooks</p></dd>
-<dt><a href="#prek-uninstall"><code>prek uninstall</code></a></dt><dd><p>Uninstall prek Git hook shims</p></dd>
+<dt><a href="#prek-uninstall"><code>prek uninstall</code></a></dt><dd><p>Uninstall prek Git hooks</p></dd>
 <dt><a href="#prek-validate-config"><code>prek validate-config</code></a></dt><dd><p>Validate prek configuration files</p></dd>
 <dt><a href="#prek-validate-manifest"><code>prek validate-manifest</code></a></dt><dd><p>Validate pre-commit hook manifests (<code>.pre-commit-hooks.yaml</code>)</p></dd>
 <dt><a href="#prek-update"><code>prek update</code></a></dt><dd><p>Update configured repositories</p></dd>
@@ -43,7 +43,7 @@ prek [OPTIONS] [HOOK|PROJECT]... [COMMAND]
 
 ## prek init
 
-Create a prek configuration and install Git hook shims
+Create a prek configuration and install Git hooks
 
 <h3 class="cli-reference">Usage</h3>
 
@@ -74,7 +74,7 @@ prek init [OPTIONS] [PATH]
 <li><code>toml</code></li>
 </ul></dd><dt id="prek-init--help"><a href="#prek-init--help"><code>--help</code></a>, <code>-h</code></dt><dd><p>Display the concise help for this command</p>
 </dd><dt id="prek-init--log-file"><a href="#prek-init--log-file"><code>--log-file</code></a> <i>log-file</i></dt><dd><p>Write trace logs to the specified file. If not specified, trace logs will be written to <code>$PREK_HOME/prek.log</code></p>
-</dd><dt id="prek-init--no-install"><a href="#prek-init--no-install"><code>--no-install</code></a></dt><dd><p>Do not install Git hook shims</p>
+</dd><dt id="prek-init--no-install"><a href="#prek-init--no-install"><code>--no-install</code></a></dt><dd><p>Do not install Git hooks</p>
 </dd><dt id="prek-init--no-progress"><a href="#prek-init--no-progress"><code>--no-progress</code></a></dt><dd><p>Hide all progress outputs.</p>
 <p>For example, spinners or progress bars.</p>
 </dd><dt id="prek-init--quiet"><a href="#prek-init--quiet"><code>--quiet</code></a>, <code>-q</code></dt><dd><p>Use quiet output.</p>
@@ -86,13 +86,13 @@ prek init [OPTIONS] [PATH]
 
 ## prek install
 
-Install prek Git hook shims.
+Install prek Git hooks.
 
-The effective hooks directory defaults to `.git/hooks/`, but repo-local or worktree-local `core.hooksPath` is honored when set.
+Register new hooks in Git config on Git 2.54 or later. Older Git versions install shims in the effective hooks directory. Reinstalling updates existing hooks in place.
 
-The Git shims installed by this command are determined by `--hook-type` or `default_install_hook_types` in the config file, falling back to `pre-commit` when neither is set.
+The Git hooks installed by this command are determined by `--hook-type` or `default_install_hook_types` in the config file, falling back to `pre-commit` when neither is set.
 
-A hook's `stages` field does not affect which Git shims this command installs.
+A hook's `stages` field does not affect which Git hooks this command installs.
 
 <h3 class="cli-reference">Usage</h3>
 
@@ -129,15 +129,15 @@ prek install [OPTIONS] [HOOK|PROJECT]...
 <li><code>always</code>:  Enables colored output regardless of the detected environment</li>
 <li><code>never</code>:  Disables colored output</li>
 </ul></dd><dt id="prek-install--config"><a href="#prek-install--config"><code>--config</code></a>, <code>-c</code> <i>config</i></dt><dd><p>Path to alternate config file</p>
-</dd><dt id="prek-install--force"><a href="#prek-install--force"><code>--force</code></a>, <code>--overwrite</code>, <code>-f</code></dt><dd><p>Force installation and overwrite existing Git shims.</p>
+</dd><dt id="prek-install--force"><a href="#prek-install--force"><code>--force</code></a>, <code>--overwrite</code>, <code>-f</code></dt><dd><p>Overwrite existing hook files when installing shims.</p>
 <p>If <code>core.hooksPath</code> is configured outside this repository, install the shims into this repository's default hooks directory.</p>
 </dd><dt id="prek-install--git-dir"><a href="#prek-install--git-dir"><code>--git-dir</code></a> <i>git-dir</i></dt><dd><p>Install Git shims into the <code>hooks</code> subdirectory of the given git directory (<code>&lt;GIT_DIR&gt;/hooks/</code>).</p>
 <p>When this flag is used, <code>prek install</code> bypasses the safety check that normally refuses to install shims while <code>core.hooksPath</code> is configured outside the repo. It only writes shims to <code>&lt;GIT_DIR&gt;/hooks</code>; Git will keep using <code>core.hooksPath</code> until that config changes.</p>
 </dd><dt id="prek-install--help"><a href="#prek-install--help"><code>--help</code></a>, <code>-h</code></dt><dd><p>Display the concise help for this command</p>
-</dd><dt id="prek-install--hook-command"><a href="#prek-install--hook-command"><code>--hook-command</code></a> <i>command</i></dt><dd><p>Command used by the installed Git shims to launch prek.</p>
+</dd><dt id="prek-install--hook-command"><a href="#prek-install--hook-command"><code>--hook-command</code></a> <i>command</i></dt><dd><p>Command used by the installed Git hooks to launch prek.</p>
 <p>For example, <code>--hook-command 'mise exec -- prek'</code> or <code>--hook-command 'uv tool run prek'</code>.</p>
-</dd><dt id="prek-install--hook-type"><a href="#prek-install--hook-type"><code>--hook-type</code></a>, <code>-t</code> <i>hook-type</i></dt><dd><p>Which Git shim(s) to install.</p>
-<p>Specifies which Git hook type(s) you want to install shims for. Can be specified multiple times to install shims for multiple hook types.</p>
+</dd><dt id="prek-install--hook-type"><a href="#prek-install--hook-type"><code>--hook-type</code></a>, <code>-t</code> <i>hook-type</i></dt><dd><p>Which Git hook type(s) to install.</p>
+<p>Selects the Git events to install. Can be specified multiple times.</p>
 <p>If not specified, uses <code>default_install_hook_types</code> from the config file, or defaults to <code>pre-commit</code> if that is also not set.</p>
 <p>Note: This is different from a hook's <code>stages</code> parameter in the config file, which declares which stages a hook <em>can</em> run in.</p>
 <p>Possible values:</p>
@@ -181,7 +181,7 @@ prek install [OPTIONS] [HOOK|PROJECT]...
 
 Prepare environments for configured hooks.
 
-This command does not install Git shims. To install the Git shims along with the hook environments in one command, use `prek install --prepare-hooks`.
+This command does not install Git hooks. To install the Git hooks along with the hook environments in one command, use `prek install --prepare-hooks`.
 
 <h3 class="cli-reference">Usage</h3>
 
@@ -514,7 +514,7 @@ prek list [OPTIONS] [HOOK|PROJECT]...
 
 ## prek uninstall
 
-Uninstall prek Git hook shims
+Uninstall prek Git hooks
 
 <h3 class="cli-reference">Usage</h3>
 
@@ -524,8 +524,7 @@ prek uninstall [OPTIONS]
 
 <h3 class="cli-reference">Options</h3>
 
-<dl class="cli-reference"><dt id="prek-uninstall--all"><a href="#prek-uninstall--all"><code>--all</code></a></dt><dd><p>Uninstall all prek-managed Git shims.</p>
-<p>Scans the hooks directory and removes every hook managed by prek, regardless of hook type.</p>
+<dl class="cli-reference"><dt id="prek-uninstall--all"><a href="#prek-uninstall--all"><code>--all</code></a></dt><dd><p>Uninstall every prek-managed hook in this repository</p>
 </dd><dt id="prek-uninstall--cd"><a href="#prek-uninstall--cd"><code>--cd</code></a>, <code>-C</code> <i>dir</i></dt><dd><p>Change to directory before running</p>
 </dd><dt id="prek-uninstall--color"><a href="#prek-uninstall--color"><code>--color</code></a> <i>color</i></dt><dd><p>Whether to use color in output</p>
 <p>May also be set with the <code>PREK_COLOR</code> environment variable.</p><p>[default: auto]</p><p>Possible values:</p>
@@ -537,8 +536,8 @@ prek uninstall [OPTIONS]
 </dd><dt id="prek-uninstall--git-dir"><a href="#prek-uninstall--git-dir"><code>--git-dir</code></a> <i>git-dir</i></dt><dd><p>Uninstall Git shims from the <code>hooks</code> subdirectory of the given git directory (<code>&lt;GIT_DIR&gt;/hooks/</code>).</p>
 <p>When this flag is used, <code>prek uninstall</code> bypasses the safety check that normally refuses to modify shims while <code>core.hooksPath</code> is configured outside the repo. It only removes shims from <code>&lt;GIT_DIR&gt;/hooks</code>; Git may still use the configured <code>core.hooksPath</code> until that config changes.</p>
 </dd><dt id="prek-uninstall--help"><a href="#prek-uninstall--help"><code>--help</code></a>, <code>-h</code></dt><dd><p>Display the concise help for this command</p>
-</dd><dt id="prek-uninstall--hook-type"><a href="#prek-uninstall--hook-type"><code>--hook-type</code></a>, <code>-t</code> <i>hook-type</i></dt><dd><p>Which Git shim(s) to uninstall.</p>
-<p>Specifies which Git hook type(s) you want to uninstall shims for. Can be specified multiple times to uninstall shims for multiple hook types.</p>
+</dd><dt id="prek-uninstall--hook-type"><a href="#prek-uninstall--hook-type"><code>--hook-type</code></a>, <code>-t</code> <i>hook-type</i></dt><dd><p>Which Git hook type(s) to uninstall.</p>
+<p>Selects the Git events to uninstall. Can be specified multiple times.</p>
 <p>If not specified, uses <code>default_install_hook_types</code> from the config file, or defaults to <code>pre-commit</code> if that is also not set. Use <code>--all</code> to remove all prek-managed hooks.</p>
 <p>Possible values:</p>
 <ul>

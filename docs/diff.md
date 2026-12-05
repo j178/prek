@@ -45,10 +45,10 @@ For a compatibility-focused command mapping, see [Compatibility with pre-commit]
 
 ### `prek init`
 
-- `prek init` creates a starter `prek.toml` at the Git worktree root and installs the Git hook shim in one command.
+- `prek init` creates a starter `prek.toml` at the Git worktree root and installs the Git hook in one command.
 - `prek init <PATH>` creates the configuration in an existing subdirectory. The path must be inside the current Git worktree.
 - `prek init --format yaml` creates `.pre-commit-config.yaml` instead. Existing configuration files are kept unchanged.
-- `prek init --no-install` creates the configuration without installing Git hook shims.
+- `prek init --no-install` creates the configuration without installing Git hooks.
 
 ### `prek run`
 

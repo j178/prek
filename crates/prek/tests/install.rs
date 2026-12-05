@@ -9,12 +9,17 @@ use prek_consts::env_vars::EnvVars;
 
 mod common;
 
+/// Model an installation made before Git supported config-based hooks.
+fn existing_shim(context: &TestEnv, path: impl AsRef<std::path::Path>) {
+    context.write_executable_file(path, "#!/bin/sh\n# ID: 182c10f181da4464a3eec51b83331688\n");
+}
+
 #[test]
 fn install() {
     let context = TestEnv::new().init_git();
 
     // Install `prek` hook.
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -42,7 +47,7 @@ fn install() {
     // Install `pre-commit` and `post-commit` hook.
     context.write_file(".git/hooks/pre-commit", "#!/bin/sh\necho 'pre-commit'\n");
 
-    cmd_snapshot!(context, context.install().arg("--hook-type").arg("pre-commit").arg("--hook-type").arg("post-commit"), @r#"
+    cmd_snapshot!(context, context.install_shims().arg("--hook-type").arg("pre-commit").arg("--hook-type").arg("post-commit"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -91,7 +96,7 @@ fn install() {
     "#);
 
     // Overwrite existing hooks.
-    cmd_snapshot!(context, context.install().arg("-t").arg("pre-commit").arg("--hook-type").arg("post-commit").arg("--overwrite"), @r#"
+    cmd_snapshot!(context, context.install_shims().arg("-t").arg("pre-commit").arg("--hook-type").arg("post-commit").arg("--overwrite"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -173,7 +178,7 @@ fn install_over_pre_commit() {
 fn install_with_hook_command() {
     let context = TestEnv::new().init_git();
     context
-        .install()
+        .install_shims()
         .args(["--hook-command", "mise exec -- prek"])
         .assert()
         .success();
@@ -233,6 +238,19 @@ fn install_with_invalid_hook_command() {
 fn install_and_uninstall_in_bare_repository() {
     let context = TestEnv::new();
     context.git().run(["init", "--bare"]);
+
+    if context.git().supports_config_hooks() {
+        context.install().assert().success();
+        context.git().run(["hook", "list", "pre-commit"]);
+        context.uninstall().assert().success();
+        context
+            .git()
+            .command()
+            .args(["hook", "list", "pre-commit"])
+            .assert()
+            .code(1);
+        return;
+    }
 
     cmd_snapshot!(context, context.install(), @r#"
     success: true
@@ -304,6 +322,7 @@ fn install_with_local_hooks_path_installs_to_configured_directory() {
         .git()
         .run(["config", "core.hooksPath", "custom-hooks"]);
 
+    existing_shim(&context, "custom-hooks/pre-commit");
     cmd_snapshot!(context, context.install(), @r#"
     success: true
     exit_code: 0
@@ -350,6 +369,7 @@ fn install_with_git_dir_allows_external_hooks_path_set() {
         .assert()
         .success();
 
+    existing_shim(&context, "custom-hooks/pre-commit");
     let mut install = context.install();
     install.env("GIT_CONFIG_GLOBAL", &global_gitconfig);
     cmd_snapshot!(context, install, @"
@@ -405,6 +425,16 @@ fn install_force_uses_repository_hooks_with_external_hooks_path_set() {
     install
         .arg("-f")
         .env("GIT_CONFIG_GLOBAL", &global_gitconfig);
+    if context.git().supports_config_hooks() {
+        install.assert().success();
+        context.git().run(["hook", "list", "pre-commit"]);
+        assert!(!context.child(".git/hooks/pre-commit").exists());
+        assert_eq!(
+            context.read("custom-hooks/pre-commit"),
+            "#!/bin/sh\necho global hook\n"
+        );
+        return;
+    }
     cmd_snapshot!(context, install, @r#"
     success: true
     exit_code: 0
@@ -439,6 +469,12 @@ fn install_refuses_empty_external_hooks_path_set() {
 
     let mut install = context.install();
     install.env("GIT_CONFIG_GLOBAL", &global_gitconfig);
+    if context.git().supports_config_hooks() {
+        install.assert().success();
+        context.git().run(["hook", "list", "pre-commit"]);
+        assert!(!context.child("pre-commit").exists());
+        return;
+    }
     cmd_snapshot!(context, install, @"
     success: false
     exit_code: 2
@@ -465,6 +501,12 @@ fn install_refuses_empty_local_hooks_path_set() {
 
     context.git().run(["config", "core.hooksPath", ""]);
 
+    if context.git().supports_config_hooks() {
+        context.install().assert().success();
+        context.git().run(["hook", "list", "pre-commit"]);
+        assert!(!context.child("pre-commit").exists());
+        return;
+    }
     cmd_snapshot!(context, context.install(), @r#"
     success: false
     exit_code: 2
@@ -481,6 +523,7 @@ fn install_with_dot_hooks_path_installs_to_repo_root() {
 
     context.git().run(["config", "core.hooksPath", "."]);
 
+    existing_shim(&context, "pre-commit");
     context.install().assert().success();
 
     context
@@ -507,6 +550,7 @@ fn install_with_included_local_hooks_path_installs_to_configured_directory() {
         .git()
         .run(["config", "--local", "include.path", "../included-hooks.cfg"]);
 
+    existing_shim(&context, "custom-hooks/pre-commit");
     context.install().assert().success();
 
     context
@@ -550,6 +594,7 @@ fn install_with_worktree_hooks_path_installs_to_configured_directory() -> anyhow
         .assert()
         .success();
 
+    existing_shim(&context, worktree_hooks.join("pre-commit"));
     let mut install = context.install();
     install.current_dir(&worktree);
     install.assert().success();
@@ -574,7 +619,7 @@ fn install_uses_standard_permissions_by_default() {
 
     let context = TestEnv::new().init_git();
 
-    context.install().assert().success();
+    context.install_shims().assert().success();
 
     // Verify hook permissions are 0o755 (standard)
     let hook_path = context.work_dir().join(".git/hooks/pre-commit");
@@ -599,7 +644,7 @@ fn install_uses_group_permissions_for_shared_repository() {
         .git()
         .run(["config", "core.sharedRepository", "group"]);
 
-    context.install().assert().success();
+    context.install_shims().assert().success();
 
     // Verify hook permissions are 0o775 (group-writable)
     let hook_path = context.work_dir().join(".git/hooks/pre-commit");
@@ -623,7 +668,7 @@ fn install_uses_explicit_shared_repository_mode() {
         .git()
         .run(["config", "core.sharedRepository", "0640"]);
 
-    context.install().assert().success();
+    context.install_shims().assert().success();
 
     let hook_path = context.work_dir().join(".git/hooks/pre-commit");
     let metadata = fs_err::metadata(&hook_path).unwrap();
@@ -660,7 +705,7 @@ fn install_with_hooks() -> anyhow::Result<()> {
         .child("hooks")
         .assert(predicates::path::missing());
 
-    cmd_snapshot!(context, context.install().arg("--prepare-hooks"), @r#"
+    cmd_snapshot!(context, context.install_shims().arg("--prepare-hooks"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -711,7 +756,7 @@ fn install_with_legacy_install_hooks_flag_alias() -> anyhow::Result<()> {
         .child("hooks")
         .assert(predicates::path::missing());
 
-    cmd_snapshot!(context, context.install().arg("--install-hooks"), @r#"
+    cmd_snapshot!(context, context.install_shims().arg("--install-hooks"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -730,13 +775,13 @@ fn install_with_existing_legacy_hook() {
     let context = TestEnv::new().init_git();
 
     // Install our hook script first.
-    context.install().assert().success();
+    context.install_shims().assert().success();
 
     // Simulate an existing migrated legacy hook.
     context.write_file(".git/hooks/pre-commit.legacy", "#!/bin/sh\necho 'legacy'\n");
 
     // Without --force, we should stay in migration mode.
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -750,7 +795,7 @@ fn install_with_existing_legacy_hook() {
         .assert(predicates::path::exists());
 
     // The previous --overwrite spelling remains a compatibility alias for --force.
-    cmd_snapshot!(context, context.install().arg("--overwrite"), @r#"
+    cmd_snapshot!(context, context.install_shims().arg("--overwrite"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -859,7 +904,7 @@ fn uninstall() {
     "#);
 
     // Uninstall `pre-commit` hook.
-    context.install().assert().success();
+    context.install_shims().assert().success();
     cmd_snapshot!(context, context.uninstall(), @r#"
     success: true
     exit_code: 0
@@ -884,7 +929,7 @@ fn uninstall() {
     "#);
 
     // Restore previous hook.
-    context.install().assert().success();
+    context.install_shims().assert().success();
     cmd_snapshot!(context, context.uninstall(), @"
     success: true
     exit_code: 0
@@ -897,7 +942,7 @@ fn uninstall() {
 
     // Uninstall multiple hooks.
     context
-        .install()
+        .install_shims()
         .arg("-t")
         .arg("pre-commit")
         .arg("-t")
@@ -923,6 +968,7 @@ fn uninstall_with_local_hooks_path_removes_configured_hook() {
     context
         .git()
         .run(["config", "core.hooksPath", "custom-hooks"]);
+    existing_shim(&context, "custom-hooks/pre-commit");
     context.install().assert().success();
 
     cmd_snapshot!(context, context.uninstall(), @r#"
@@ -972,7 +1018,8 @@ fn uninstall_with_worktree_hooks_path_removes_configured_hook() -> anyhow::Resul
         .assert()
         .success();
 
-    context.install().assert().success();
+    existing_shim(&context, worktree_hooks.join("pre-commit"));
+    context.install_shims().assert().success();
     assert!(
         context.work_dir().join(".git/hooks/pre-commit").exists(),
         "expected hook to remain installed in the main worktree",
@@ -1135,6 +1182,7 @@ fn uninstall_with_dot_hooks_path_removes_root_hook() {
 
     context.git().run(["config", "core.hooksPath", "."]);
 
+    existing_shim(&context, "pre-commit");
     context.install().assert().success();
     context.uninstall().assert().success();
 
@@ -1159,6 +1207,7 @@ fn uninstall_with_included_local_hooks_path_removes_configured_hook() {
         .git()
         .run(["config", "--local", "include.path", "../included-hooks.cfg"]);
 
+    existing_shim(&context, "custom-hooks/pre-commit");
     context.install().assert().success();
     context.uninstall().assert().success();
 
@@ -1174,7 +1223,7 @@ fn uninstall_all_managed_hooks() {
 
     // Install both pre-commit and pre-push hooks.
     context
-        .install()
+        .install_shims()
         .arg("-t")
         .arg("pre-commit")
         .arg("-t")
@@ -1206,7 +1255,7 @@ fn uninstall_remove_legacy_hook() -> anyhow::Result<()> {
     let context = TestEnv::new().init_git();
 
     // Create the `pre-commit` hook.
-    context.install().assert().success();
+    context.install_shims().assert().success();
     // Create the `pre-commit.legacy` file.
     fs_err::copy(
         context.work_dir().join(".git/hooks/pre-commit"),
@@ -1231,7 +1280,7 @@ fn uninstall_remove_legacy_hook() -> anyhow::Result<()> {
         .assert(predicates::path::missing());
 
     // Create a legacy script that is not ours and ensure it is not removed.
-    context.install().assert().success();
+    context.install_shims().assert().success();
     context.write_file(".git/hooks/pre-commit.legacy", "#!/bin/sh\necho 'legacy'\n");
 
     cmd_snapshot!(context, context.uninstall(), @"
@@ -1437,7 +1486,7 @@ fn workspace_install() {
     context.git().add(".");
 
     // Install from root directory.
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1463,16 +1512,16 @@ fn workspace_install() {
     "#);
 
     // Install from a subdirectory.
-    cmd_snapshot!(context, context.install().current_dir(context.work_dir().join("project3")), @r#"
+    cmd_snapshot!(context, context.install_shims().current_dir(context.work_dir().join("project3")), @"
     success: true
     exit_code: 0
     ----- stdout -----
-    Installed Git hook at `../.git/hooks/pre-commit` for workspace `[TEMP_DIR]/project3`
+    Installed Git hook at `[TEMP_DIR]/.git/hooks/pre-commit` for workspace `[TEMP_DIR]/project3`
 
     hint: this hook installed for `[TEMP_DIR]/project3` only; run `prek install` from `[TEMP_DIR]/` to install for the entire repo.
 
     ----- stderr -----
-    "#);
+    ");
 
     snapshot!(context, context.read(".git/hooks/pre-commit"), @r#"
     #!/bin/sh
@@ -1491,7 +1540,7 @@ fn workspace_install() {
     "#);
 
     // Install with selectors
-    cmd_snapshot!(context, context.install().arg("project3/").arg("--skip").arg("project2/"), @r#"
+    cmd_snapshot!(context, context.install_shims().arg("project3/").arg("--skip").arg("project2/"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1517,7 +1566,7 @@ fn workspace_install() {
     "#);
 
     // Invalid selectors
-    cmd_snapshot!(context, context.install().arg(":"), @r"
+    cmd_snapshot!(context, context.install_shims().arg(":"), @r"
     success: false
     exit_code: 2
     ----- stdout -----
@@ -1528,7 +1577,7 @@ fn workspace_install() {
     ");
 
     // SKIP env var is ignored
-    cmd_snapshot!(context, context.install().arg("project3/").env(EnvVars::SKIP, "project5/"), @r#"
+    cmd_snapshot!(context, context.install_shims().arg("project3/").env(EnvVars::SKIP, "project5/"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1562,7 +1611,11 @@ fn workspace_install_selector_with_spaces() {
         .with_workspace(["my project"], "repos: []")
         .init_git();
 
-    context.install().arg("my project/").assert().success();
+    context
+        .install_shims()
+        .arg("my project/")
+        .assert()
+        .success();
 
     snapshot!(context, context.read(".git/hooks/pre-commit"), @r#"
     #!/bin/sh
@@ -1662,7 +1715,7 @@ fn workspace_install_only_root_hook_types() {
         .with_file("project2/.pre-commit-config.yaml", nested_config);
     context.git().add(".");
 
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1705,7 +1758,7 @@ fn workspace_uninstall() {
     context.git().add(".");
 
     // Install first
-    context.install().assert().success();
+    context.install_shims().assert().success();
 
     // Then uninstall
     cmd_snapshot!(context, context.uninstall(), @r"
@@ -1796,7 +1849,7 @@ fn install_invalid_config_warning() {
     "});
 
     // Install should succeed but show a warning about the invalid config.
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
