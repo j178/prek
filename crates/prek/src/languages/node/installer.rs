@@ -6,6 +6,7 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result};
 use asyncband::once::OnceMap;
+use itertools::Itertools;
 use prek_consts::env_vars::EnvVars;
 use rustc_hash::FxBuildHasher;
 use serde::Deserialize;
@@ -171,7 +172,7 @@ impl NodeInstaller {
 
         for &source in policy.search_order() {
             let result = match source {
-                ToolchainSource::Managed => self.find_installed(request),
+                ToolchainSource::Managed => self.find_installed(request).ok(),
                 ToolchainSource::System => self.find_system_node(request).await?,
             };
             if let Some(result) = result {
@@ -195,11 +196,13 @@ impl NodeInstaller {
     }
 
     /// Get the installed version of Node.js.
-    fn find_installed(&self, req: &NodeRequest) -> Option<NodeResult> {
+    fn find_installed(&self, req: &NodeRequest) -> Result<NodeResult> {
         installed_version_dirs::<NodeVersion>(&self.root)
-            .filter(|(version, _)| req.matches(version))
-            .max_by(|(a, _), (b, _)| a.version.cmp(&b.version))
-            .map(|(version, dir)| NodeResult::from_dir(&dir, version))
+            .sorted_unstable_by(|(a, _), (b, _)| a.version.cmp(&b.version))
+            .rev()
+            .find(|(version, _)| req.matches(version))
+            .map(|(version, path)| NodeResult::from_dir(&path, version))
+            .context("No installed node version matches the request")
     }
 
     fn resolve_version(
