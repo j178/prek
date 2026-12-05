@@ -33,8 +33,7 @@ pub(super) async fn registered(event: HookType) -> Result<bool> {
 
 pub(super) async fn install(hooks: &[HookInvocation], printer: Printer) -> Result<()> {
     let events = hooks.iter().map(|hook| hook.hook_type).collect::<Vec<_>>();
-    let common = git::common_dir()?;
-    let file = common.join(REPO_INCLUDE);
+    let hook_config = HookConfig::repository()?;
     // Each checkout can select its own hooks directory through `core.hooksPath`.
     for checkout in worktree::list().await? {
         let hooks_dir = worktree::git_path(&checkout, "hooks").await?;
@@ -47,10 +46,10 @@ pub(super) async fn install(hooks: &[HookInvocation], printer: Printer) -> Resul
                 );
             }
         }
-        check_names(&checkout, &events, &[&file]).await?;
+        check_names(&checkout, &events, &[&hook_config.path]).await?;
     }
 
-    update(HookChanges::Install(hooks)).await?;
+    hook_config.register(hooks).await?;
     for hook in hooks {
         writeln!(
             printer.stdout(),
@@ -63,7 +62,8 @@ pub(super) async fn install(hooks: &[HookInvocation], printer: Printer) -> Resul
 }
 
 pub(super) async fn uninstall(events: &[HookType], printer: Printer) -> Result<()> {
-    for event in update(HookChanges::Uninstall(events)).await? {
+    let hook_config = HookConfig::repository()?;
+    for event in hook_config.unregister(events).await? {
         writeln!(
             printer.stdout(),
             "Unregistered `{}` from this repository",
@@ -117,68 +117,67 @@ async fn check_names(checkout: &Path, events: &[HookType], owned: &[&Path]) -> R
     Ok(())
 }
 
-enum HookChanges<'a> {
-    Install(&'a [HookInvocation]),
-    Uninstall(&'a [HookType]),
+/// Git includes a separate file for prek's hook definitions. Removing its
+/// include leaves other settings in the parent config intact.
+struct HookConfig {
+    parent_config: PathBuf,
+    path: PathBuf,
 }
 
-impl HookChanges<'_> {
-    async fn apply(self, file: &Path) -> Result<Vec<HookType>> {
-        let mut changed = Vec::new();
-        match self {
-            Self::Install(hooks) => {
-                for hook in hooks {
-                    let event = hook.hook_type;
-                    let section = format!("hook.prek-managed-{event}");
-                    config::set(file, &format!("{section}.event"), event.as_ref()).await?;
-                    // During `git worktree add`, Git may run the source worktree's
-                    // `post-checkout` command in the new worktree.
-                    let command = hook.config_command();
-                    config::set(file, &format!("{section}.command"), command).await?;
-                    changed.push(event);
-                }
-            }
-            Self::Uninstall(events) => {
-                let mut keys = config::keys(file).await?;
-                for &event in events {
-                    let section = format!("hook.prek-managed-{event}");
-                    if keys.remove(format!("{section}.event").as_bytes()) {
-                        config::remove_section(file, &section).await?;
-                        changed.push(event);
-                    }
-                }
-            }
-        }
-        Ok(changed)
-    }
-}
-
-/// Store hook definitions in a separate file. Only the matching `include.path`
-/// belongs to prek in the parent config, so uninstall preserves other settings.
-async fn update(changes: HookChanges<'_>) -> Result<Vec<HookType>> {
-    let parent = git::common_dir()?.join("config");
-    let file = repo_file()?;
-    let include = REPO_INCLUDE.as_ref();
-    let installing = matches!(changes, HookChanges::Install(_));
-    if !installing && !file.try_exists()? {
-        return Ok(Vec::new());
-    }
-    let draft = config::lock(&file, &parent)?;
-    let changed = changes.apply(&draft).await?;
-    if changed.is_empty() {
-        return Ok(changed);
+impl HookConfig {
+    fn repository() -> Result<Self> {
+        Ok(Self {
+            parent_config: git::common_dir()?.join("config"),
+            path: repo_file()?,
+        })
     }
 
-    if !installing && config::keys(&draft).await?.is_empty() {
-        config::remove_include(&parent, include).await?;
-        fs_err::remove_file(file)?;
-    } else {
-        if installing {
-            // Add the include before the rename releases the lock so an uninstall
-            // cannot run between the two writes. Git skips a missing include.
-            config::add_include(&parent, include).await?;
-        }
-        draft.persist(file)?;
+    fn lock(&self) -> Result<tempfile::TempPath> {
+        config::lock(&self.path, &self.parent_config)
     }
-    Ok(changed)
+
+    async fn register(&self, hooks: &[HookInvocation]) -> Result<()> {
+        let draft = self.lock()?;
+        for hook in hooks {
+            let event = hook.hook_type;
+            let section = format!("hook.prek-managed-{event}");
+            config::set(&draft, &format!("{section}.event"), event.as_ref()).await?;
+            // During `git worktree add`, Git may run the source worktree's
+            // `post-checkout` command in the new worktree.
+            let command = hook.config_command();
+            config::set(&draft, &format!("{section}.command"), command).await?;
+        }
+        // Git skips a missing include. Add it before the rename releases the lock
+        // so an uninstall cannot run between the two writes.
+        config::add_include(&self.parent_config, REPO_INCLUDE.as_ref()).await?;
+        draft.persist(&self.path)?;
+        Ok(())
+    }
+
+    async fn unregister(&self, events: &[HookType]) -> Result<Vec<HookType>> {
+        if !self.path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let draft = self.lock()?;
+
+        let mut keys = config::keys(&draft).await?;
+        let mut removed = Vec::new();
+        for &event in events {
+            let section = format!("hook.prek-managed-{event}");
+            if keys.remove(format!("{section}.event").as_bytes()) {
+                config::remove_section(&draft, &section).await?;
+                removed.push(event);
+            }
+        }
+        if removed.is_empty() {
+            return Ok(removed);
+        }
+        if config::keys(&draft).await?.is_empty() {
+            config::remove_include(&self.parent_config, REPO_INCLUDE.as_ref()).await?;
+            fs_err::remove_file(&self.path)?;
+        } else {
+            draft.persist(&self.path)?;
+        }
+        Ok(removed)
+    }
 }
