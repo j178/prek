@@ -8,11 +8,14 @@ case "$TARGET" in
     *-apple-darwin)
         linker_flags="-Clinker=rust-lld -Clinker-flavor=ld64.lld -Clink-arg=--icf=safe"
         ;;
-    aarch64-pc-windows-msvc)
-        # link.exe can corrupt ARM64 PGO profiles.
-        # https://github.com/rust-lang/rust/issues/156675
-        linker="$(cygpath -m "$(rustc --print sysroot)")/lib/rustlib/$TARGET/bin/rust-lld.exe"
-        linker_flags="-Clinker=$linker -Clinker-flavor=lld-link"
+    *-pc-windows-msvc)
+        linker_flags="-Ctarget-feature=+crt-static"
+        if [ "$TARGET" = aarch64-pc-windows-msvc ]; then
+            # link.exe can corrupt ARM64 PGO profiles.
+            # https://github.com/rust-lang/rust/issues/156675
+            linker="$(cygpath -m "$(rustc --print sysroot)")/lib/rustlib/$TARGET/bin/rust-lld.exe"
+            linker_flags="$linker_flags -Clinker=$linker -Clinker-flavor=lld-link"
+        fi
         ;;
     *-linux-*)
         linker_bin="$(rustc --print sysroot)/lib/rustlib/$(rustc --print host-tuple)/bin"
