@@ -4,7 +4,6 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use asyncband::once::OnceMap;
-use itertools::Itertools;
 use prek_consts::env_vars::{EnvVars, EnvVarsRead};
 use reqwest::Url;
 use rustc_hash::FxBuildHasher;
@@ -16,7 +15,9 @@ use crate::checksum::{digest_from_sha256sums, fetch_checksum_with};
 use crate::fs::LockedFile;
 use crate::http::{DownloadChecksumPolicy, download_artifact_with, reqwest_client};
 use crate::languages::ruby::RubyRequest;
-use crate::languages::version::{ToolchainPolicy, ToolchainSource, find_system_executables};
+use crate::languages::version::{
+    ToolchainPolicy, ToolchainSource, find_system_executables, installed_version_dirs,
+};
 use crate::process::Cmd;
 use crate::store::Store;
 
@@ -236,8 +237,12 @@ impl RubyInstaller {
             ));
         };
 
-        let versions = match self.list_remote_versions(platform).await {
-            Ok(v) => v,
+        let version = match self.find_remote_version(request, platform).await {
+            Ok(Some(version)) => version,
+            Ok(None) => anyhow::bail!(ruby_not_found_error(
+                request,
+                &format!("No rv-ruby release found matching: {request}")
+            )),
             Err(e) => {
                 anyhow::bail!(
                     "{}\n\nCaused by:\n  {e}",
@@ -249,43 +254,31 @@ impl RubyInstaller {
             }
         };
 
-        let Some(version) = versions.into_iter().find(|v| request.matches(v)) else {
-            anyhow::bail!(ruby_not_found_error(
-                request,
-                &format!("No rv-ruby release found matching: {request}")
-            ));
-        };
         self.download(store, &version, platform).await
     }
 
     /// Scan `self.root` for previously downloaded Ruby versions.
     fn find_installed(&self, request: &RubyRequest) -> Option<RubyResult> {
-        fs_err::read_dir(&self.root)
-            .ok()?
-            .flatten()
-            .filter(|entry| entry.file_type().is_ok_and(|f| f.is_dir()))
-            .filter_map(|entry| {
-                let version = semver::Version::parse(&entry.file_name().to_string_lossy()).ok()?;
-                match RubyResult::from_managed_dir(&entry.path(), version) {
+        installed_version_dirs::<semver::Version>(&self.root)
+            .filter(|(version, _)| request.matches(version))
+            .filter_map(
+                |(version, path)| match RubyResult::from_managed_dir(&path, version) {
                     Ok(ruby) => Some(ruby),
                     Err(err) => {
-                        trace!(path = %entry.path().display(), %err, "Skipping invalid Ruby installation");
+                        trace!(path = %path.display(), %err, "Skipping invalid Ruby installation");
                         None
                     }
-                }
-            })
-            .sorted_unstable_by(|a, b| b.version.cmp(&a.version)) // descending
-            .find_map(|ruby| {
-                if request.matches(&ruby.version) {
-                    Some(ruby)
-                } else {
-                    None
-                }
-            })
+                },
+            )
+            .max_by(|a, b| a.version.cmp(&b.version))
     }
 
-    /// Fetch available Ruby versions from the rv-ruby GitHub release.
-    async fn list_remote_versions(&self, platform: &str) -> Result<Vec<semver::Version>> {
+    /// Find the newest matching rv-ruby release for this platform.
+    async fn find_remote_version(
+        &self,
+        request: &RubyRequest,
+        platform: &str,
+    ) -> Result<Option<semver::Version>> {
         let (api_url, is_github) = rv_ruby_api_url(&EnvVars);
         let suffix = format!(".{platform}.tar.gz");
 
@@ -303,15 +296,12 @@ impl RubyInstaller {
             .await
             .context("Failed to parse rv-ruby release JSON")?;
 
-        let versions = release
+        Ok(release
             .assets
             .iter()
             .filter_map(|asset| parse_version_from_asset(&asset.name, &suffix))
-            .sorted_unstable()
-            .rev()
-            .collect();
-
-        Ok(versions)
+            .filter(|version| request.matches(version))
+            .max())
     }
 
     /// Download and extract a specific Ruby version from rv-ruby.

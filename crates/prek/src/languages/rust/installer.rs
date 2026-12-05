@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
-use itertools::Itertools;
 use semver::Version;
 use tracing::{debug, trace, warn};
 
@@ -207,8 +206,8 @@ impl<'a> RustInstaller<'a> {
                         let tag = tag.strip_prefix("refs/tags/")?;
                         Version::parse(tag).ok()
                     })
-                    .sorted_unstable_by(|a, b| b.cmp(a))
-                    .find(|version| req.matches(version))
+                    .filter(|version| req.matches(version))
+                    .max()
                     .with_context(|| format!("Version `{req}` not found on remote"))?;
 
                 Ok(version.to_string())

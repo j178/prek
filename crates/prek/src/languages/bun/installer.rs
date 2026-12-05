@@ -6,7 +6,6 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use asyncband::once::OnceMap;
-use itertools::Itertools;
 use prek_consts::env_vars::EnvVars;
 use rustc_hash::FxBuildHasher;
 use target_lexicon::{Architecture, HOST, OperatingSystem, Triple};
@@ -116,7 +115,11 @@ impl BunInstaller {
             anyhow::bail!("No suitable Bun version found for toolchain policy: {policy}");
         }
 
-        let resolved_version = self.resolve_version(request).await?;
+        let resolved_version = self
+            .find_remote_version(request)
+            .await
+            .context("Failed to list remote versions")?
+            .context("Version not found on remote")?;
         trace!(version = %resolved_version, "Downloading bun");
 
         self.download(store, &resolved_version).await
@@ -125,28 +128,14 @@ impl BunInstaller {
     /// Get the installed version of Bun.
     fn find_installed(&self, req: &BunRequest) -> Result<BunResult> {
         installed_version_dirs::<BunVersion>(&self.root)
-            .sorted_unstable_by(|(a, _), (b, _)| a.cmp(b))
-            .rev()
-            .find(|(version, _)| req.matches(version))
+            .filter(|(version, _)| req.matches(version))
+            .max_by(|(a, _), (b, _)| a.cmp(b))
             .map(|(version, path)| BunResult::from_dir(&path, version))
             .context("No installed bun version matches the request")
     }
 
-    async fn resolve_version(&self, req: &BunRequest) -> Result<BunVersion> {
-        // Latest versions come first, so we can find the latest matching version.
-        let versions = self
-            .list_remote_versions()
-            .await
-            .context("Failed to list remote versions")?;
-        let version = versions
-            .into_iter()
-            .find(|version| req.matches(version))
-            .context("Version not found on remote")?;
-        Ok(version)
-    }
-
-    /// List all versions of Bun available on GitHub releases.
-    async fn list_remote_versions(&self) -> Result<Vec<BunVersion>> {
+    /// Find the newest matching Bun release tag.
+    async fn find_remote_version(&self, req: &BunRequest) -> Result<Option<BunVersion>> {
         let output = git::git_cmd()?
             .arg("ls-remote")
             .arg("--tags")
@@ -156,7 +145,7 @@ impl BunInstaller {
             .stdout;
         let output_str = str::from_utf8(&output)?;
 
-        let versions: Vec<BunVersion> = output_str
+        Ok(output_str
             .lines()
             .filter_map(|line| {
                 let reference = line.split('\t').nth(1)?;
@@ -169,10 +158,8 @@ impl BunInstaller {
                 let tag = tag.strip_prefix("bun-v")?;
                 BunVersion::from_str(tag).ok()
             })
-            .sorted_unstable_by(|a, b| b.cmp(a))
-            .collect();
-
-        Ok(versions)
+            .filter(|version| req.matches(version))
+            .max_by(|a, b| a.cmp(b)))
     }
 
     /// Install a specific version of Bun.
