@@ -253,6 +253,10 @@ async fn check_names(
     }
     let data = cmd.check_output(out)?.stdout;
     for (scope, origin, key) in data.split(|&b| b == 0).tuples() {
+        // Git lets users disable an inherited hook by setting its `enabled` key.
+        if key.ends_with(b".enabled") {
+            continue;
+        }
         if local_files.is_none() && !matches!(scope, b"system" | b"global") {
             continue;
         }
