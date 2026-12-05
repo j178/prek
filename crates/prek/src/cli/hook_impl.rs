@@ -29,11 +29,15 @@ pub(crate) async fn hook_impl(
     skips: Vec<String>,
     hook_type: HookType,
     hook_dir: Option<PathBuf>,
+    global_registration: bool,
     skip_on_missing_config: bool,
     script_version: Option<usize>,
     args: Vec<OsString>,
     printer: Printer,
 ) -> Result<ExitStatus> {
+    if global_registration && cli::install::has_active_shim(hook_type)? {
+        return Ok(ExitStatus::Success);
+    }
     let stdin = read_hook_stdin(hook_type).await?;
     let legacy_code = run_legacy(hook_type, hook_dir.as_deref(), &args, &stdin).await?;
 
@@ -46,7 +50,9 @@ pub(crate) async fn hook_impl(
         );
     }
 
-    let allow_missing_config = skip_on_missing_config || EnvVars::PREK_ALLOW_NO_CONFIG.is_set();
+    let allow_missing_config = skip_on_missing_config
+        || (global_registration && config.is_none())
+        || EnvVars::PREK_ALLOW_NO_CONFIG.is_set();
     let show_missing_config_hints = || {
         let hint = Style::new().yellow().bold().style("hint:");
         eprintln!(
@@ -57,10 +63,15 @@ pub(crate) async fn hook_impl(
             "{hint} Reinstall the hook with `{}` to skip prek whenever the configuration is missing.",
             "--allow-missing-config".cyan()
         );
-        if hook_dir.is_some() {
+        if global_registration || hook_dir.is_some() {
+            let scope = if global_registration {
+                "global"
+            } else {
+                "repo"
+            };
             eprintln!(
                 "{hint} Uninstall this hook with `{}`.",
-                format!("prek uninstall --scope repo --hook-type {hook_type}").cyan()
+                format!("prek uninstall --scope {scope} --hook-type {hook_type}").cyan()
             );
         } else {
             eprintln!(

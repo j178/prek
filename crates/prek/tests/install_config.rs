@@ -1,11 +1,218 @@
 use std::path::Path;
 
 use assert_cmd::assert::OutputAssertExt;
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use crate::common::{TestEnv, cmd_snapshot};
 
 mod common;
+
+/// A global hook discovers the committing repository or uses a pinned config.
+/// Removing narrower installations restores the inherited command for that event.
+#[test]
+fn global_hook_lifecycle() -> anyhow::Result<()> {
+    let context = TestEnv::new();
+    let outside = context.work_dir().path();
+    let global = context.home_dir().join("gitconfig");
+    let calls = context.home_dir().join("calls");
+    let prek = |cwd: &Path, args: &[&str]| {
+        let mut cmd = context.command();
+        cmd.current_dir(cwd)
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .args(args);
+        cmd
+    };
+    let git = |cwd: &Path, args: &[&str]| {
+        let mut cmd = context.git_at(cwd).command();
+        cmd.env("GIT_CONFIG_GLOBAL", &global).args(args);
+        cmd
+    };
+    let manage = |cwd: &Path, args: &[&str]| {
+        prek(cwd, args).assert().success();
+    };
+    git(outside, &["init", "project"]).assert().success();
+    let project = context.child("project");
+    let mut install = prek(outside, &["install", "--scope", "global"]);
+    if !context.git_at(&project).supports_config_hooks() {
+        install.assert().failure();
+        assert!(!global.exists());
+        return Ok(());
+    }
+    let config = |label: &str| {
+        formatdoc! {r#"
+            [[repos]]
+            repo = "local"
+            [[repos.hooks]]
+            id = "record"
+            name = "record"
+            language = "system"
+            entry = """sh -c 'echo {label} >> "$PREK_HOME/calls"'"""
+            always_run = true
+        "#}
+    };
+    let commit = |cwd: &Path| -> anyhow::Result<String> {
+        git(cwd, &["commit", "--allow-empty", "-qm", "run hooks"])
+            .assert()
+            .success();
+        let ran = fs_err::read_to_string(&calls)?.replace("\r\n", "\n");
+        fs_err::write(&calls, "")?;
+        Ok(ran)
+    };
+    git(outside, &["init", "empty"]).assert().success();
+    let empty = context.child("empty");
+    context.write_file("project/prek.toml", config("project"));
+    context.write_file(
+        "project/nested/prek.toml",
+        indoc! {r#"
+            default_install_hook_types = ["pre-push"]
+            repos = []
+        "#},
+    );
+    fs_err::write(&calls, "")?;
+    install.assert().success();
+    manage(&project.join("nested"), &["install", "--scope", "global"]);
+    git(&project, &["hook", "list", "pre-push"])
+        .assert()
+        .code(1);
+    assert_eq!(commit(&project)?, "project\n");
+    assert_eq!(commit(&empty)?, "");
+
+    context.write_file("personal hooks.toml", config("personal"));
+    let pinned = [
+        "install",
+        "--scope",
+        "global",
+        "--config",
+        "personal hooks.toml",
+    ];
+    manage(outside, &pinned);
+    assert_eq!(commit(&empty)?, "personal\n");
+    assert_eq!(commit(&project)?, "personal\n");
+    manage(&project, &["install"]);
+    assert_eq!(commit(&project)?, "project\n");
+    git(&project, &["worktree", "add", "--detach", "../linked"])
+        .assert()
+        .success();
+    let linked = context.child("linked");
+    manage(
+        &linked,
+        &[
+            "install",
+            "--hook-command",
+            r#"sh -c 'echo linked >> "$PREK_HOME/calls"'"#,
+        ],
+    );
+    assert_eq!(commit(&linked)?, "linked\n");
+    manage(&linked, &["uninstall"]);
+    manage(&project, &["uninstall"]);
+    assert_eq!(commit(&linked)?, "personal\n");
+
+    // A shim installed for an older Git client still owns its event.
+    manage(&project, &["install", "--git-dir", ".git"]);
+    assert_eq!(commit(&project)?, "project\n");
+    fs_err::remove_file(context.child("personal hooks.toml"))?;
+    cmd_snapshot!(context, git(&empty, &["hook", "run", "pre-commit"]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    error: config file not found: `[TEMP_DIR]/personal hooks.toml`
+
+    hint: Run `PREK_ALLOW_NO_CONFIG=1 git ...` to continue without a configuration this time.
+    hint: Reinstall the hook with `--allow-missing-config` to skip prek whenever the configuration is missing.
+    hint: Uninstall this hook with `prek uninstall --scope global --hook-type pre-commit`.
+    ");
+    prek(outside, &pinned)
+        .args(["--hook-type", "pre-commit", "--allow-missing-config"])
+        .assert()
+        .success();
+    assert_eq!(commit(&empty)?, "");
+    manage(outside, &["uninstall", "--scope", "global", "--all"]);
+    git(&empty, &["hook", "list", "pre-commit"])
+        .assert()
+        .code(1);
+    assert_eq!(commit(&project)?, "project\n");
+    Ok(())
+}
+
+/// If ~/.gitconfig appears after an XDG installation, uninstall must still clean
+/// up the original file and preserve the user's own included hook definitions.
+#[test]
+fn global_hook_preserves_user_config() -> anyhow::Result<()> {
+    let context = TestEnv::new();
+    let home = context.home_dir();
+    let xdg = home.join("xdg");
+    let git_dir = xdg.join("git");
+    fs_err::create_dir_all(&git_dir)?;
+    let isolated = |mut cmd: std::process::Command| {
+        cmd.env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_GLOBAL");
+        cmd
+    };
+    isolated(context.git().command())
+        .arg("init")
+        .assert()
+        .success();
+    if !context.git().supports_config_hooks() {
+        return Ok(());
+    }
+    let parent = git_dir.join("config");
+    let original = indoc! {"
+        [include]
+            path = personal.config
+    "};
+    fs_err::write(&parent, original)?;
+    fs_err::write(
+        git_dir.join("personal.config"),
+        indoc! {r#"
+            [hook "prek-managed-commit-msg"]
+                event = commit-msg
+                command = true
+        "#},
+    )?;
+    let install = || {
+        let mut cmd = isolated(context.install());
+        cmd.args(["--scope", "global"]);
+        cmd
+    };
+    let mut conflicting = install();
+    conflicting.args(["--hook-type", "pre-commit", "--hook-type", "commit-msg"]);
+    cmd_snapshot!(context, conflicting, @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Git setting `hook.prek-managed-commit-msg.event` in `file:[HOME]/xdg/git/personal.config` already uses a hook name reserved by prek.
+    ");
+    assert_eq!(fs_err::read_to_string(&parent)?, original);
+    install().assert().success();
+    let user = home.join(".gitconfig");
+    assert!(!user.exists());
+    let user_config = indoc! {"
+        [user]
+            name = Someone
+    "};
+    fs_err::write(&user, user_config)?;
+    isolated(context.uninstall())
+        .args(["--scope", "global", "--all"])
+        .assert()
+        .success();
+    assert_eq!(fs_err::read_to_string(&parent)?, original);
+    assert_eq!(fs_err::read_to_string(user)?, user_config);
+    isolated(context.git().command())
+        .args(["hook", "list", "pre-commit"])
+        .assert()
+        .code(1);
+    isolated(context.git().command())
+        .args(["hook", "run", "commit-msg"])
+        .assert()
+        .success();
+    Ok(())
+}
 
 /// A real commit in another checkout must run one registered launcher and the
 /// existing directory hook. Removing one event must preserve the others and their stdin.
