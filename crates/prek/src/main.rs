@@ -249,16 +249,9 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
                 &store,
                 &CWD,
                 cli.globals.config,
-                args.includes,
-                args.skips,
-                args.hook_types,
-                args.hook_command.as_ref(),
-                args.prepare_hooks,
-                args.force,
-                args.allow_missing_config,
+                args,
                 cli.globals.refresh,
                 printer,
-                args.git_dir.as_deref(),
             )
             .await
         }
@@ -266,8 +259,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
             cli::prepare_hooks(
                 &store,
                 cli.globals.config,
-                args.includes,
-                args.skips,
+                args,
                 cli.globals.refresh,
                 printer,
             )
@@ -410,11 +402,8 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
             UtilCommand::InitTemplateDir(args) => {
                 cli::init_template_dir(
                     &store,
-                    args.directory,
                     cli.globals.config,
-                    args.hook_types,
-                    args.hook_command.as_ref(),
-                    args.no_allow_missing_config,
+                    args,
                     cli.globals.refresh,
                     printer,
                 )
@@ -458,11 +447,8 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
         Command::InitTemplateDir(args) => {
             cli::init_template_dir(
                 &store,
-                args.directory,
                 cli.globals.config,
-                args.hook_types,
-                args.hook_command.as_ref(),
-                args.no_allow_missing_config,
+                args,
                 cli.globals.refresh,
                 printer,
             )
