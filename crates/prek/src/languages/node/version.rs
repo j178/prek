@@ -123,6 +123,7 @@ impl FromStr for NodeVersion {
                 None => (version, Lts::NotLts),
             }
         } else {
+            // TODO: Drop support for cache names without the `v` prefix in a future breaking release.
             // Old caches used `-` for both LTS codenames and prereleases. Node's
             // prereleases have a dotted suffix (`-alpha.X.Y.Z`), while LTS codenames
             // are a single word (`-Iron`). Keep the dotted suffix so `lts` skips alphas.
