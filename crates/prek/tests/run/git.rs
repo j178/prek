@@ -1028,7 +1028,7 @@ fn git_commit_a() {
         .with_file("file.txt", "Hello, world!\n")
         .init_git();
 
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1106,7 +1106,7 @@ fn git_commit_a_currently_fails_when_hook_writes_to_temp_git_index() {
         .with_file("file.txt", "Hello, world!\n")
         .init_git();
 
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----

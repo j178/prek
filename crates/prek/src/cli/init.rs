@@ -6,7 +6,7 @@ use owo_colors::OwoColorize;
 use prek_consts::{PRE_COMMIT_CONFIG_YAML, PREK_TOML};
 
 use crate::cli::sample_config::write_sample_config;
-use crate::cli::{ExitStatus, SampleConfigFormat, install};
+use crate::cli::{ExitStatus, HookTarget, SampleConfigFormat, install};
 use crate::fs::Simplified;
 use crate::git;
 use crate::printer::Printer;
@@ -66,7 +66,7 @@ pub(crate) async fn init(
         false,
         false,
         printer,
-        None,
+        HookTarget::Repository,
     )
     .await
 }

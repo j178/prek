@@ -6,21 +6,28 @@ use crate::common::{TestEnv, cmd_snapshot};
 
 mod common;
 
+fn init_context() -> TestEnv {
+    TestEnv::new().with_filter(
+        r"Installed Git hook at `[^`]+/pre-commit`|Registered `pre-commit` for this repository",
+        "Installed pre-commit hook",
+    )
+}
+
 #[test]
 fn init_defaults_to_git_root() -> anyhow::Result<()> {
-    let context = TestEnv::new().init_git();
+    let context = init_context().init_git();
     let child = context.child("child");
     child.create_dir_all()?;
 
-    cmd_snapshot!(context, context.command().arg("init").current_dir(&child), @r#"
+    cmd_snapshot!(context, context.command().arg("init").current_dir(&child), @"
     success: true
     exit_code: 0
     ----- stdout -----
     Created `[TEMP_DIR]/prek.toml`
-    Installed Git hook at `../.git/hooks/pre-commit`
+    Installed pre-commit hook
 
     ----- stderr -----
-    "#);
+    ");
 
     assert!(context.child(PREK_TOML).is_file());
     assert!(!child.child(PREK_TOML).exists());
@@ -30,21 +37,21 @@ fn init_defaults_to_git_root() -> anyhow::Result<()> {
 
 #[test]
 fn init_child_project_refreshes_parent_workspace() -> anyhow::Result<()> {
-    let context = TestEnv::new().with_config("repos: []\n").init_git();
+    let context = init_context().with_config("repos: []\n").init_git();
     context.list().assert().success();
 
     let child = context.child("child");
     child.create_dir_all()?;
 
-    cmd_snapshot!(context, context.command().arg("init").arg("child"), @r#"
+    cmd_snapshot!(context, context.command().arg("init").arg("child"), @"
     success: true
     exit_code: 0
     ----- stdout -----
     Created `child/prek.toml`
-    Installed Git hook at `.git/hooks/pre-commit`
+    Installed pre-commit hook
 
     ----- stderr -----
-    "#);
+    ");
     assert!(child.child(PREK_TOML).is_file());
 
     cmd_snapshot!(context, context.list(), @r#"
@@ -64,17 +71,17 @@ fn init_child_project_refreshes_parent_workspace() -> anyhow::Result<()> {
 #[test]
 fn init_preserves_existing_config() {
     let config = "repos: []\n";
-    let context = TestEnv::new().with_config(config).init_git();
+    let context = init_context().with_config(config).init_git();
 
-    cmd_snapshot!(context, context.command().arg("init"), @r#"
+    cmd_snapshot!(context, context.command().arg("init"), @"
     success: true
     exit_code: 0
     ----- stdout -----
     Found existing `.pre-commit-config.yaml`; skipping creation
-    Installed Git hook at `.git/hooks/pre-commit`
+    Installed pre-commit hook
 
     ----- stderr -----
-    "#);
+    ");
 
     assert_eq!(context.read(PRE_COMMIT_CONFIG_YAML), config);
     assert!(!context.child(PREK_TOML).exists());
@@ -82,17 +89,17 @@ fn init_preserves_existing_config() {
 
 #[test]
 fn init_can_create_yaml_config() {
-    let context = TestEnv::new().init_git();
+    let context = init_context().init_git();
 
-    cmd_snapshot!(context, context.command().args(["init", "--format", "yaml"]), @r#"
+    cmd_snapshot!(context, context.command().args(["init", "--format", "yaml"]), @"
     success: true
     exit_code: 0
     ----- stdout -----
     Created `.pre-commit-config.yaml`
-    Installed Git hook at `.git/hooks/pre-commit`
+    Installed pre-commit hook
 
     ----- stderr -----
-    "#);
+    ");
 
     assert!(context.child(PRE_COMMIT_CONFIG_YAML).is_file());
     assert!(!context.child(PREK_TOML).exists());
@@ -100,7 +107,7 @@ fn init_can_create_yaml_config() {
 
 #[test]
 fn init_can_skip_hook_installation() {
-    let context = TestEnv::new().init_git();
+    let context = init_context().init_git();
 
     cmd_snapshot!(context, context.command().args(["init", "--no-install"]), @r#"
     success: true
@@ -113,4 +120,10 @@ fn init_can_skip_hook_installation() {
 
     assert!(context.child(PREK_TOML).is_file());
     assert!(!context.child(".git/hooks/pre-commit").exists());
+    context
+        .git()
+        .command()
+        .args(["config", "--get", "hook.prek-managed-pre-commit.event"])
+        .assert()
+        .code(1);
 }

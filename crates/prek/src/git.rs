@@ -417,9 +417,14 @@ where
     Ok(zsplit(&output.stdout)?)
 }
 
+/// Return the directory Git searches for executable hook files.
+pub(crate) fn effective_hooks_dir() -> Result<&'static Path, &'static Error> {
+    Ok(&REPO.as_ref()?.hooks_dir)
+}
+
 /// Return the absolute hooks directory, including any `core.hooksPath` override.
 pub(crate) async fn hooks_dir() -> Result<&'static Path> {
-    let hooks_dir = &REPO.as_ref()?.hooks_dir;
+    let hooks_dir = effective_hooks_dir()?;
     // `core.hooksPath=` is a particularly dangerous case: Git treats it as
     // configured, but resolves `--git-path hooks` to the current directory. If
     // we accepted that value, install/uninstall would write or remove hook

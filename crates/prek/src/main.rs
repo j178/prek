@@ -20,7 +20,8 @@ use tracing_subscriber::{EnvFilter, Layer};
 
 use crate::cleanup::cleanup;
 use crate::cli::{
-    CacheCommand, CacheNamespace, Cli, Command, ExitStatus, GlobalArgs, UtilCommand, UtilNamespace,
+    CacheCommand, CacheNamespace, Cli, Command, ExitStatus, GlobalArgs, HookTarget, UtilCommand,
+    UtilNamespace,
 };
 #[cfg(feature = "self-update")]
 use crate::cli::{SelfCommand, SelfNamespace, SelfUpdateArgs};
@@ -258,7 +259,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
                 args.allow_missing_config,
                 cli.globals.refresh,
                 printer,
-                args.git_dir.as_deref(),
+                HookTarget::from_args(args.git_dir.as_deref()),
             )
             .await
         }
@@ -279,7 +280,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
                 args.hook_types,
                 args.all,
                 printer,
-                args.git_dir.as_deref(),
+                HookTarget::from_args(args.git_dir.as_deref()),
             )
             .await
         }
