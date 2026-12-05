@@ -15,6 +15,9 @@
 - Do not narrate code in comments. Explain invariants and unusual decisions in plain
   language that makes sense to a first-time reader. Be more verbose when clarity
   requires it.
+- A reader should understand the reason for a choice before tracing the code below
+  the comment. Describe the problem and explain how the choice addresses it. Use
+  a concrete example when it helps show what would otherwise go wrong.
 - Fix Clippy findings. If suppression is necessary, prefer a narrow
   `#[expect(...)]` with a reason.
 
