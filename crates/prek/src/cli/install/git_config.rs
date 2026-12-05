@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -5,17 +6,19 @@ use anyhow::{Context, Result, bail};
 use bstr::ByteSlice;
 use itertools::Itertools;
 use owo_colors::OwoColorize;
+use prek_consts::env_vars::EnvVars;
 use tempfile::{Builder, TempPath};
 
 use super::{HookInvocation, HookScope, Shim};
 use crate::cli::HookType;
-use crate::fs::{Simplified, path_from_bytes};
+use crate::fs::{CWD, Simplified, path_from_bytes};
 use crate::git::{self, GitCommandExt};
 use crate::printer::Printer;
 use crate::process::Cmd;
 
 const REPO_INCLUDE: &str = "prek-repo-hooks.config";
 const WORKTREE_INCLUDE: &str = "prek-worktree-hooks.config";
+const GLOBAL_EXTENSION: &str = "prek-hooks.config";
 
 pub(super) fn supported() -> bool {
     git::GIT_VERSION
@@ -25,6 +28,39 @@ pub(super) fn supported() -> bool {
 
 pub(super) fn repo_file() -> Result<PathBuf> {
     Ok(git::common_dir()?.join(REPO_INCLUDE))
+}
+
+/// Follow Git's global write location, including an explicit `GIT_CONFIG_GLOBAL`.
+async fn global_config() -> Result<&'static Path> {
+    static CONFIG: tokio::sync::OnceCell<PathBuf> = tokio::sync::OnceCell::const_new();
+    let path = CONFIG
+        .get_or_try_init(|| async {
+            if let Some(path) = EnvVars::GIT_CONFIG_GLOBAL.os_str() {
+                return Ok::<_, anyhow::Error>(std::path::absolute(path)?);
+            }
+            let out = git::git_cmd()?
+                .args(["var", "GIT_CONFIG_GLOBAL"])
+                .output()
+                .await?;
+            // Git lists the XDG config before ~/.gitconfig. It writes to ~/.gitconfig
+            // unless only the XDG config exists. Keep an existing installation in
+            // its original file if the user later creates a second global config.
+            let paths = out
+                .stdout
+                .lines()
+                .rev()
+                .map(path_from_bytes)
+                .collect::<Result<Vec<_>, _>>()?;
+            let selected = paths
+                .iter()
+                .find(|p| p.with_added_extension(GLOBAL_EXTENSION).is_file())
+                .or_else(|| paths.iter().find(|p| p.exists()))
+                .or_else(|| paths.first())
+                .context("Git did not report a global configuration file")?;
+            Ok(CWD.join(selected))
+        })
+        .await?;
+    Ok(path)
 }
 
 pub(super) async fn registered(file: &Path, event: HookType) -> Result<bool> {
@@ -40,40 +76,21 @@ pub(super) async fn install(
     printer: Printer,
 ) -> Result<()> {
     let events = hooks.iter().map(|hook| hook.hook_type).collect::<Vec<_>>();
-    let common = git::common_dir()?;
-    let repository_file = common.join(REPO_INCLUDE);
-    let roots = match scope {
-        HookScope::Repo => checkouts().await?,
-        HookScope::Worktree => vec![git::root()?.to_owned()],
-    };
-    for checkout in roots {
-        let hooks_dir = git_path(&checkout, &["--git-path", "hooks"]).await?;
-        for event in &events {
-            let path = hooks_dir.join(event.as_ref());
-            if let Some(shim) = Shim::read(&path, true)? {
-                let uninstall = match shim {
-                    Shim::Prek => format!("prek uninstall --scope repo --hook-type {event}"),
-                    Shim::PreCommit => format!("pre-commit uninstall --hook-type {event}"),
-                };
-                bail!(
-                    "Git already runs a shim at `{}`. To register `{event}` for {}, first remove the existing shim with `{uninstall}` in the checkout that owns it.",
-                    path.user_display(),
-                    scope.description()
-                );
+    match scope {
+        HookScope::Global => check_names(&CWD, &events, None).await?,
+        HookScope::Repo => {
+            for checkout in checkouts().await? {
+                check_checkout(&checkout, scope, &events).await?;
             }
         }
-        let private_file = git_path(&checkout, &["--absolute-git-dir"])
-            .await?
-            .join(WORKTREE_INCLUDE);
-        check_names(&checkout, &events, &[&repository_file, &private_file]).await?;
-    }
-
-    if let HookScope::Worktree = scope {
-        enable_worktree_config(common).await?;
+        HookScope::Worktree => {
+            check_checkout(git::root()?, scope, &events).await?;
+            enable_worktree_config(git::common_dir()?).await?;
+        }
     }
     let changes = hooks
         .iter()
-        .map(|hook| (hook.hook_type, Some(hook.config_command())))
+        .map(|hook| (hook.hook_type, Some(hook.config_command(scope))))
         .collect::<Vec<_>>();
     update(scope, &changes).await?;
     for hook in hooks {
@@ -86,6 +103,28 @@ pub(super) async fn install(
         )?;
     }
     Ok(())
+}
+
+async fn check_checkout(checkout: &Path, scope: HookScope, events: &[HookType]) -> Result<()> {
+    let hooks_dir = git_path(checkout, &["--git-path", "hooks"]).await?;
+    for event in events {
+        let path = hooks_dir.join(event.as_ref());
+        if let Some(shim) = Shim::read(&path, true)? {
+            let uninstall = match shim {
+                Shim::Prek => format!("prek uninstall --scope repo --hook-type {event}"),
+                Shim::PreCommit => format!("pre-commit uninstall --hook-type {event}"),
+            };
+            bail!(
+                "Git already runs a shim at `{}`. To register `{event}` for {}, first remove the existing shim with `{uninstall}` in the checkout that owns it.",
+                path.user_display(),
+                scope.description()
+            );
+        }
+    }
+    let private_file = git_path(checkout, &["--absolute-git-dir"])
+        .await?
+        .join(WORKTREE_INCLUDE);
+    check_names(checkout, events, Some((&repo_file()?, &private_file))).await
 }
 
 pub(super) async fn uninstall(
@@ -192,12 +231,17 @@ async fn checkouts() -> Result<Vec<PathBuf>> {
 
 /// Git merges same-named hooks across config files. A user-defined event or command
 /// under one of our names would change what runs for that user's other events.
-async fn check_names(checkout: &Path, events: &[HookType], owned: &[&Path]) -> Result<()> {
+async fn check_names(
+    checkout: &Path,
+    events: &[HookType],
+    local_files: Option<(&Path, &Path)>,
+) -> Result<()> {
     let mut cmd = git_at(checkout)?;
     cmd.args([
         "config",
         "--null",
         "--show-origin",
+        "--show-scope",
         "--name-only",
         "--get-regexp",
         &format!(r"^hook\.prek-managed-({})\.", events.iter().join("|")),
@@ -208,13 +252,23 @@ async fn check_names(checkout: &Path, events: &[HookType], owned: &[&Path]) -> R
         return Ok(());
     }
     let data = cmd.check_output(out)?.stdout;
-    for (origin, key) in data.split(|&b| b == 0).tuples() {
+    for (scope, origin, key) in data.split(|&b| b == 0).tuples() {
+        if local_files.is_none() && !matches!(scope, b"system" | b"global") {
+            continue;
+        }
         if let Some(path) = origin.strip_prefix(b"file:") {
             let path = checkout.join(path_from_bytes(path)?);
-            if owned
-                .iter()
-                .any(|file| same_file::is_same_file(&path, file).unwrap_or(false))
-            {
+            let is_source = |owned: &Path| same_file::is_same_file(&path, owned).unwrap_or(false);
+            if match (scope, local_files) {
+                (b"global", _) => is_source(
+                    &global_config()
+                        .await?
+                        .with_added_extension(GLOBAL_EXTENSION),
+                ),
+                (b"local", Some((repo, _))) => is_source(repo),
+                (b"worktree", Some((_, private))) => is_source(private),
+                _ => false,
+            } {
                 continue;
             }
         }
@@ -250,7 +304,7 @@ async fn value(file: &Path, key: &str, boolean: bool) -> Result<Option<Vec<u8>>>
 
 /// Git's config writer uses the same lock name. Publish every requested event in
 /// one rename so a Git operation cannot see an event with a missing command.
-fn lock_config(file: &Path) -> Result<TempPath> {
+fn lock_config(file: &Path, mode_from: Option<&Path>) -> Result<TempPath> {
     let lock = Builder::new()
         .prefix(file.file_name().context("Missing Git config filename")?)
         .suffix(".lock")
@@ -259,11 +313,8 @@ fn lock_config(file: &Path) -> Result<TempPath> {
         .into_temp_path();
     if file.try_exists()? {
         fs_err::copy(file, &lock)?;
-    } else {
-        fs_err::set_permissions(
-            &lock,
-            fs_err::metadata(git::common_dir()?.join("config"))?.permissions(),
-        )?;
+    } else if let Some(source) = mode_from {
+        fs_err::set_permissions(&lock, fs_err::metadata(source)?.permissions())?;
     }
     Ok(lock)
 }
@@ -288,7 +339,7 @@ async fn enable_worktree_config(common: &Path) -> Result<()> {
     if value(&file, extension, true).await?.as_deref() == Some(b"true") {
         return Ok(());
     }
-    let draft = lock_config(&file)?;
+    let draft = lock_config(&file, None)?;
     if value(&draft, extension, true).await?.as_deref() == Some(b"true") {
         return Ok(());
     }
@@ -305,7 +356,7 @@ async fn enable_worktree_config(common: &Path) -> Result<()> {
         .await?;
     if bare || worktree.is_some() {
         let main = common.join("config.worktree");
-        let main_draft = lock_config(&main)?;
+        let main_draft = lock_config(&main, Some(&file))?;
         if bare {
             config(&main_draft)?
                 .args(["--replace-all", "core.bare", "true"])
@@ -390,9 +441,10 @@ async fn update_event(file: &Path, event: HookType, command: Option<&str>) -> Re
     Ok(true)
 }
 
-async fn remove_include(parent: &Path, include: &str) -> Result<()> {
+async fn remove_include(parent: &Path, include: &OsStr) -> Result<()> {
     let mut cmd = config(parent)?;
-    cmd.args(["--fixed-value", "--unset-all", "include.path", include])
+    cmd.args(["--fixed-value", "--unset-all", "include.path"])
+        .arg(include)
         .check(false);
     let out = cmd.output().await?;
     if out.status.code() != Some(5) {
@@ -402,22 +454,49 @@ async fn remove_include(parent: &Path, include: &str) -> Result<()> {
 }
 
 async fn update(scope: HookScope, changes: &[(HookType, Option<String>)]) -> Result<Vec<HookType>> {
-    // Git copies config.worktree during worktree add. A relative include resolves
-    // in each checkout's private Git directory, so a new checkout starts without overrides.
-    let (dir, parent, include) = match scope {
-        HookScope::Repo => (git::common_dir()?, "config", REPO_INCLUDE),
-        HookScope::Worktree => (git::git_dir()?, "config.worktree", WORKTREE_INCLUDE),
-    };
-    let parent = dir.join(parent);
-    let file = dir.join(include);
-    let installing = changes.iter().any(|(_, cmd)| cmd.is_some());
-    if !installing && !file.try_exists()? {
-        if matches!(scope, HookScope::Worktree) && parent.try_exists()? {
-            remove_include(&parent, include).await?;
+    let (parent, file) = match scope {
+        HookScope::Global => {
+            let parent = global_config().await?;
+            if parent.try_exists()? && !parent.is_file() {
+                bail!(
+                    "Global Git configuration `{}` is not a regular file",
+                    parent.user_display()
+                );
+            }
+            (
+                parent.to_owned(),
+                parent.with_added_extension(GLOBAL_EXTENSION),
+            )
         }
+        HookScope::Repo => (git::common_dir()?.join("config"), repo_file()?),
+        HookScope::Worktree => {
+            let dir = git::git_dir()?;
+            (dir.join("config.worktree"), dir.join(WORKTREE_INCLUDE))
+        }
+    };
+    // Git copies config.worktree during worktree add. Relative includes resolve
+    // against each config file, so a new checkout starts without private overrides.
+    let include = file
+        .file_name()
+        .context("Missing Git hook config filename")?;
+    let installing = changes.iter().any(|(_, cmd)| cmd.is_some());
+    if !installing
+        && !file.try_exists()?
+        && (matches!(scope, HookScope::Repo) || !parent.try_exists()?)
+    {
         return Ok(Vec::new());
     }
-    let draft = lock_config(&file)?;
+    let mode_from = match scope {
+        HookScope::Global => None,
+        HookScope::Repo | HookScope::Worktree => Some(git::common_dir()?.join("config")),
+    };
+    let draft = lock_config(&file, mode_from.as_deref())?;
+    if !installing && !file.try_exists()? {
+        // A copied worktree config or an interrupted install can leave just the
+        // include. Hold the same lock as install while removing it.
+        remove_include(&parent, include).await?;
+        return Ok(Vec::new());
+    }
     let mut changed = Vec::new();
     for (event, command) in changes {
         if update_event(&draft, *event, command.as_deref()).await? {
@@ -440,13 +519,9 @@ async fn update(scope: HookScope, changes: &[(HookType, Option<String>)]) -> Res
     } else {
         if installing {
             config(&parent)?
-                .args([
-                    "--fixed-value",
-                    "--replace-all",
-                    "include.path",
-                    include,
-                    include,
-                ])
+                .args(["--fixed-value", "--replace-all", "include.path"])
+                .arg(include)
+                .arg(include)
                 .output()
                 .await?;
         }

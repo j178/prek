@@ -43,6 +43,7 @@ impl FromStr for HookCommand {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum HookScope {
+    Global,
     Repo,
     Worktree,
 }
@@ -50,6 +51,7 @@ pub(crate) enum HookScope {
 impl HookScope {
     fn description(self) -> &'static str {
         match self {
+            Self::Global => "this user",
             Self::Repo => "this repository",
             Self::Worktree => "this worktree",
         }
@@ -91,11 +93,13 @@ impl<'a> HookTarget<'a> {
     }
 }
 
-// Two installers choosing different backends must check for conflicts and publish
-// their registrations under the same lock. Explicit template directories can be
-// prepared outside a repository.
+// Repository and worktree installers can choose different backends for the same
+// event. Hold the common lock from the conflict check through publication.
 fn lock_installation(target: HookTarget<'_>) -> Result<Option<tempfile::NamedTempFile>> {
-    if matches!(target, HookTarget::Directory(_)) {
+    if matches!(
+        target,
+        HookTarget::Directory(_) | HookTarget::Scoped(HookScope::Global)
+    ) {
         return Ok(None);
     }
     let common = git::common_dir()?;
@@ -192,19 +196,38 @@ pub(crate) async fn install(
     printer: Printer,
     target: HookTarget<'_>,
 ) -> Result<ExitStatus> {
-    let project = match Project::discover(config.as_deref(), project_dir) {
-        Ok(project) => Some(project),
-        Err(err) => {
-            if let WorkspaceError::Config(err) = &err {
-                err.warn_parse_error();
-            }
-            None
+    let global = matches!(target, HookTarget::Scoped(HookScope::Global));
+    let (project, config) = if global {
+        if !git_config::supported() {
+            anyhow::bail!("Global hooks require Git 2.54 or later");
         }
+        if prepare_hooks {
+            git::root().context("Preparing hook environments requires a Git working tree")?;
+        }
+        // A global launcher runs in other repositories. Only an explicit config
+        // may bind it to a path in the installer's current directory.
+        (None, config.map(std::path::absolute).transpose()?)
+    } else {
+        let project = match Project::discover(config.as_deref(), project_dir) {
+            Ok(project) => Some(project),
+            Err(err) => {
+                if let WorkspaceError::Config(err) = &err {
+                    err.warn_parse_error();
+                }
+                None
+            }
+        };
+        (project, config)
     };
-    let hook_types = get_hook_types(hook_types, project.as_ref(), config.as_deref());
+    let hook_types = get_hook_types(hook_types, project.as_ref(), config.as_deref(), target);
 
-    let selectors = if let Some(project) = &project {
-        Some(Selectors::load(&includes, &skips, project.path())?)
+    let selector_root = if global {
+        Some(project_dir)
+    } else {
+        project.as_ref().map(Project::path)
+    };
+    let selectors = if let Some(root) = selector_root {
+        Some(Selectors::load(&includes, &skips, root)?)
     } else if !includes.is_empty() || !skips.is_empty() {
         anyhow::bail!("Cannot use `--include` or `--skip` outside of a git repository");
     } else {
@@ -222,6 +245,7 @@ pub(crate) async fn install(
                 hook_command,
                 allow_missing_config,
                 match target {
+                    HookTarget::Scoped(HookScope::Global) => "prek install --scope global",
                     HookTarget::Scoped(HookScope::Repo) => "prek install --scope repo",
                     HookTarget::Scoped(HookScope::Worktree) => "prek install --scope worktree",
                     HookTarget::Directory(_) => "prek install",
@@ -238,6 +262,10 @@ pub(crate) async fn install(
         HookTarget::Directory(dir) => {
             shims = hooks;
             Some(dir.join("hooks"))
+        }
+        HookTarget::Scoped(HookScope::Global) => {
+            configured = hooks;
+            None
         }
         HookTarget::Scoped(HookScope::Worktree) => {
             git::root()?;
@@ -279,7 +307,7 @@ pub(crate) async fn install(
     if let HookTarget::Scoped(scope) = target
         && !configured.is_empty()
     {
-        if lock.is_none() {
+        if matches!(scope, HookScope::Repo) && lock.is_none() {
             anyhow::bail!("Cannot register hooks in read-only Git configuration");
         }
         git_config::install(scope, &configured, printer).await?;
@@ -341,6 +369,7 @@ fn get_hook_types(
     mut hook_types: Vec<HookType>,
     project: Option<&Project>,
     config: Option<&Path>,
+    target: HookTarget<'_>,
 ) -> Vec<HookType> {
     if !hook_types.is_empty() {
         return hook_types;
@@ -353,9 +382,11 @@ fn get_hook_types(
             .clone()
             .unwrap_or_default()
     } else {
-        let path = config
-            .map(Path::to_path_buf)
-            .or_else(|| Project::find_config(&CWD));
+        let path = match (config, target) {
+            (Some(config), _) => Some(config.to_path_buf()),
+            (None, HookTarget::Scoped(HookScope::Global)) => None,
+            (None, _) => Project::find_config(&CWD),
+        };
         if let Some(path) = path {
             match load_config(&path) {
                 Ok(cfg) => cfg.default_install_hook_types.unwrap_or_default(),
@@ -580,8 +611,12 @@ impl HookInvocation {
         }
     }
 
-    fn config_command(&self) -> String {
-        format!("{} {} --", self.launcher.trim_start(), self.args)
+    fn config_command(&self, scope: HookScope) -> String {
+        let launcher = self.launcher.trim_start();
+        match scope {
+            HookScope::Global => format!("{launcher} {} --global-registration --", self.args),
+            HookScope::Repo | HookScope::Worktree => format!("{launcher} {} --", self.args),
+        }
     }
 }
 
@@ -642,6 +677,11 @@ impl Shim {
     }
 }
 
+/// A global registration cannot inspect every repository at installation time.
+pub(super) fn has_active_shim(event: HookType) -> Result<bool> {
+    Ok(Shim::read(&git::effective_hooks_dir()?.join(event.as_ref()), true)?.is_some())
+}
+
 async fn shim_uninstall_dir() -> Result<PathBuf> {
     if git::has_hooks_path_set().await? && !git::has_repo_hooks_path_set().await? {
         anyhow::bail!(
@@ -670,16 +710,19 @@ pub(crate) async fn uninstall(
     printer: Printer,
     target: HookTarget<'_>,
 ) -> Result<ExitStatus> {
-    let project = Project::discover(config.as_deref(), &CWD).ok();
+    let project = match target {
+        HookTarget::Scoped(HookScope::Global) => None,
+        _ => Project::discover(config.as_deref(), &CWD).ok(),
+    };
     let types: Vec<HookType> = if all {
         HookType::value_variants().to_vec()
     } else {
-        get_hook_types(hook_types, project.as_ref(), config.as_deref())
+        get_hook_types(hook_types, project.as_ref(), config.as_deref(), target)
     };
 
     let lock = lock_installation(target.repository_target().await)?;
-    if let HookTarget::Scoped(HookScope::Worktree) = target {
-        git_config::uninstall(HookScope::Worktree, &types, printer).await?;
+    if let HookTarget::Scoped(scope @ (HookScope::Global | HookScope::Worktree)) = target {
+        git_config::uninstall(scope, &types, printer).await?;
         return Ok(ExitStatus::Success);
     }
     let mut shims = types.clone();

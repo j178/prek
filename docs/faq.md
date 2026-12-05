@@ -85,6 +85,11 @@ prek. To move an event to Git config, run `prek uninstall -t <event>` followed b
 `prek uninstall --all` removes the hooks managed by prek, including installations that use a
 different mechanism for each event.
 
+To enable prek across repositories on Git 2.54 or later, run `prek install --scope global`.
+By default it uses the committing repository's configuration and skips repositories without
+one. Pass `--config` to use one fixed configuration everywhere.
+See [Enable a Global Hook with Git Config](cookbook.md#enable-a-global-hook-with-git-config).
+
 ## How do I install hooks for one worktree?
 
 In a linked worktree, `prek install` installs hooks only for that checkout. In the main checkout,
