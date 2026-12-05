@@ -19,20 +19,13 @@ Replace `check-yaml` with the ID of the failing hook.
 
 ## A hook does not run during Git operations
 
-Confirm that the expected Git shim is installed:
+Run `prek install` and check its output for the installed Git event. On Git 2.54 or later,
+`git hook list --show-scope pre-commit` lists configured hooks and directory hooks for that event.
+For a shim on older Git versions, `git rev-parse --git-path hooks/pre-commit` shows its expected path.
 
-```bash
-prek install
-git config --show-origin --get core.hooksPath
-```
-
-`prek install` defaults to the `pre-commit` shim. Other stages require either
-`default_install_hook_types` in the config or an explicit
-`prek install --hook-type <stage>`. A hook's `stages` setting controls whether it
-is eligible to run, but does not install the corresponding Git shim.
-
-If another tool already owned the hook, check the install output for migration
-mode. prek may be running both its own hook and a preserved `.legacy` hook.
+`prek install` defaults to the `pre-commit` event. Other events require either
+`default_install_hook_types` in the config or an explicit `prek install --hook-type <stage>`.
+A hook's `stages` setting controls which events can invoke it.
 
 ## A hook is skipped or receives no files
 

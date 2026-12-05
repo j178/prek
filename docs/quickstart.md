@@ -43,7 +43,7 @@ From the root of a Git repository without an existing hook configuration, run:
 prek init
 ```
 
-This creates a starter `prek.toml` and installs the `pre-commit` Git shim so
+This creates a starter `prek.toml` and installs the `pre-commit` Git hook so
 Git runs prek when you commit.
 
 !!! note
@@ -111,7 +111,7 @@ hooks = [
 ]
 ```
 
-Because `prek init` installed the Git shim, every `git commit` invokes the
+Because `prek init` installed the Git hook, every `git commit` invokes the
 configured hooks for the files in that commit. Run `prek install` to reinstall
 the shim later, or `prek uninstall` to remove it.
 
