@@ -12,7 +12,7 @@ use same_file::is_same_file;
 use crate::cli::reporter::HookInitReporter;
 use crate::cli::run;
 use crate::cli::run::{SelectorSource, Selectors};
-use crate::cli::{ExitStatus, HookType};
+use crate::cli::{ExitStatus, HookSelectorArgs, HookType, InitTemplateDirArgs, InstallArgs};
 use crate::config::load_config;
 use crate::fs::{CWD, Simplified};
 use crate::git::git_cmd;
@@ -38,21 +38,13 @@ impl FromStr for HookCommand {
     }
 }
 
-#[allow(clippy::fn_params_excessive_bools)]
 pub(crate) async fn install(
     store: &Store,
     project_dir: &Path,
     config: Option<PathBuf>,
-    includes: Vec<String>,
-    skips: Vec<String>,
-    hook_types: Vec<HookType>,
-    hook_command: Option<&HookCommand>,
-    prepare_hooks: bool,
-    force: bool,
-    allow_missing_config: bool,
+    args: InstallArgs,
     refresh: bool,
     printer: Printer,
-    git_dir: Option<&Path>,
 ) -> Result<ExitStatus> {
     // Upstream `pre-commit` deliberately refuses to install whenever
     // `git config core.hooksPath` resolves to a non-empty value. It does not
@@ -72,14 +64,14 @@ pub(crate) async fn install(
     // `--force` deliberately installs into the repository's default hooks
     // directory without touching the shared configured directory. `--git-dir`
     // remains the escape hatch for an explicit target.
-    let has_external_hooks_path = git_dir.is_none()
+    let has_external_hooks_path = args.git_dir.is_none()
         && git::has_hooks_path_set().await?
         && !git::has_repo_hooks_path_set().await?;
 
-    let hooks_path = if let Some(dir) = git_dir {
+    let hooks_path = if let Some(dir) = &args.git_dir {
         dir.join("hooks")
     } else if has_external_hooks_path {
-        if !force {
+        if !args.force {
             anyhow::bail!(
                 concat!(
                     "Refusing to install hooks because `core.hooksPath` is configured outside this repository.\n",
@@ -123,12 +115,13 @@ pub(crate) async fn install(
             None
         }
     };
-    let hook_types = get_hook_types(hook_types, project.as_ref(), config.as_deref());
+    let hook_types = get_hook_types(args.hook_types, project.as_ref(), config.as_deref());
 
     fs_err::create_dir_all(&hooks_path)?;
 
+    let HookSelectorArgs { includes, skips } = &args.selectors;
     let selectors = if let Some(project) = &project {
-        Some(Selectors::load(&includes, &skips, project.path())?)
+        Some(Selectors::load(includes, skips, project.path())?)
     } else if !includes.is_empty() || !skips.is_empty() {
         anyhow::bail!("Cannot use `--include` or `--skip` outside of a git repository");
     } else {
@@ -141,18 +134,18 @@ pub(crate) async fn install(
             config.clone(),
             selectors.as_ref(),
             hook_type,
-            hook_command,
+            args.hook_command.as_ref(),
             &hooks_path,
-            force,
-            allow_missing_config,
+            args.force,
+            args.allow_missing_config,
             hook_mode,
             printer,
         )
         .await?;
     }
 
-    if prepare_hooks {
-        self::prepare_hooks(store, config, includes, skips, refresh, printer).await?;
+    if args.prepare_hooks {
+        prepare_hooks(store, config, args.selectors, refresh, printer).await?;
     }
 
     Ok(ExitStatus::Success)
@@ -161,13 +154,12 @@ pub(crate) async fn install(
 pub(crate) async fn prepare_hooks(
     store: &Store,
     config: Option<PathBuf>,
-    includes: Vec<String>,
-    skips: Vec<String>,
+    args: HookSelectorArgs,
     refresh: bool,
     printer: Printer,
 ) -> Result<ExitStatus> {
     let workspace_root = Workspace::find_root(config.as_deref(), &CWD)?;
-    let selectors = Selectors::load(&includes, &skips, &workspace_root)?;
+    let selectors = Selectors::load(&args.includes, &args.skips, &workspace_root)?;
     let workspace = Workspace::discover(store, workspace_root, config, Some(&selectors), refresh)?;
 
     let reporter = HookInitReporter::new(printer);
@@ -536,30 +528,21 @@ pub(crate) async fn uninstall(
 
 pub(crate) async fn init_template_dir(
     store: &Store,
-    directory: PathBuf,
     config: Option<PathBuf>,
-    hook_types: Vec<HookType>,
-    hook_command: Option<&HookCommand>,
-    requires_config: bool,
+    args: InitTemplateDirArgs,
     refresh: bool,
     printer: Printer,
 ) -> Result<ExitStatus> {
-    install(
-        store,
-        &CWD,
-        config,
-        vec![],
-        vec![],
-        hook_types,
-        hook_command,
-        false,
-        true,
-        !requires_config,
-        refresh,
-        printer,
-        Some(&directory),
-    )
-    .await?;
+    let directory = args.directory;
+    let install_args = InstallArgs {
+        git_dir: Some(directory.clone()),
+        hook_types: args.hook_types,
+        hook_command: args.hook_command,
+        force: true,
+        allow_missing_config: !args.no_allow_missing_config,
+        ..InstallArgs::default()
+    };
+    install(store, &CWD, config, install_args, refresh, printer).await?;
 
     let output = git_cmd()?
         .arg("config")

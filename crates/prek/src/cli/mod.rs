@@ -253,7 +253,7 @@ pub(crate) enum Command {
     /// This command does not install Git shims. To install the Git shims
     /// along with the hook environments in one command, use `prek install --prepare-hooks`.
     #[command(alias = "install-hooks")]
-    PrepareHooks(PrepareHooksArgs),
+    PrepareHooks(HookSelectorArgs),
     /// Run configured hooks.
     Run(Box<RunArgs>),
     /// Run a command in the environment prepared for a configured hook.
@@ -354,39 +354,10 @@ pub(crate) struct ExecArgs {
     pub(crate) command: Vec<OsString>,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub(crate) struct InstallArgs {
-    /// Include the specified hooks or projects.
-    ///
-    /// Supports flexible selector syntax:
-    ///
-    /// - `hook-id`: Run all hooks with the specified ID across all projects
-    ///
-    /// - `project-path/`: Run all hooks from the specified project
-    ///
-    /// - `project-path:hook-id`: Run only the specified hook from the specified project
-    ///
-    /// Can be specified multiple times to select multiple hooks/projects.
-    #[arg(
-        value_name = "HOOK|PROJECT",
-        value_hint = ValueHint::Other,
-        add = ArgValueCompleter::new(selector_completer)
-    )]
-    pub(crate) includes: Vec<String>,
-
-    /// Skip the specified hooks or projects.
-    ///
-    /// Supports flexible selector syntax:
-    ///
-    /// - `hook-id`: Skip all hooks with the specified ID across all projects
-    ///
-    /// - `project-path/`: Skip all hooks from the specified project
-    ///
-    /// - `project-path:hook-id`: Skip only the specified hook from the specified project
-    ///
-    /// Can be specified multiple times. Also accepts `PREK_SKIP` or `SKIP` environment variables (comma-delimited).
-    #[arg(long = "skip", value_name = "HOOK|PROJECT", add = ArgValueCompleter::new(selector_completer))]
-    pub(crate) skips: Vec<String>,
+    #[command(flatten)]
+    pub(crate) selectors: HookSelectorArgs,
 
     /// Force installation and overwrite existing Git shims.
     ///
@@ -438,8 +409,8 @@ pub(crate) struct InstallArgs {
     pub(crate) git_dir: Option<PathBuf>,
 }
 
-#[derive(Debug, Args)]
-pub(crate) struct PrepareHooksArgs {
+#[derive(Debug, Default, Args)]
+pub(crate) struct HookSelectorArgs {
     /// Include the specified hooks or projects.
     ///
     /// Supports flexible selector syntax:
