@@ -88,7 +88,7 @@ prek init [OPTIONS] [PATH]
 
 Install prek Git hooks.
 
-Register new hooks in Git config on Git 2.54 or later. Older Git versions install shims in the effective hooks directory. Reinstalling updates existing hooks in place.
+Register new hooks in Git config on Git 2.54 or later. Older Git versions install repository shims in the effective hooks directory. Existing shims are updated in place. A linked worktree defaults to a private installation, which requires Git 2.54 or later.
 
 The Git hooks installed by this command are determined by `--hook-type` or `default_install_hook_types` in the config file, falling back to `pre-commit` when neither is set.
 
@@ -159,7 +159,13 @@ prek install [OPTIONS] [HOOK|PROJECT]...
 </dd><dt id="prek-install--quiet"><a href="#prek-install--quiet"><code>--quiet</code></a>, <code>-q</code></dt><dd><p>Use quiet output.</p>
 <p>Repeating this option, e.g., <code>-qq</code>, will enable a silent mode in which prek will write no output to stdout.</p>
 <p>May also be set with the <code>PREK_QUIET</code> environment variable.</p></dd><dt id="prek-install--refresh"><a href="#prek-install--refresh"><code>--refresh</code></a></dt><dd><p>Refresh all cached data</p>
-</dd><dt id="prek-install--skip"><a href="#prek-install--skip"><code>--skip</code></a> <i>hook|project</i></dt><dd><p>Skip the specified hooks or projects.</p>
+</dd><dt id="prek-install--scope"><a href="#prek-install--scope"><code>--scope</code></a> <i>scope</i></dt><dd><p>Choose which worktrees will run the installed hooks.</p>
+<p>Defaults to <code>repo</code> in the main checkout and <code>worktree</code> in a linked worktree. A worktree registration overrides a repository registration for the same event.</p>
+<p>Possible values:</p>
+<ul>
+<li><code>repo</code></li>
+<li><code>worktree</code></li>
+</ul></dd><dt id="prek-install--skip"><a href="#prek-install--skip"><code>--skip</code></a> <i>hook|project</i></dt><dd><p>Skip the specified hooks or projects.</p>
 <p>Supports flexible selector syntax:</p>
 <ul>
 <li>
@@ -557,7 +563,13 @@ prek uninstall [OPTIONS]
 </dd><dt id="prek-uninstall--quiet"><a href="#prek-uninstall--quiet"><code>--quiet</code></a>, <code>-q</code></dt><dd><p>Use quiet output.</p>
 <p>Repeating this option, e.g., <code>-qq</code>, will enable a silent mode in which prek will write no output to stdout.</p>
 <p>May also be set with the <code>PREK_QUIET</code> environment variable.</p></dd><dt id="prek-uninstall--refresh"><a href="#prek-uninstall--refresh"><code>--refresh</code></a></dt><dd><p>Refresh all cached data</p>
-</dd><dt id="prek-uninstall--verbose"><a href="#prek-uninstall--verbose"><code>--verbose</code></a>, <code>-v</code></dt><dd><p>Use verbose output</p>
+</dd><dt id="prek-uninstall--scope"><a href="#prek-uninstall--scope"><code>--scope</code></a> <i>scope</i></dt><dd><p>Choose which hook registrations to remove.</p>
+<p>Defaults to <code>repo</code> in the main checkout and <code>worktree</code> in a linked worktree. Removing a worktree registration restores any inherited repository hook.</p>
+<p>Possible values:</p>
+<ul>
+<li><code>repo</code></li>
+<li><code>worktree</code></li>
+</ul></dd><dt id="prek-uninstall--verbose"><a href="#prek-uninstall--verbose"><code>--verbose</code></a>, <code>-v</code></dt><dd><p>Use verbose output</p>
 </dd><dt id="prek-uninstall--version"><a href="#prek-uninstall--version"><code>--version</code></a>, <code>-V</code></dt><dd><p>Display the prek version</p>
 </dd></dl>
 

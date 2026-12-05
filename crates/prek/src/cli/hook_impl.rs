@@ -7,7 +7,7 @@ use std::process::Stdio;
 use anstream::eprintln;
 use anyhow::Result;
 use itertools::Itertools;
-use owo_colors::OwoColorize;
+use owo_colors::{OwoColorize, Style};
 use prek_consts::env_vars::EnvVars;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -41,22 +41,34 @@ pub(crate) async fn hook_impl(
         && script_version != cli::install::CUR_SCRIPT_VERSION
     {
         warn_user!(
-            "The installed Git shim `{hook_type}` is outdated (version: {script_version}, expected: {}). Please reinstall the Git shims with `prek install`.",
+            "The installed Git shim `{hook_type}` is outdated (version: {script_version}, expected: {}). Reinstall it with `prek install --scope repo --hook-type {hook_type}`.",
             cli::install::CUR_SCRIPT_VERSION
         );
     }
 
     let allow_missing_config = skip_on_missing_config || EnvVars::PREK_ALLOW_NO_CONFIG.is_set();
-    let warn_for_no_config = || {
+    let show_missing_config_hints = || {
+        let hint = Style::new().yellow().bold().style("hint:");
         eprintln!(
-            "- To temporarily silence this, run `{}`",
+            "{hint} Run `{}` to continue without a configuration this time.",
             format!("{}=1 git ...", EnvVars::PREK_ALLOW_NO_CONFIG).cyan()
         );
         eprintln!(
-            "- To permanently silence this, install hooks with the `{}` flag",
+            "{hint} Reinstall the hook with `{}` to skip prek whenever the configuration is missing.",
             "--allow-missing-config".cyan()
         );
-        eprintln!("- To uninstall hooks, run `{}`", "prek uninstall".cyan());
+        if hook_dir.is_some() {
+            eprintln!(
+                "{hint} Uninstall this hook with `{}`.",
+                format!("prek uninstall --scope repo --hook-type {hook_type}").cyan()
+            );
+        } else {
+            eprintln!(
+                "{hint} Uninstall a repository hook with `{}` or a worktree hook with `{}`.",
+                format!("prek uninstall --scope repo --hook-type {hook_type}").cyan(),
+                format!("prek uninstall --scope worktree --hook-type {hook_type}").cyan()
+            );
+        }
     };
 
     // Check if there is config file
@@ -66,11 +78,11 @@ pub(crate) async fn hook_impl(
                 Ok(legacy_code.into())
             } else {
                 eprintln!(
-                    "{}: config file not found: `{}`",
+                    "{}: config file not found: `{}`\n",
                     "error".red().bold(),
                     config.display().cyan()
                 );
-                warn_for_no_config();
+                show_missing_config_hints();
 
                 Ok(ExitStatus::Failure)
             };
@@ -87,7 +99,7 @@ pub(crate) async fn hook_impl(
                     Ok(legacy_code.into())
                 } else {
                     eprintln!("{}: {e}", "error".red().bold());
-                    warn_for_no_config();
+                    show_missing_config_hints();
 
                     Ok(ExitStatus::Failure)
                 };
@@ -179,7 +191,7 @@ async fn run_legacy(
     if EnvVars::PREK_RUNNING_LEGACY.is_set() {
         anyhow::bail!(
             "prek's Git shim is installed in migration mode\n\
-            run `prek install -f --hook-type {hook_type}` to reinstall the shim"
+            run `prek install --scope repo --force --hook-type {hook_type}` to reinstall the shim"
         );
     }
 
