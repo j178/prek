@@ -134,6 +134,8 @@ async fn cabal_install(
         command.arg("--project-dir").arg(project_dir);
     }
     command
+        // Cabal's default symlinks can point into a store on a different machine.
+        .arg("--install-method=copy")
         .arg("--installdir")
         .arg(bin_dir)
         .args(targets)
