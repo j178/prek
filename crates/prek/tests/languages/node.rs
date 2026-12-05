@@ -171,7 +171,7 @@ fn language_version() -> anyhow::Result<()> {
         "Expected only one node version to be installed, but found: {installed_versions:?}"
     );
     assert!(
-        installed_versions.iter().any(|v| v.starts_with("19")),
+        installed_versions.iter().any(|v| v.starts_with("v19.")),
         "Expected node v19 to be installed, but found: {installed_versions:?}"
     );
 

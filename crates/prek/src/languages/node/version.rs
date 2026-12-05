@@ -87,6 +87,15 @@ impl Display for NodeVersion {
 }
 
 impl NodeVersion {
+    /// The leading `v` distinguishes this layout from older caches. An LTS
+    /// codename follows `@` so that `-` can always belong to the version.
+    pub(super) fn cache_dir_name(&self) -> String {
+        match self.lts.code_name() {
+            Some(name) => format!("v{}@{name}", self.version),
+            None => format!("v{}", self.version),
+        }
+    }
+
     pub fn major(&self) -> u64 {
         self.version.major
     }
@@ -98,6 +107,36 @@ impl NodeVersion {
     }
     pub fn version(&self) -> &semver::Version {
         &self.version
+    }
+}
+
+impl FromStr for NodeVersion {
+    type Err = anyhow::Error;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        let (version, lts) = if let Some(version) = name.strip_prefix('v') {
+            match version.split_once('@') {
+                Some((_, "")) => {
+                    anyhow::bail!("Missing LTS codename in Node cache directory `{name}`")
+                }
+                Some((version, codename)) => (version, Lts::Codename(codename.to_owned())),
+                None => (version, Lts::NotLts),
+            }
+        } else {
+            // Old caches used `-` for both LTS codenames and prereleases. Node's
+            // prereleases have a dotted suffix (`-alpha.X.Y.Z`), while LTS codenames
+            // are a single word (`-Iron`). Keep the dotted suffix so `lts` skips alphas.
+            match name.split_once('-') {
+                Some((version, codename)) if !codename.is_empty() && !codename.contains('.') => {
+                    (version, Lts::Codename(codename.to_owned()))
+                }
+                _ => (name, Lts::NotLts),
+            }
+        };
+        Ok(Self {
+            version: version.parse()?,
+            lts,
+        })
     }
 }
 
@@ -215,11 +254,34 @@ impl NodeRequest {
 
 #[cfg(test)]
 mod tests {
-    use super::{EXTRA_KEY_LTS, NodeRequest};
+    use super::{EXTRA_KEY_LTS, NodeRequest, NodeVersion};
     use crate::config::Language;
     use crate::hook::InstallInfo;
     use std::path::PathBuf;
     use std::str::FromStr;
+
+    /// Both cache layouts must recover the same version and LTS status during an upgrade.
+    #[test]
+    fn node_cache_directory_formats() -> anyhow::Result<()> {
+        for (legacy, current, version, lts) in [
+            ("19.9.0", "v19.9.0", "19.9.0", None),
+            ("20.20.2-Iron", "v20.20.2@Iron", "20.20.2", Some("Iron")),
+            (
+                "27.0.0-alpha.0.0.0",
+                "v27.0.0-alpha.0.0.0",
+                "27.0.0-alpha.0.0.0",
+                None,
+            ),
+        ] {
+            for name in [legacy, current] {
+                let node: NodeVersion = name.parse()?;
+                assert_eq!(node.version.to_string(), version);
+                assert_eq!(node.lts.code_name(), lts);
+                assert_eq!(node.cache_dir_name(), current);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn test_node_request_from_str() {
