@@ -8,7 +8,7 @@ use crate::common::{TestEnv, cmd_snapshot};
 mod common;
 
 /// A global hook discovers the committing repository or uses a pinned config.
-/// Removing narrower installations restores the inherited command for that event.
+/// A repository can disable the event or override its command with a narrower installation.
 #[test]
 fn global_hook_lifecycle() -> anyhow::Result<()> {
     let context = TestEnv::new();
@@ -86,9 +86,19 @@ fn global_hook_lifecycle() -> anyhow::Result<()> {
         "personal hooks.toml",
     ];
     manage(outside, &pinned);
-    assert_eq!(commit(&empty)?, "personal\n");
     assert_eq!(commit(&project)?, "personal\n");
+
+    let enabled = "hook.prek-managed-pre-commit.enabled";
+    git(&project, &["config", "--local", enabled, "false"])
+        .assert()
+        .success();
+    assert_eq!(commit(&project)?, "");
+    assert_eq!(commit(&empty)?, "personal\n");
     manage(&project, &["install"]);
+    assert_eq!(commit(&project)?, "");
+    git(&project, &["config", "--local", "--unset", enabled])
+        .assert()
+        .success();
     assert_eq!(commit(&project)?, "project\n");
     git(&project, &["worktree", "add", "--detach", "../linked"])
         .assert()
