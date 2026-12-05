@@ -68,13 +68,13 @@ fn selectors_completion() -> Result<()> {
     success: true
     exit_code: 0
     ----- stdout -----
-    init	Create a prek configuration and install Git hook shims
-    install	Install prek Git hook shims
+    init	Create a prek configuration and install Git hooks
+    install	Install prek Git hooks
     prepare-hooks	Prepare environments for configured hooks
     run	Run configured hooks
     exec	Run a command in the environment prepared for a configured hook
     list	List configured hooks
-    uninstall	Uninstall prek Git hook shims
+    uninstall	Uninstall prek Git hooks
     validate-config	Validate prek configuration files
     validate-manifest	Validate pre-commit hook manifests (`.pre-commit-hooks.yaml`)
     update	Update configured repositories
