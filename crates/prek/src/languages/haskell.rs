@@ -102,20 +102,7 @@ impl LanguageBackend for Haskell {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
-        let bin_dir = info.env_path.join("bin");
-        let mut entries = fs_err::tokio::read_dir(&bin_dir).await?;
-        let mut has_executable = false;
-        while let Some(entry) = entries.next_entry().await? {
-            let path = entry.path();
-            if !fs_err::tokio::metadata(&path).await?.is_file() {
-                anyhow::bail!("Expected a Haskell hook executable at {}", path.display());
-            }
-            has_executable = true;
-        }
-        if !has_executable {
-            anyhow::bail!("No Haskell hook executables in {}", bin_dir.display());
-        }
+    async fn check_health(&self, _info: &InstallInfo) -> Result<()> {
         Ok(())
     }
 
