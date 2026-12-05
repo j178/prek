@@ -86,20 +86,6 @@ impl Display for NodeVersion {
     }
 }
 
-impl FromStr for NodeVersion {
-    type Err = semver::Error;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        // Split on the first '-' to separate version and codename
-        let (version_part, lts) = match s.split_once('-') {
-            Some((ver, codename)) => (ver, Lts::Codename(codename.to_string())),
-            None => (s, Lts::NotLts),
-        };
-        let version = semver::Version::parse(version_part)?;
-        Ok(NodeVersion { version, lts })
-    }
-}
-
 impl NodeVersion {
     pub fn major(&self) -> u64 {
         self.version.major
@@ -116,7 +102,7 @@ impl NodeVersion {
 }
 
 /// A parsed Node.js version request:
-/// - `node`: Accept any version.
+/// - `node`: Accept any stable version.
 /// - `x.y.z`: Install the specific version of node.
 /// - `x.y`: Install the latest version of node with the same major and minor version.
 /// - `x`: Install the latest version of node with the same major version.
@@ -207,6 +193,9 @@ impl NodeRequest {
 
     pub(crate) fn matches(&self, version: &NodeVersion) -> bool {
         match self {
+            // A semver range can explicitly opt in to a prerelease.
+            NodeRequest::Range(req) => req.matches(version.version()),
+            _ if !version.version.pre.is_empty() => false,
             NodeRequest::Any => true,
             NodeRequest::Major(major) => version.major() == *major,
             NodeRequest::MajorMinor(major, minor) => {
@@ -215,7 +204,6 @@ impl NodeRequest {
             NodeRequest::MajorMinorPatch(major, minor, patch) => {
                 version.major() == *major && version.minor() == *minor && version.patch() == *patch
             }
-            NodeRequest::Range(req) => req.matches(version.version()),
             NodeRequest::Lts => version.lts.code_name().is_some(),
             NodeRequest::CodeName(name) => version
                 .lts
@@ -315,6 +303,17 @@ mod tests {
 
         let request = NodeRequest::Range(semver::VersionReq::parse(">=13.0").unwrap());
         assert!(!request.satisfied_by(&install_info));
+
+        // A hook installed with a prerelease can only be reused when the request admits it.
+        install_info
+            .with_language_version("27.0.0-alpha.0.0.0".parse()?)
+            .with_extra(EXTRA_KEY_LTS, "false");
+        assert!(!NodeRequest::Any.satisfied_by(&install_info));
+        assert!(
+            "=27.0.0-alpha.0.0.0"
+                .parse::<NodeRequest>()?
+                .satisfied_by(&install_info)
+        );
 
         Ok(())
     }

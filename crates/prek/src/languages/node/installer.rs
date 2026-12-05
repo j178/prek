@@ -6,7 +6,6 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result};
 use asyncband::once::OnceMap;
-use itertools::Itertools;
 use prek_consts::env_vars::EnvVars;
 use rustc_hash::FxBuildHasher;
 use serde::Deserialize;
@@ -17,7 +16,7 @@ use crate::checksum::{digest_from_sha256sums, fetch_checksum};
 use crate::fs::{LockedFile, is_executable};
 use crate::http::{download_artifact, reqwest_client};
 use crate::languages::node::NodeRequest;
-use crate::languages::node::version::NodeVersion;
+use crate::languages::node::version::{Lts, NodeVersion};
 use crate::languages::version::{
     ToolchainPolicy, ToolchainSource, find_system_executables, installed_version_dirs,
 };
@@ -48,16 +47,12 @@ static NODE_BINARY_NAME: LazyLock<String> = LazyLock::new(|| {
 });
 
 impl NodeResult {
-    pub(crate) fn from_dir(dir: &Path, version: NodeVersion) -> Self {
-        let node = bin_dir(dir).join("node").with_extension(EXE_EXTENSION);
+    fn from_dir(dir: &Path, version: Arc<NodeVersion>) -> Self {
+        let node = node_executable(dir);
         let npm = bin_dir(dir)
             .join("npm")
             .with_extension(if cfg!(windows) { "cmd" } else { "" });
-        Self {
-            node,
-            npm,
-            version: Arc::new(version),
-        }
+        Self { node, npm, version }
     }
 
     pub(crate) async fn from_executables(node: PathBuf, npm: PathBuf) -> Result<Self> {
@@ -172,7 +167,7 @@ impl NodeInstaller {
 
         for &source in policy.search_order() {
             let result = match source {
-                ToolchainSource::Managed => self.find_installed(request).ok(),
+                ToolchainSource::Managed => self.find_installed(request).await,
                 ToolchainSource::System => self.find_system_node(request).await?,
             };
             if let Some(result) = result {
@@ -192,17 +187,39 @@ impl NodeInstaller {
         let (resolved_version, filename) = Self::resolve_version(request, releases, &HOST)?;
         trace!(version = %resolved_version, "Downloading node");
 
-        self.download(store, &resolved_version, &filename).await
+        self.download(store, resolved_version, &filename).await
     }
 
     /// Get the installed version of Node.js.
-    fn find_installed(&self, req: &NodeRequest) -> Result<NodeResult> {
-        installed_version_dirs::<NodeVersion>(&self.root)
-            .sorted_unstable_by(|(a, _), (b, _)| a.version.cmp(&b.version))
-            .rev()
-            .find(|(version, _)| req.matches(version))
-            .map(|(version, path)| NodeResult::from_dir(&path, version))
-            .context("No installed node version matches the request")
+    async fn find_installed(&self, req: &NodeRequest) -> Option<NodeResult> {
+        let mut newest: Option<NodeResult> = None;
+        for (version, dir) in installed_version_dirs::<semver::Version>(&self.root) {
+            // Managed directories append the LTS codename to the version. A name such
+            // as `26.13.0-Lithium` is also valid semver for a prerelease.
+            let version = if version.pre.is_empty() && version.build.is_empty() {
+                Arc::new(NodeVersion {
+                    version,
+                    lts: Lts::NotLts,
+                })
+            } else {
+                let node = node_executable(&dir);
+                match query_node_version_cached(&node).await {
+                    Ok(version) => version,
+                    Err(err) => {
+                        debug!(%err, path = %node.display(), "Skipping unusable managed node");
+                        continue;
+                    }
+                }
+            };
+            if req.matches(&version)
+                && newest
+                    .as_ref()
+                    .is_none_or(|node| version.version > node.version.version)
+            {
+                newest = Some(NodeResult::from_dir(&dir, version));
+            }
+        }
+        newest
     }
 
     fn resolve_version(
@@ -213,11 +230,6 @@ impl NodeInstaller {
         // Latest versions come first, so we can find the latest matching version.
         for release in releases {
             let version = &release.version;
-            // Only Range requests can name a prerelease, e.g. `=27.0.0-alpha.0.0.0`.
-            // Let `req.matches` check those; reject prereleases for other requests.
-            if !version.version.pre.is_empty() && !matches!(req, NodeRequest::Range(_)) {
-                continue;
-            }
             if !req.matches(version) {
                 continue;
             }
@@ -240,7 +252,7 @@ impl NodeInstaller {
     async fn download(
         &self,
         store: &Store,
-        version: &NodeVersion,
+        version: NodeVersion,
         filename: &str,
     ) -> Result<NodeResult> {
         let url = format!("https://nodejs.org/dist/v{}/{filename}", version.version());
@@ -269,7 +281,7 @@ impl NodeInstaller {
         debug!(extracted = ?extracted.path(), target = %target.display(), "Moving node to target");
         crate::fs::rename_with_retry(extracted.path(), &target).await?;
 
-        Ok(NodeResult::from_dir(&target, version.clone()))
+        Ok(NodeResult::from_dir(&target, Arc::new(version)))
     }
 
     /// Find a suitable system Node.js installation that matches the request.
@@ -342,6 +354,10 @@ impl NodeInstaller {
         );
         Ok(None)
     }
+}
+
+fn node_executable(prefix: &Path) -> PathBuf {
+    bin_dir(prefix).join("node").with_extension(EXE_EXTENSION)
 }
 
 pub(crate) fn bin_dir(prefix: &Path) -> PathBuf {
