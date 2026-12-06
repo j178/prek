@@ -1011,9 +1011,9 @@ fn workspace_hook_impl_no_project_found() {
     error: No prek configuration found in the current directory or parent directories.
 
     hint: If you just added a configuration, rerun your command with the `--refresh` flag to rescan the workspace.
-    - To temporarily silence this, run `PREK_ALLOW_NO_CONFIG=1 git ...`
-    - To permanently silence this, install hooks with the `--allow-missing-config` flag
-    - To uninstall hooks, run `prek uninstall`
+    hint: To retry without a configuration, run `PREK_ALLOW_NO_CONFIG=1 git ...`.
+    hint: Reinstall the hook with `--allow-missing-config` to skip prek whenever the configuration is missing.
+    hint: Uninstall this hook with `prek uninstall --scope repo --hook-type pre-commit`.
     ");
 
     // Commit with `PREK_ALLOW_NO_CONFIG=1`
