@@ -122,15 +122,12 @@ Useful `prek`-specific hook/config fields when editing TOML:
 
 When adopting `prek` in a repository:
 
-1. Check whether the repo already has `.pre-commit-config.yaml` or `.pre-commit-config.yml`.
-2. If it does, usually keep that config and switch the commands from `pre-commit` to `prek`.
-3. If migrating from `pre-commit`, reinstall the Git shims with `prek install -f`.
-4. If it does not, prefer creating `prek.toml` for a fresh setup.
-5. Install `prek`.
-6. Validate the config with `prek validate-config`.
-7. Install the Git shims and prepare hook environments with `prek install --prepare-hooks`.
-8. Run everything once with `prek run --all-files`.
-9. For monorepos, consider nested configs, `.prekignore`, and `orphan: true`.
+1. Keep the existing hook config, such as `.pre-commit-config.yaml` or `.pre-commit-config.yml`. For a new config, prefer `prek.toml`.
+2. Install `prek`. If migrating from `pre-commit`, update project commands to use `prek`.
+3. Validate the chosen file, for example with `prek validate-config .pre-commit-config.yaml` or `prek validate-config prek.toml`.
+4. Install the Git shims and prepare hook environments. To replace existing `pre-commit` shims, run `prek install --force --prepare-hooks`. Otherwise, run `prek install --prepare-hooks`.
+5. Run everything once with `prek run --all-files`.
+6. For monorepos, consider nested configs, `.prekignore`, and `orphan: true`.
 
 If the user explicitly wants maximum upstream portability, stay with `.pre-commit-config.yaml` and avoid `prek`-only keys.
 
@@ -153,7 +150,7 @@ Common install methods:
 - `prek run --all-files`: run hooks across the whole repository
 - `prek run <hook-id>`: run only one hook
 - `prek list`: list discovered hooks and projects
-- `prek validate-config`: validate `prek.toml` or `.pre-commit-config.yaml`
+- `prek validate-config <path>` validates the specified config file
 - `prek update`: update pinned hook revisions
 - `prek util yaml-to-toml`: convert an existing YAML config to `prek.toml`
 - `prek util identify <path>`: inspect file tags when `types`, `types_or`, or `exclude_types` do not match as expected
