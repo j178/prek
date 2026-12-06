@@ -494,14 +494,7 @@ impl HookInvocation {
             (String::new(), command.0.as_str())
         } else {
             let prek = std::env::current_exe()?.simplified_display().to_string();
-            let prek = if prek.contains(['"', '$', '`', '\n'])
-                || prek.contains(r"\\")
-                || prek.ends_with('\\')
-            {
-                shlex::try_quote(&prek)?.into_owned()
-            } else {
-                format!(r#""{prek}""#)
-            };
+            let prek = shlex::try_quote(&prek)?;
             let setup = indoc::formatdoc! {r#"
             PREK={prek}
 

@@ -248,11 +248,19 @@ impl TestEnv {
                 .into_iter()
                 .map(|pattern| (pattern, "[HOME]/".to_string())),
         );
-        filters.extend(
-            Self::path_patterns(assert_cmd::cargo::cargo_bin!("prek"))
-                .into_iter()
-                .map(|pattern| (pattern, "[CURRENT_EXE]".to_string())),
-        );
+
+        // The shim records the executable as a shell word and may resolve symlinks in Cargo's path.
+        let exe = assert_cmd::cargo::cargo_bin!("prek");
+        let canonical = dunce::canonicalize(exe).ok();
+        for path in std::iter::once(exe).chain(canonical.as_deref()) {
+            let path = dunce::simplified(path).to_string_lossy();
+            let quoted = shlex::try_quote(&path).expect("Executable paths cannot contain NUL");
+            filters.push((
+                format!("(?m)^PREK={}$", regex::escape(&quoted)),
+                "PREK=[CURRENT_EXE]".to_string(),
+            ));
+        }
+
         filters.extend(
             INSTA_FILTERS
                 .iter()

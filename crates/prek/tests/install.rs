@@ -34,7 +34,7 @@ fn install() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -64,7 +64,7 @@ fn install() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -85,7 +85,7 @@ fn install() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -114,7 +114,7 @@ fn install() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -129,7 +129,7 @@ fn install() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -303,7 +303,7 @@ fn install_with_git_dir() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -345,7 +345,7 @@ fn install_with_local_hooks_path_installs_to_configured_directory() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -724,7 +724,7 @@ fn install_with_hooks() -> anyhow::Result<()> {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -1322,7 +1322,7 @@ fn init_templatedir() -> anyhow::Result<()> {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -1351,7 +1351,7 @@ fn init_templatedir() -> anyhow::Result<()> {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -1377,7 +1377,7 @@ fn init_templatedir() -> anyhow::Result<()> {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -1411,7 +1411,7 @@ fn util_init_template_dir() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -1501,7 +1501,7 @@ fn workspace_install() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -1529,7 +1529,7 @@ fn workspace_install() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -1555,7 +1555,7 @@ fn workspace_install() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -1593,7 +1593,7 @@ fn workspace_install() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -1623,7 +1623,7 @@ fn workspace_install_selector_with_spaces() {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
@@ -1822,7 +1822,7 @@ fn workspace_init_template_dir() -> anyhow::Result<()> {
     # ID: 182c10f181da4464a3eec51b83331688
 
     HERE="$(cd "$(dirname "$0")" && pwd)"
-    PREK="[CURRENT_EXE]"
+    PREK=[CURRENT_EXE]
 
     # Check if the full path to prek is executable, otherwise fallback to PATH
     if [ ! -x "$PREK" ]; then
