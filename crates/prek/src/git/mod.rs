@@ -134,6 +134,23 @@ pub(crate) fn root() -> Result<&'static Path, &'static Error> {
     REPO.as_ref()?.root.as_deref()
 }
 
+/// Whether the invoking Git hook has a working tree to check.
+pub(crate) async fn has_worktree() -> Result<bool, Error> {
+    let mut cmd = git_cmd()?;
+    if git_work_tree().is_some() {
+        // A bare push can export GIT_DIR=. too. Ask Git with its original
+        // environment before trusting the working tree prek inferred from it.
+        cmd.env_remove(EnvVars::GIT_WORK_TREE);
+    } else if root().is_ok() {
+        return Ok(true);
+    }
+    let output = cmd
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .await?;
+    Ok(output.stdout.trim_ascii() == b"true")
+}
+
 /// Return the absolute Git directory of the current worktree, even after changing directory.
 pub(crate) fn git_dir() -> Result<&'static Path, &'static Error> {
     Ok(&REPO.as_ref()?.git_dir)

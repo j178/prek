@@ -1,15 +1,16 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use bstr::ByteSlice;
 use itertools::Itertools;
 use owo_colors::OwoColorize;
+use prek_consts::env_vars::EnvVars;
 use rustc_hash::FxHashSet;
 
 use super::{HookInvocation, HookScope, Shim};
 use crate::cli::HookType;
-use crate::fs::{Simplified, path_from_bytes};
+use crate::fs::{CWD, Simplified, path_from_bytes};
 use crate::git::{self, config, worktree};
 use crate::printer::Printer;
 
@@ -27,8 +28,46 @@ pub(super) async fn repo_hooks() -> Result<FxHashSet<Vec<u8>>> {
     Ok(config::values(&git::common_dir()?.join("config"), MANAGED_HOOK).await?)
 }
 
-fn config_file(scope: HookScope) -> Result<PathBuf> {
+/// Follow Git's global write location, including an explicit `GIT_CONFIG_GLOBAL`.
+async fn global_config() -> Result<&'static Path> {
+    static CONFIG: tokio::sync::OnceCell<PathBuf> = tokio::sync::OnceCell::const_new();
+    let path = CONFIG
+        .get_or_try_init(|| async {
+            if let Some(path) = EnvVars::GIT_CONFIG_GLOBAL.os_str() {
+                return Ok::<_, anyhow::Error>(std::path::absolute(path)?);
+            }
+            let out = git::git_cmd()?
+                .args(["var", "GIT_CONFIG_GLOBAL"])
+                .output()
+                .await?;
+            // Git lists the XDG config before ~/.gitconfig. It writes to ~/.gitconfig
+            // unless only the XDG config exists. Keep an existing installation in
+            // its original file if the user later creates a second global config.
+            let paths = out
+                .stdout
+                .lines()
+                .rev()
+                .map(path_from_bytes)
+                .collect::<Result<Vec<_>, _>>()?;
+            for path in &paths {
+                if path.is_file() && config::get(path, MANAGED_HOOK).await?.is_some() {
+                    return Ok(CWD.join(path));
+                }
+            }
+            let selected = paths
+                .iter()
+                .find(|p| p.exists())
+                .or_else(|| paths.first())
+                .context("Git did not report a global configuration file")?;
+            Ok(CWD.join(selected))
+        })
+        .await?;
+    Ok(path)
+}
+
+async fn config_file(scope: HookScope) -> Result<PathBuf> {
     match scope {
+        HookScope::Global => Ok(global_config().await?.to_owned()),
         HookScope::Repo => Ok(git::common_dir()?.join("config")),
         HookScope::Worktree => {
             git::root()?;
@@ -45,7 +84,7 @@ pub(super) async fn install(
     invocation: &HookInvocation,
     printer: Printer,
 ) -> Result<()> {
-    let file = config_file(scope)?;
+    let file = config_file(scope).await?;
     let mode_from = if matches!(scope, HookScope::Worktree) {
         let common = git::common_dir()?;
         if !worktree::config_enabled(common).await? {
@@ -62,6 +101,7 @@ pub(super) async fn install(
     // configuration while holding the target file's lock.
     let edit = config::lock(&file, mode_from.as_deref())?;
     match scope {
+        HookScope::Global => check_names(&CWD, events, None).await?,
         HookScope::Repo => {
             // Each checkout can select its own hooks directory through `core.hooksPath`.
             for checkout in worktree::list().await? {
@@ -79,7 +119,7 @@ pub(super) async fn install(
         config::set(
             &edit.draft,
             &format!("{section}.command"),
-            invocation.config_command(event),
+            invocation.config_command(event, scope),
         )
         .await?;
     }
@@ -111,7 +151,7 @@ async fn check_checkout(checkout: &Path, scope: HookScope, events: &[HookType]) 
         }
     }
     let private = worktree::git_path(checkout, "config.worktree").await?;
-    check_names(checkout, events, &private).await
+    check_names(checkout, events, Some(&private)).await
 }
 
 pub(super) async fn uninstall(
@@ -119,7 +159,7 @@ pub(super) async fn uninstall(
     events: &[HookType],
     printer: Printer,
 ) -> Result<()> {
-    let file = config_file(scope)?;
+    let file = config_file(scope).await?;
     if !file.try_exists()? || config::get(&file, MANAGED_HOOK).await?.is_none() {
         return Ok(());
     }
@@ -202,7 +242,11 @@ pub(super) async fn check_shim_install(hooks_dir: &Path, events: &[HookType]) ->
 /// a user-defined `pre-push` event under `prek-managed-pre-commit` would also
 /// run prek's pre-commit command on push. Check each definition's scope and
 /// source file to distinguish prek's own registrations from a name collision.
-async fn check_names(checkout: &Path, events: &[HookType], private_file: &Path) -> Result<()> {
+async fn check_names(
+    checkout: &Path,
+    events: &[HookType],
+    private_file: Option<&Path>,
+) -> Result<()> {
     let pattern = format!(
         r"^(prek\.managedhook|hook\.prek-managed-({})\.[^.]+)$",
         events.iter().join("|")
@@ -221,6 +265,10 @@ async fn check_names(checkout: &Path, events: &[HookType], private_file: &Path) 
         else {
             continue;
         };
+        // A global installation is independent of the repository it runs in.
+        if private_file.is_none() && !matches!(entry.scope, b"system" | b"global") {
+            continue;
+        }
         // An included file has the same scope as its parent. Only trust an
         // ownership marker from the file where prek registers that event.
         if managed.contains(&(entry.scope, entry.origin, event))
@@ -228,9 +276,10 @@ async fn check_names(checkout: &Path, events: &[HookType], private_file: &Path) 
         {
             let path = checkout.join(path_from_bytes(path)?);
             let is_source = |file: &Path| same_file::is_same_file(&path, file).unwrap_or(false);
-            let owned = match entry.scope {
-                b"local" => is_source(&git::common_dir()?.join("config")),
-                b"worktree" => is_source(private_file),
+            let owned = match (entry.scope, private_file) {
+                (b"global", _) => is_source(global_config().await?),
+                (b"local", Some(_)) => is_source(&git::common_dir()?.join("config")),
+                (b"worktree", Some(file)) => is_source(file),
                 _ => false,
             };
             if owned {

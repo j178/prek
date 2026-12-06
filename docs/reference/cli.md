@@ -159,10 +159,11 @@ prek install [OPTIONS] [HOOK|PROJECT]...
 </dd><dt id="prek-install--quiet"><a href="#prek-install--quiet"><code>--quiet</code></a>, <code>-q</code></dt><dd><p>Use quiet output.</p>
 <p>Repeating this option, e.g., <code>-qq</code>, will enable a silent mode in which prek will write no output to stdout.</p>
 <p>May also be set with the <code>PREK_QUIET</code> environment variable.</p></dd><dt id="prek-install--refresh"><a href="#prek-install--refresh"><code>--refresh</code></a></dt><dd><p>Refresh all cached data</p>
-</dd><dt id="prek-install--scope"><a href="#prek-install--scope"><code>--scope</code></a> <i>scope</i></dt><dd><p>Choose which worktrees will run the installed hooks.</p>
-<p>Defaults to <code>repo</code> in the main checkout and <code>worktree</code> in a linked worktree. A worktree registration overrides a repository registration for the same event.</p>
+</dd><dt id="prek-install--scope"><a href="#prek-install--scope"><code>--scope</code></a> <i>scope</i></dt><dd><p>Choose where to register the hooks.</p>
+<p>Defaults to <code>repo</code> in the main checkout and <code>worktree</code> in a linked worktree. Use <code>global</code> to install for every repository on Git 2.54 or later. Without an explicit <code>--config</code>, global hooks discover each repository's config and skip repositories without one. Worktree hooks override repository hooks, which override global hooks for the same event.</p>
 <p>Possible values:</p>
 <ul>
+<li><code>global</code></li>
 <li><code>repo</code></li>
 <li><code>worktree</code></li>
 </ul></dd><dt id="prek-install--skip"><a href="#prek-install--skip"><code>--skip</code></a> <i>hook|project</i></dt><dd><p>Skip the specified hooks or projects.</p>
@@ -564,9 +565,10 @@ prek uninstall [OPTIONS]
 <p>Repeating this option, e.g., <code>-qq</code>, will enable a silent mode in which prek will write no output to stdout.</p>
 <p>May also be set with the <code>PREK_QUIET</code> environment variable.</p></dd><dt id="prek-uninstall--refresh"><a href="#prek-uninstall--refresh"><code>--refresh</code></a></dt><dd><p>Refresh all cached data</p>
 </dd><dt id="prek-uninstall--scope"><a href="#prek-uninstall--scope"><code>--scope</code></a> <i>scope</i></dt><dd><p>Choose which hook registrations to remove.</p>
-<p>Defaults to <code>repo</code> in the main checkout and <code>worktree</code> in a linked worktree. Removing a worktree registration restores any inherited repository hook.</p>
+<p>Defaults to <code>repo</code> in the main checkout and <code>worktree</code> in a linked worktree. Use <code>global</code> to remove a user-wide registration. Removing a repository or worktree registration restores any inherited hook for the same event.</p>
 <p>Possible values:</p>
 <ul>
+<li><code>global</code></li>
 <li><code>repo</code></li>
 <li><code>worktree</code></li>
 </ul></dd><dt id="prek-uninstall--verbose"><a href="#prek-uninstall--verbose"><code>--verbose</code></a>, <code>-v</code></dt><dd><p>Use verbose output</p>

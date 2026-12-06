@@ -162,6 +162,7 @@ impl EnvVars {
     pub const GIT_COMMITTER_DATE: EnvVar<'static> = EnvVar::new("GIT_COMMITTER_DATE");
     pub const GIT_COMMITTER_EMAIL: EnvVar<'static> = EnvVar::new("GIT_COMMITTER_EMAIL");
     pub const GIT_COMMITTER_NAME: EnvVar<'static> = EnvVar::new("GIT_COMMITTER_NAME");
+    pub const GIT_CONFIG_GLOBAL: EnvVar<'static> = EnvVar::new("GIT_CONFIG_GLOBAL");
     pub const GIT_DIR: EnvVar<'static> = EnvVar::new("GIT_DIR");
     pub const GIT_INDEX_FILE: EnvVar<'static> = EnvVar::new("GIT_INDEX_FILE");
     pub const GIT_WORK_TREE: EnvVar<'static> = EnvVar::new("GIT_WORK_TREE");
