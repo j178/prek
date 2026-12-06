@@ -1027,7 +1027,10 @@ pub(crate) struct UpdateArgs {
     /// Do not write changes to the config file, only display what would be changed.
     #[arg(long, help_heading = "Update options")]
     pub(crate) dry_run: bool,
-    /// Exit with status 1 if updates are available.
+    /// Exit with status 1 if updates are available or a pinned commit is unreachable from
+    /// upstream HEAD and tags.
+    ///
+    /// Detecting unreachable commits requires Git 2.45 or newer.
     #[arg(long, help_heading = "Update options")]
     pub(crate) exit_code: bool,
     /// Alias of `--dry-run --exit-code`.
