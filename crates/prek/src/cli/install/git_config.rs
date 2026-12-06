@@ -258,13 +258,17 @@ async fn check_names(
         .map(|entry| (entry.scope, entry.origin, entry.value))
         .collect();
     for entry in entries.iter() {
-        let Some((event, _)) = entry
+        let Some((event, field)) = entry
             .key
             .strip_prefix(b"hook.prek-managed-")
             .and_then(|rest| rest.split_once_str("."))
         else {
             continue;
         };
+        // Git lets users disable an inherited hook by setting its `enabled` key.
+        if field == b"enabled" {
+            continue;
+        }
         // A global installation is independent of the repository it runs in.
         if private_file.is_none() && !matches!(entry.scope, b"system" | b"global") {
             continue;

@@ -41,6 +41,22 @@ A repository or worktree installation takes precedence for the same event, inclu
 an executable prek or pre-commit shim. To see which hooks Git will run in the current
 checkout, use `git hook list --show-scope pre-commit`.
 
+### Disable a global hook in one repository
+
+prek names its configured hooks `prek-managed-<event>`. The following command
+disables prek's `pre-commit` hook in one repository and its linked worktrees.
+
+```bash
+git config --local hook.prek-managed-pre-commit.enabled false
+```
+
+Git honors this setting even after `prek install --scope repo`. Other hooks for
+the same event still run. Remove the override to inherit the setting again.
+
+```bash
+git config --local --unset hook.prek-managed-pre-commit.enabled
+```
+
 ### Remove a global config-based hook
 
 ```bash

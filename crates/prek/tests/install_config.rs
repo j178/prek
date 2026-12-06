@@ -68,7 +68,7 @@ fn global_pre_push_skips_bare_repositories() {
 }
 
 /// A global hook discovers the committing repository or uses a pinned config.
-/// Removing narrower installations restores the inherited command for that event.
+/// A repository can disable the event or override its command with a narrower installation.
 #[test]
 fn global_hook_lifecycle() -> anyhow::Result<()> {
     let context = TestEnv::new();
@@ -151,8 +151,17 @@ fn global_hook_lifecycle() -> anyhow::Result<()> {
     manage(outside, &pinned);
     assert_snapshot!(commit(&project)?, @"personal");
 
+    let enabled = "hook.prek-managed-pre-commit.enabled";
+    git(&project, &["config", "--local", enabled, "false"])
+        .assert()
+        .success();
+    assert_snapshot!(commit(&project)?, @"");
     assert_snapshot!(commit(&empty)?, @"personal");
     manage(&project, &["install"]);
+    assert_snapshot!(commit(&project)?, @"");
+    git(&project, &["config", "--local", "--unset", enabled])
+        .assert()
+        .success();
     assert_snapshot!(commit(&project)?, @"project");
     git(&project, &["worktree", "add", "--detach", "../linked"])
         .assert()
@@ -229,6 +238,8 @@ fn global_hook_preserves_user_config() -> anyhow::Result<()> {
     let original = indoc! {r#"
         [include]
             path = personal.config
+        [hook "prek-managed-pre-commit"]
+            enabled = true
         [hook "prek-managed-pre-push"]
             event = pre-push
             command = true
