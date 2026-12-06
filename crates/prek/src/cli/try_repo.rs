@@ -12,7 +12,7 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Value};
 use crate::cli::run::Selectors;
 use crate::cli::{ExitStatus, RunArgs, RunOptions};
 use crate::config::{self, Stage};
-use crate::git::{self, GitCommandExt, TerminalPrompt};
+use crate::git::{self, GitCommandExt, GitOid, TerminalPrompt};
 use crate::hooks::{BuiltinHooks, MetaHooks};
 use crate::printer::Printer;
 use crate::store::{Store, StoreWriteGuard};
@@ -183,8 +183,8 @@ async fn prepare_repo(
         (source, git::resolve_commit(&path, name).await?)
     } else if name == "HEAD" {
         (repo.to_owned(), remote_head(repo).await?)
-    } else if matches!(name.len(), 40 | 64) && config::looks_like_sha(name) {
-        (repo.to_owned(), name.to_ascii_lowercase())
+    } else if let Some(oid) = GitOid::parse(name) {
+        (repo.to_owned(), oid.as_str().to_ascii_lowercase())
     } else {
         // Cache a moving ref under the commit Git actually checked out.
         let checkout = store.fetch_revision(repo, name, prompt).await?;

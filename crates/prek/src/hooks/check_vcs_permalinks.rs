@@ -7,6 +7,7 @@ use clap::Parser;
 use memchr::memmem;
 use regex::bytes::{Match, Regex};
 
+use crate::git;
 use crate::hook::Hook;
 use crate::hooks::{FileReadCache, HookOutput, parse_hook_args, run_blocking_file_checks};
 
@@ -76,7 +77,7 @@ impl GithubNonPermalinkMatcher {
 }
 
 fn is_probable_commit_hash(reference: &[u8]) -> bool {
-    (4..=64).contains(&reference.len()) && reference.iter().all(u8::is_ascii_hexdigit)
+    (4..=64).contains(&reference.len()) && git::is_hex_revision(reference)
 }
 
 /// Runs the `check-vcs-permalinks` hook.

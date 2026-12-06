@@ -14,7 +14,7 @@ use tracing::{debug, trace};
 
 use crate::cli::update::{CommitPresence, RevisionSelection, SkippedDowngrade, TagTimestamp};
 use crate::fs::LockedFile;
-use crate::git::GitCommandExt;
+use crate::git::{GitCommandExt, GitOid};
 use crate::process::Cmd;
 use crate::store::{REPO_MARKER, Store};
 use crate::{config, git};
@@ -167,7 +167,7 @@ pub(super) async fn resolve_revision_to_commit(
 /// fetching so looking up an unknown SHA never requests it from the remote.
 pub(super) async fn is_commit_present(
     repo: &UpdateRepository<'_>,
-    commit: &str,
+    commit: GitOid<'_>,
 ) -> Result<CommitPresence> {
     if !git_supports_no_lazy_fetch() {
         return Ok(CommitPresence::Unknown);
@@ -178,7 +178,7 @@ pub(super) async fn is_commit_present(
         .arg("--no-lazy-fetch")
         // The difference is empty exactly when HEAD or a current tag reaches the pin.
         .args(["rev-list", "--max-count=1"])
-        .arg(format!("{commit}^{{commit}}"))
+        .arg(format!("{}^{{commit}}", commit.as_str()))
         .args(["--not", "FETCH_HEAD", "--tags", "--"])
         .check(false)
         .output()
@@ -286,8 +286,8 @@ async fn current_tag_metadata<'a>(
         return Some(tag);
     }
 
-    let current_commit = if current_rev.len() == 40 && config::looks_like_sha(current_rev) {
-        Cow::Borrowed(current_rev)
+    let current_commit = if let Some(oid) = GitOid::parse(current_rev) {
+        Cow::Borrowed(oid.as_str())
     } else {
         Cow::Owned(resolve_revision_to_commit(repo, current_rev).await.ok()?)
     };
