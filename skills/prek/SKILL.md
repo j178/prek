@@ -5,7 +5,7 @@ description: Use when setting up or running hooks with prek in any repository. p
 
 # prek
 
-Find the Markdown guides and reference pages in the [documentation index](https://prek.j178.dev/llms.txt).
+For a setup example, see the [Quickstart](https://prek.j178.dev/quickstart/index.md). Find the Markdown guides and reference pages in the [documentation index](https://prek.j178.dev/llms.txt).
 
 ## Default workflow
 
@@ -34,7 +34,7 @@ prek run --all-files
 
 ## Authoring configs
 
-- Pin remote hook repositories with `rev`. For a Ruff configuration using `ruff-check` and `ruff-format`, see the [Quickstart](https://prek.j178.dev/quickstart/index.md).
+- Pin remote hook repositories with `rev`.
 - Use `repo = "local"` for project commands. If the command discovers its own files, set `pass_filenames = false`. For a workspace-wide Rust formatting check using `cargo fmt --all -- --check`, see the [local hook guide](https://prek.j178.dev/local-hooks/index.md).
 - Use `repo = "meta"` to check the configuration with `check-hooks-apply` or `check-useless-excludes`, or to print matching filenames with `identity`.
 
