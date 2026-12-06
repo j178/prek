@@ -1,5 +1,7 @@
+pub(crate) mod config;
 mod files;
 mod remote;
+pub(crate) mod worktree;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -216,20 +218,45 @@ pub(crate) fn git_cmd() -> Result<Cmd, Error> {
     Ok(cmd)
 }
 
+/// Discover the repository from `dir` even when a hook exported its own Git directory.
+fn git_cmd_at(dir: &Path) -> Result<Cmd, Error> {
+    let mut cmd = git_cmd()?;
+    cmd.sanitize_git_repo_env().current_dir(dir);
+    Ok(cmd)
+}
+
+/// Return the directory Git searches for executable hook files.
+pub(crate) fn effective_hooks_dir() -> Result<&'static Path, &'static Error> {
+    Ok(&REPO.as_ref()?.hooks_dir)
+}
+
 /// Return the absolute hooks directory, including any `core.hooksPath` override.
 pub(crate) async fn hooks_dir() -> Result<&'static Path> {
-    let hooks_dir = &REPO.as_ref()?.hooks_dir;
+    let hooks_dir = effective_hooks_dir()?;
     // `core.hooksPath=` is a particularly dangerous case: Git treats it as
     // configured, but resolves `--git-path hooks` to the current directory. If
     // we accepted that value, install/uninstall would write or remove hook
     // shims from the worktree root. Keep the explicit `core.hooksPath=.` case
     // working, but reject the empty-string variant.
-    if hooks_dir.clean() == *crate::fs::CWD && config_value_is_empty(None, "core.hooksPath").await?
+    if hooks_dir.clean() == *crate::fs::CWD
+        && let Some(path) = config::scoped_value(None, "core.hooksPath").await?
+        && path.is_empty()
     {
         Err(Error::InvalidHooksPath(PathBuf::from(".")).into())
     } else {
         Ok(hooks_dir)
     }
+}
+
+/// Whether `core.hooksPath` is configured exclusively outside this repository.
+/// An explicitly empty value still changes where Git looks for hooks.
+pub(crate) async fn has_external_hooks_path() -> Result<bool, Error> {
+    let key = "core.hooksPath";
+    Ok(config::scoped_value(None, key).await?.is_some()
+        && config::scoped_value(Some("--local"), key).await?.is_none()
+        && config::scoped_value(Some("--worktree"), key)
+            .await?
+            .is_none())
 }
 
 impl Repo {
@@ -309,45 +336,6 @@ impl Repo {
         debug!(?state, "Git repository state");
         Ok(state)
     }
-}
-
-async fn config_value(scope: Option<&str>, key: &str) -> Result<Option<Vec<u8>>, Error> {
-    let mut cmd = git_cmd()?;
-    cmd.arg("config").arg("--includes");
-    if let Some(scope) = scope {
-        cmd.arg(scope);
-    }
-    let output = cmd
-        .arg("--null")
-        .arg("--get")
-        .arg(key)
-        .check(false)
-        .output()
-        .await?;
-    Ok(output.status.success().then_some(output.stdout))
-}
-
-async fn has_config_value(scope: Option<&str>, key: &str) -> Result<bool, Error> {
-    // An empty config value still counts as configured and can affect Git's
-    // path resolution, e.g. `core.hooksPath=` makes `--git-path hooks`
-    // resolve to the current directory.
-    Ok(config_value(scope, key).await?.is_some())
-}
-
-async fn config_value_is_empty(scope: Option<&str>, key: &str) -> Result<bool, Error> {
-    Ok(config_value(scope, key)
-        .await?
-        .as_deref()
-        .is_some_and(|value| value.strip_suffix(b"\0").unwrap_or(value).is_empty()))
-}
-
-pub(crate) async fn has_hooks_path_set() -> Result<bool, Error> {
-    has_config_value(None, "core.hooksPath").await
-}
-
-pub(crate) async fn has_repo_hooks_path_set() -> Result<bool, Error> {
-    Ok(has_config_value(Some("--local"), "core.hooksPath").await?
-        || has_config_value(Some("--worktree"), "core.hooksPath").await?)
 }
 
 /// Compute the file mode for a newly created file based on `core.sharedRepository`.

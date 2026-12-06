@@ -88,6 +88,23 @@ impl<'a> TestGit<'a> {
         self
     }
 
+    pub fn supports_config_hooks(&self) -> bool {
+        self.command()
+            .args([
+                "-c",
+                "hook.probe.event=pre-commit",
+                "-c",
+                "hook.probe.command=true",
+                "hook",
+                "list",
+                "pre-commit",
+            ])
+            .output()
+            .expect("Failed to probe Git hook support")
+            .status
+            .success()
+    }
+
     pub fn init(&self) -> &Self {
         self.run(["-c", "init.defaultBranch=master", "init"])
     }
@@ -395,6 +412,13 @@ impl TestEnv {
 
     pub fn install(&self) -> Command {
         self.subcommand("install")
+    }
+
+    /// Install directory hooks even on versions of Git that support configured hooks.
+    pub fn install_shims(&self) -> Command {
+        let mut cmd = self.install();
+        cmd.arg("--git-dir").arg(self.work_dir.join(".git"));
+        cmd
     }
 
     pub fn prepare_hooks(&self) -> Command {

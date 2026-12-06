@@ -25,7 +25,7 @@ fn hook_impl() {
     let mut commit = context.git().command();
     commit.arg("commit").arg("-m").arg("Initial commit");
 
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -112,7 +112,7 @@ fn hook_impl_pre_push() -> anyhow::Result<()> {
     let mut commit = context.git().command();
     commit.arg("commit").arg("-m").arg("Initial commit");
 
-    cmd_snapshot!(context, context.install().arg("--hook-type").arg("pre-push"), @r#"
+    cmd_snapshot!(context, context.install_shims().arg("--hook-type").arg("pre-push"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -409,7 +409,7 @@ fn hook_impl_runs_legacy_hook() {
         .with_file("file.txt", "x")
         .init_git();
 
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -455,7 +455,7 @@ fn hook_impl_pre_push_runs_legacy_and_prek() -> anyhow::Result<()> {
         .init_git();
     context.git().commit("Initial commit");
 
-    cmd_snapshot!(context, context.install().arg("--hook-type").arg("pre-push"), @r#"
+    cmd_snapshot!(context, context.install_shims().arg("--hook-type").arg("pre-push"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -528,7 +528,7 @@ fn run_worktree() {
         .init_git();
     context.git().commit("Initial commit");
 
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -580,7 +580,7 @@ fn git_dir_respected() {
 
     let cwd = context.work_dir();
 
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -687,7 +687,7 @@ fn workspace_hook_in_linked_worktree_keeps_git_index() {
 
     context.git().commit("Initial commit");
 
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -771,7 +771,7 @@ fn workspace_hook_impl_root() {
     context.git().add(".");
 
     // Install from root
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -842,7 +842,7 @@ fn workspace_commit_msg_hook_receives_message_file_for_each_project() {
     context.write_workspace(["template"], config);
     context.git().add(".");
 
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -895,7 +895,7 @@ fn commit_msg_builtin_hook_respects_message_file_filters() {
     "})
         .init_git();
 
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -920,13 +920,10 @@ fn commit_msg_builtin_hook_respects_message_file_filters() {
     ");
 }
 
+/// A shim installed from a subproject runs in that subproject in each worktree.
 #[test]
-fn workspace_hook_impl_subdirectory() {
-    let context = TestEnv::new()
-        .with_filter("[a-f0-9]{7}", "abc1234")
-        .init_git();
-    let cwd = context.work_dir();
-
+fn workspace_hook_uses_subdirectory_in_each_worktree() {
+    let context = TestEnv::new().init_git();
     let config = indoc! {r#"
     repos:
       - repo: local
@@ -940,34 +937,15 @@ fn workspace_hook_impl_subdirectory() {
 
     context.write_workspace(["project2", "project3"], config);
     context.git().add(".");
-
-    // Install from a subdirectory
-    cmd_snapshot!(context, context.install().current_dir(cwd.join("project2")), @r#"
+    context
+        .install_shims()
+        .current_dir(context.child("project2"))
+        .assert()
+        .success();
+    cmd_snapshot!(context, context.git().command().args(["commit", "-qm", "main"]), @"
     success: true
     exit_code: 0
     ----- stdout -----
-    Installed Git hook at `../.git/hooks/pre-commit` for workspace `[TEMP_DIR]/project2`
-
-    hint: this hook installed for `[TEMP_DIR]/project2` only; run `prek install` from `[TEMP_DIR]/` to install for the entire repo.
-
-    ----- stderr -----
-    "#);
-
-    let mut commit = context.git().command();
-    commit
-        .arg("commit")
-        .arg("-m")
-        .arg("Test commit from subdirectory");
-
-    cmd_snapshot!(context, commit, @r"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    [master (root-commit) abc1234] Test commit from subdirectory
-     3 files changed, 24 insertions(+)
-     create mode 100644 .pre-commit-config.yaml
-     create mode 100644 project2/.pre-commit-config.yaml
-     create mode 100644 project3/.pre-commit-config.yaml
 
     ----- stderr -----
     Running in workspace: `[TEMP_DIR]/project2`
@@ -977,64 +955,25 @@ fn workspace_hook_impl_subdirectory() {
 
       cwd: [TEMP_DIR]/project2
     ");
-}
 
-/// Install from a subdirectory, and run commit in another worktree.
-#[test]
-fn workspace_hook_impl_worktree_subdirectory() {
-    let context = TestEnv::new()
-        .with_filter("[a-f0-9]{7}", "abc1234")
-        .init_git();
-    let cwd = context.work_dir();
-
-    let config = indoc! {r#"
-    repos:
-      - repo: local
-        hooks:
-        - id: test-hook
-          name: Test Hook
-          language: python
-          entry: python -c 'import os; print("cwd:", os.getcwd())'
-          verbose: true
-    "#};
-
-    context.write_workspace(["project2", "project3"], config);
-    context.git().add(".").commit("Initial commit");
-
-    // Install from a subdirectory
-    cmd_snapshot!(context, context.install().current_dir(cwd.join("project2")), @r#"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    Installed Git hook at `../.git/hooks/pre-commit` for workspace `[TEMP_DIR]/project2`
-
-    hint: this hook installed for `[TEMP_DIR]/project2` only; run `prek install` from `[TEMP_DIR]/` to install for the entire repo.
-
-    ----- stderr -----
-    "#);
-
-    // Create a new worktree.
-    context.git().run(["worktree", "add", "worktree", "HEAD"]);
-
-    // Modify the config in the main worktree
+    context.git().run(["worktree", "add", "--detach", "linked"]);
+    // Only the linked checkout still has a valid config for this subproject.
     context.write_file("project2/.pre-commit-config.yaml", "");
-
-    let mut commit = context.git_at(context.child("worktree")).command();
-    commit
-        .arg("commit")
-        .arg("-m")
-        .arg("Test commit from subdirectory")
-        .arg("--allow-empty");
-
-    cmd_snapshot!(context, commit, @r"
+    context.write_file("linked/project2/input.txt", "changed");
+    let linked = context.git_at(context.child("linked"));
+    linked.add("project2/input.txt");
+    cmd_snapshot!(context, linked.command().args(["commit", "-qm", "linked"]), @"
     success: true
     exit_code: 0
     ----- stdout -----
-    [detached HEAD abc1234] Test commit from subdirectory
 
     ----- stderr -----
-    Running in workspace: `[TEMP_DIR]/worktree/project2`
-    Test Hook............................................(no files to check)Skipped
+    Running in workspace: `[TEMP_DIR]/linked/project2`
+    Test Hook................................................................Passed
+    - hook id: test-hook
+    - duration: [TIME]
+
+      cwd: [TEMP_DIR]/linked/project2
     ");
 }
 
@@ -1050,7 +989,7 @@ fn workspace_hook_impl_no_project_found() {
     context.git().add(".");
 
     // Install hook that allows missing config
-    cmd_snapshot!(context, context.install(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1161,7 +1100,7 @@ fn hook_impl_does_not_fail_when_no_hooks_match_stage() {
     context.git().add(".");
 
     // Git supplies the stage even when the installed shim names a specific hook.
-    cmd_snapshot!(context, context.install().arg("manual-only"), @r#"
+    cmd_snapshot!(context, context.install_shims().arg("manual-only"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1206,7 +1145,7 @@ fn workspace_hook_impl_with_selectors() {
     context.write_workspace(["project2", "project3"], config);
     context.git().add(".");
 
-    cmd_snapshot!(context, context.install().arg("project2/"), @r#"
+    cmd_snapshot!(context, context.install_shims().arg("project2/"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----

@@ -51,8 +51,8 @@ pub(crate) async fn init(
         anyhow::bail!("Failed to find the initialized configuration");
     };
 
-    // Git has one effective hooks directory for the repository. Installing from the outermost
-    // configured ancestor keeps the shim responsible for every nested project.
+    // Install from the outermost configured ancestor so a commit can run
+    // hooks for every nested project in this workspace.
     install(
         store,
         install_root,
