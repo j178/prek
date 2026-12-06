@@ -8,9 +8,9 @@ use crate::cli::update::repository::{
     is_commit_present, resolve_revision_to_commit, select_best_tag, select_update_revision,
 };
 use crate::cli::update::{
-    CommitPresence, FrozenMismatch, FrozenMismatchAction, FrozenMismatchReason, PinCheck,
-    RepoSource, RepoTarget, RepoUpdate, RepoUsage, ResolvedRepoUpdate, Revision, RevisionSelection,
-    TagFilters, TagTimestamp,
+    FrozenMismatch, FrozenMismatchAction, FrozenMismatchReason, PinCheck, RepoSource, RepoTarget,
+    RepoUpdate, RepoUsage, ResolvedRepoUpdate, Revision, RevisionSelection, TagFilters,
+    TagTimestamp,
 };
 use crate::config::Repo;
 use crate::fs::Simplified;
@@ -152,11 +152,7 @@ async fn check_pinned_revision<'a>(
     };
 
     let rev_tags = get_tags_pointing_at_revision(tag_timestamps, pin.as_str());
-    let current_rev_presence = if rev_tags.is_empty() {
-        is_commit_present(repo, pin).await?
-    } else {
-        CommitPresence::Present
-    };
+    let pin_is_present = !rev_tags.is_empty() || is_commit_present(repo, pin).await?;
     let frozen_refs_to_check = target
         .usages
         .iter()
@@ -186,12 +182,8 @@ async fn check_pinned_revision<'a>(
             };
             let action = match select_best_tag(&rev_tags, current_frozen, true) {
                 Some(replacement) => FrozenMismatchAction::ReplaceWith(replacement.to_string()),
-                None => match current_rev_presence {
-                    CommitPresence::Present => FrozenMismatchAction::Remove,
-                    CommitPresence::Absent | CommitPresence::Unknown => {
-                        FrozenMismatchAction::NoReplacement
-                    }
-                },
+                None if pin_is_present => FrozenMismatchAction::Remove,
+                None => FrozenMismatchAction::NoReplacement,
             };
             Some(FrozenMismatch {
                 project: usage.project,
@@ -207,7 +199,7 @@ async fn check_pinned_revision<'a>(
         .collect();
 
     Ok(PinCheck {
-        missing_commit: current_rev_presence == CommitPresence::Absent,
+        missing_commit: !pin_is_present,
         frozen_mismatches,
     })
 }
