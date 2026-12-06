@@ -14,7 +14,7 @@ use semver::Version;
 use crate::cli::reporter::UpdateReporter;
 use crate::cli::run::Selectors;
 use crate::cli::update::config::write_new_config;
-use crate::cli::update::display::{apply_repo_updates, warn_frozen_mismatches};
+use crate::cli::update::display::{apply_repo_updates, warn_pin_issues};
 use crate::cli::update::source::{collect_repo_sources, evaluate_repo_source};
 use crate::cli::{ExitStatus, RepoTagPattern};
 use crate::concurrency::INTERNAL_CONCURRENCY;
@@ -127,10 +127,16 @@ struct FrozenMismatch<'a> {
     frozen_site: Option<FrozenCommentSite>,
     /// Why the existing frozen reference is stale.
     reason: FrozenMismatchReason,
-    /// Whether the pinned SHA is available in the fetched repository view.
-    current_rev_presence: CommitPresence,
     /// The action to take for this stale comment.
     action: FrozenMismatchAction,
+}
+
+/// Findings for a pinned revision, shared by all config entries using this target.
+#[derive(Default)]
+struct PinCheck<'a> {
+    /// The pinned commit is known to be unreachable from upstream HEAD and tags.
+    missing_commit: bool,
+    frozen_mismatches: Vec<FrozenMismatch<'a>>,
 }
 
 /// The source location of a `# frozen:` comment value within a config line.
@@ -318,8 +324,7 @@ struct ResolvedRepoUpdate<'a> {
     revision: Revision,
     /// A candidate revision that was not selected because it would move backward.
     skipped_downgrade: Option<SkippedDowngrade>,
-    /// Any stale `# frozen:` comments found for this target's usages.
-    frozen_mismatches: Vec<FrozenMismatch<'a>>,
+    pin_check: PinCheck<'a>,
 }
 
 /// The final outcome for one configured `repo + rev + hook set` target.
@@ -354,7 +359,7 @@ type ProjectUpdates<'a> = FxHashMap<ProjectUpdateKey<'a>, Vec<Option<Revision>>>
 
 struct ApplyRepoUpdatesResult {
     failure: bool,
-    has_updates: bool,
+    check_failed: bool,
 }
 
 enum DisplayEventKind {
@@ -395,14 +400,6 @@ struct DisplayEvent<'a> {
     remote_index: usize,
     line_number: usize,
     kind: DisplayEventKind,
-}
-
-struct FrozenWarningEvent<'a> {
-    project: &'a Project,
-    repo: &'a str,
-    current_rev: &'a str,
-    remote_index: usize,
-    mismatch: &'a FrozenMismatch<'a>,
 }
 
 type RepoOccurrences<'a> = FxHashMap<(&'a Path, &'a str), usize>;
@@ -503,7 +500,7 @@ pub(crate) async fn update(
 
     reporter.on_complete();
 
-    warn_frozen_mismatches(&outcomes, printer)?;
+    warn_pin_issues(&outcomes, printer)?;
 
     // Group results by project config file
     let mut project_updates: ProjectUpdates<'_> = FxHashMap::default();
@@ -518,7 +515,7 @@ pub(crate) async fn update(
         }
     }
 
-    if apply_result.failure || (exit_code && apply_result.has_updates) {
+    if apply_result.failure || (exit_code && apply_result.check_failed) {
         return Ok(ExitStatus::Failure);
     }
     Ok(ExitStatus::Success)

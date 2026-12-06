@@ -1,51 +1,61 @@
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet, renderer::DecorStyle};
+use annotate_snippets::{
+    AnnotationKind, Group, Level, Origin, Renderer, Snippet, renderer::DecorStyle,
+};
 use anyhow::Result;
 use itertools::Itertools;
 use owo_colors::OwoColorize;
 
 use crate::cli::update::{
-    ApplyRepoUpdatesResult, CommitPresence, DisplayEvent, DisplayEventKind, DisplayStream,
-    FrozenMismatch, FrozenMismatchAction, FrozenMismatchReason, FrozenWarningEvent, ProjectUpdates,
-    RepoOccurrences, RepoUpdate, Revision,
+    ApplyRepoUpdatesResult, DisplayEvent, DisplayEventKind, DisplayStream, FrozenMismatch,
+    FrozenMismatchAction, FrozenMismatchReason, ProjectUpdates, RepoOccurrences, RepoUpdate,
+    Revision,
 };
 use crate::fs::Simplified;
 use crate::printer::Printer;
 
-/// Emits all frozen-comment warnings before the normal update output.
-pub(super) fn warn_frozen_mismatches(updates: &[RepoUpdate<'_>], printer: Printer) -> Result<()> {
-    let mut warnings = Vec::new();
+/// Emits one warning per affected config entry, in config order.
+pub(super) fn warn_pin_issues(updates: &[RepoUpdate<'_>], printer: Printer) -> Result<()> {
+    let mut warnings = BTreeMap::new();
 
     for update in updates {
         let Ok(resolved) = &update.result else {
             continue;
         };
 
-        for mismatch in &resolved.frozen_mismatches {
-            warnings.push(FrozenWarningEvent {
-                project: mismatch.project,
-                repo: update.target.repo,
-                current_rev: update.target.current_rev,
-                remote_index: mismatch.remote_index,
-                mismatch,
-            });
+        let repo = update.target.repo;
+        let rev = update.target.current_rev;
+        let missing_commit = if resolved.pin_check.missing_commit {
+            Some(format!("pinned commit `{rev}` is not present in the repo"))
+        } else {
+            None
+        };
+        for mismatch in &resolved.pin_check.frozen_mismatches {
+            let mut warning = frozen_mismatch_warning(repo, rev, mismatch);
+            if let Some(note) = &missing_commit {
+                warning = warning.element(Level::NOTE.message(note.clone()));
+            }
+            warnings.insert((mismatch.project.idx(), mismatch.remote_index), warning);
+        }
+        if let Some(message) = missing_commit {
+            for usage in &update.target.usages {
+                warnings
+                    .entry((usage.project.idx(), usage.remote_index))
+                    .or_insert_with(|| {
+                        let path = usage.project.config_file().user_display().to_string();
+                        Level::WARNING
+                            .primary_title(format!("[{repo}] {message}"))
+                            .element(Origin::path(path).line(usage.rev_line_number))
+                    });
+            }
         }
     }
 
-    warnings.sort_by(|a, b| {
-        a.project
-            .idx()
-            .cmp(&b.project.idx())
-            .then_with(|| a.remote_index.cmp(&b.remote_index))
-    });
-
-    for warning in warnings {
-        write!(
-            printer.stderr(),
-            "{}",
-            render_frozen_mismatch_warning(warning.repo, warning.current_rev, warning.mismatch)
-        )?;
+    let renderer = Renderer::styled().decor_style(DecorStyle::Ascii);
+    for warning in warnings.into_values() {
+        writeln!(printer.stderr(), "{}", renderer.render(&[warning]))?;
     }
 
     Ok(())
@@ -206,20 +216,21 @@ pub(super) fn apply_repo_updates<'a>(
     project_updates: &mut ProjectUpdates<'a>,
 ) -> Result<ApplyRepoUpdatesResult> {
     let mut failure = false;
-    let mut has_updates = false;
+    let mut check_failed = false;
     let mut display_events = Vec::new();
 
     for update in updates {
         match update.result {
             Ok(resolved) => {
                 let is_changed = update.target.current_rev != resolved.revision.rev;
-                let has_frozen_updates = resolved.frozen_mismatches.iter().any(|mismatch| {
+                let pin = &resolved.pin_check;
+                let has_frozen_updates = pin.frozen_mismatches.iter().any(|mismatch| {
                     !matches!(mismatch.action, FrozenMismatchAction::NoReplacement)
                 });
-                let has_frozen_notice = !resolved.frozen_mismatches.is_empty();
+                let has_pin_warning = pin.missing_commit || !pin.frozen_mismatches.is_empty();
                 let has_skip_notice = resolved.skipped_downgrade.is_some();
 
-                has_updates |= is_changed || has_frozen_updates;
+                check_failed |= is_changed || has_frozen_updates || pin.missing_commit;
 
                 if is_changed {
                     for usage in &update.target.usages {
@@ -263,7 +274,7 @@ pub(super) fn apply_repo_updates<'a>(
                         }
                     }
 
-                    for mismatch in &resolved.frozen_mismatches {
+                    for mismatch in &pin.frozen_mismatches {
                         match &mismatch.action {
                             FrozenMismatchAction::ReplaceWith(replacement) => {
                                 display_events.push(DisplayEvent {
@@ -315,7 +326,7 @@ pub(super) fn apply_repo_updates<'a>(
                     }
                 }
 
-                if verbose && !is_changed && !has_frozen_notice && !has_skip_notice {
+                if verbose && !is_changed && !has_pin_warning && !has_skip_notice {
                     for usage in &update.target.usages {
                         display_events.push(DisplayEvent {
                             stream: DisplayStream::Stdout,
@@ -366,7 +377,7 @@ pub(super) fn apply_repo_updates<'a>(
 
     Ok(ApplyRepoUpdatesResult {
         failure,
-        has_updates,
+        check_failed,
     })
 }
 
@@ -383,12 +394,12 @@ fn record_project_revision<'a>(
     revisions[remote_index] = Some(revision);
 }
 
-/// Formats one stale `# frozen:` warning as an annotated source snippet.
-fn render_frozen_mismatch_warning(
+/// Points a stale `# frozen:` warning at its value in the original config.
+fn frozen_mismatch_warning<'a>(
     repo: &str,
     current_rev: &str,
-    mismatch: &FrozenMismatch<'_>,
-) -> String {
+    mismatch: &'a FrozenMismatch<'_>,
+) -> Group<'a> {
     let label = match mismatch.reason {
         FrozenMismatchReason::ResolvesToDifferentCommit => {
             format!(
@@ -407,13 +418,6 @@ fn render_frozen_mismatch_warning(
         FrozenMismatchAction::Remove => Some(format!(
             "no tag points at the pinned commit `{current_rev}`"
         )),
-        FrozenMismatchAction::NoReplacement
-            if matches!(mismatch.current_rev_presence, CommitPresence::Absent) =>
-        {
-            Some(format!(
-                "pinned commit `{current_rev}` is not present in the repo"
-            ))
-        }
         FrozenMismatchAction::NoReplacement => None,
     };
     let title = format!(
@@ -435,6 +439,5 @@ fn render_frozen_mismatch_warning(
         report = report.element(Level::NOTE.message(details));
     }
 
-    let renderer = Renderer::styled().decor_style(DecorStyle::Ascii);
-    format!("{}\n", renderer.render(&[report]))
+    report
 }

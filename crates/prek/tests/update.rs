@@ -1731,6 +1731,47 @@ fn update_warns_for_invalid_pinned_commit_with_frozen_comment() {
 }
 
 #[test]
+fn update_check_rejects_missing_pins_during_cooldown() -> Result<()> {
+    let context = context_with_commit_sha_filter().init_git();
+    let repo = create_local_git_repo_with_tag_ages(&context, "pinned-repo", &[("v1.0.0", 0)])?;
+    let check = |rev: &str, flag: &str| {
+        context.write_config(indoc::formatdoc! {"
+            repos:
+              - repo: {repo}
+                rev: {rev}
+                hooks:
+                  - id: test-hook
+        "});
+        let mut cmd = context.update();
+        cmd.args([flag, "--cooldown-days", "7"]);
+        cmd
+    };
+
+    // No release is eligible. An untagged ancestor of a release is still a valid pin.
+    let ancestor = context.git_at(&repo).rev_parse("v1.0.0^")?;
+    check(&ancestor, "--check").assert().success();
+
+    let missing = "1234567890abcdef1234567890abcdef12345678";
+    for tag in ["v1.0.0", "unknown"] {
+        check(&format!("{missing}  # frozen: {tag}"), "--exit-code")
+            .assert()
+            .code(1);
+    }
+
+    // A bare SHA must also explain the failure when there is no update to report.
+    cmd_snapshot!(context, check(missing, "--check"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    warning: [[HOME]/test-repos/pinned-repo] pinned commit `[COMMIT_SHA]` is not present in the repo
+    --> .pre-commit-config.yaml:3
+    ");
+    Ok(())
+}
+
+#[test]
 fn update_dry_run_warns_for_mismatched_frozen_comment() -> Result<()> {
     let context = TestEnv::new().init_git();
 
