@@ -12,8 +12,9 @@ use crate::cli::update::{
     RepoTarget, RepoUpdate, RepoUsage, ResolvedRepoUpdate, Revision, RevisionSelection, TagFilters,
     TagTimestamp,
 };
-use crate::config::{Repo, looks_like_sha};
+use crate::config::Repo;
 use crate::fs::Simplified;
+use crate::git::GitOid;
 use crate::settings::{CliTagFilterOptions, FilesystemOptions, TagFilterOptions, UpdateSettings};
 use crate::store::Store;
 use crate::workspace::Workspace;
@@ -146,9 +147,9 @@ async fn collect_frozen_mismatches<'a>(
     target: &'a RepoTarget<'a>,
     tag_timestamps: &[TagTimestamp],
 ) -> Result<Vec<FrozenMismatch<'a>>> {
-    if !(target.current_rev.len() == 40 && looks_like_sha(target.current_rev)) {
+    let Some(pin) = GitOid::parse(target.current_rev) else {
         return Ok(Vec::new());
-    }
+    };
 
     let frozen_refs_to_check = target
         .usages
@@ -159,9 +160,9 @@ async fn collect_frozen_mismatches<'a>(
         return Ok(Vec::new());
     }
 
-    let rev_tags = get_tags_pointing_at_revision(tag_timestamps, target.current_rev);
+    let rev_tags = get_tags_pointing_at_revision(tag_timestamps, pin.as_str());
     let current_rev_presence = if rev_tags.is_empty() {
-        is_commit_present(repo, target.current_rev).await?
+        is_commit_present(repo, pin).await?
     } else {
         CommitPresence::Present
     };
@@ -181,7 +182,7 @@ async fn collect_frozen_mismatches<'a>(
                 .and_then(|commit| commit.as_deref());
 
             let reason = match frozen_commit {
-                Some(frozen_commit) if frozen_commit.eq_ignore_ascii_case(target.current_rev) => {
+                Some(frozen_commit) if frozen_commit.eq_ignore_ascii_case(pin.as_str()) => {
                     return None;
                 }
                 Some(_) => FrozenMismatchReason::ResolvesToDifferentCommit,

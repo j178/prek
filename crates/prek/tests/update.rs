@@ -1449,6 +1449,41 @@ fn update_updates_mismatched_frozen_comment() -> Result<()> {
 }
 
 #[test]
+fn update_repairs_frozen_comment_for_sha256_pin() -> Result<()> {
+    let context = TestEnv::new().init_git();
+    context
+        .git()
+        .run(["init", "--object-format=sha256", "upstream"]);
+    context.write_file(
+        "upstream/.pre-commit-hooks.yaml",
+        "- {id: test-hook, name: Test, entry: echo, language: system}",
+    );
+    let upstream = context.git_at(context.child("upstream"));
+    upstream.add(".").commit("Release").tag("v1");
+    let pin = upstream.rev_parse("HEAD")?;
+
+    // The revision is already current. Only the stale frozen comment needs repair.
+    let config = |tag: &str| {
+        indoc::formatdoc! {"
+            repos:
+              - repo: ./upstream
+                rev: {pin}  # frozen: {tag}
+                hooks: [{{id: test-hook}}]
+        "}
+    };
+    context.write_config(config("old"));
+    // Git requires the update cache to use the same object format as the remote.
+    context
+        .update()
+        .env("GIT_DEFAULT_HASH", "sha256")
+        .arg("--freeze")
+        .assert()
+        .success();
+    assert_eq!(context.read(PRE_COMMIT_CONFIG_YAML), config("v1"));
+    Ok(())
+}
+
+#[test]
 fn update_updates_unresolvable_frozen_comment() -> Result<()> {
     let context = TestEnv::new().init_git();
 

@@ -29,6 +29,7 @@ pub(crate) use repo::{RemoteRepo, RemoteRepoKey, Repo};
 pub(crate) use update::{StringOrList, UpdateOptions};
 
 use crate::fs::Simplified;
+use crate::git;
 use crate::install_source::InstallSource;
 use crate::settings::{push_unused_paths, warn_unused_paths};
 use crate::version;
@@ -259,7 +260,9 @@ pub(crate) fn read_config(path: &Path) -> Result<Config, Error> {
         .filter_map(|repo| match repo {
             // A rev is considered mutable if it doesn't contain a '.' (like a version)
             // and is not a hexadecimal string (like a commit SHA).
-            Repo::Remote(repo) if !repo.rev.contains('.') && !looks_like_sha(&repo.rev) => {
+            Repo::Remote(repo)
+                if !repo.rev.contains('.') && !git::is_hex_revision(repo.rev.as_bytes()) =>
+            {
                 Some(repo)
             }
             _ => None,
@@ -290,11 +293,6 @@ pub(crate) fn read_manifest(path: &Path) -> Result<Manifest, Error> {
         .map_err(|e| Error::Yaml(path.user_display().to_string(), Box::new(e)))?;
 
     Ok(manifest)
-}
-
-/// Check if a string looks like a git SHA-1.
-pub(crate) fn looks_like_sha(s: &str) -> bool {
-    !s.is_empty() && s.as_bytes().iter().all(u8::is_ascii_hexdigit)
 }
 
 /// Check the requirement during deserialization so an error points to its value in the file.

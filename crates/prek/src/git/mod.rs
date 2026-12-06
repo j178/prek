@@ -415,6 +415,29 @@ pub(crate) async fn shared_repository_file_mode(mode: u32) -> Result<u32> {
     }
 }
 
+/// A full hexadecimal Git object ID in SHA-1 or SHA-256 format.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GitOid<'a>(&'a str);
+
+impl<'a> GitOid<'a> {
+    pub(crate) fn parse(rev: &'a str) -> Option<Self> {
+        if matches!(rev.len(), 40 | 64) && is_hex_revision(rev.as_bytes()) {
+            Some(Self(rev))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'a str {
+        self.0
+    }
+}
+
+/// Whether a revision is a nonempty hexadecimal string, including abbreviations.
+pub(crate) fn is_hex_revision(rev: &[u8]) -> bool {
+    !rev.is_empty() && rev.iter().all(u8::is_ascii_hexdigit)
+}
+
 /// Check if a git revision exists
 pub(crate) async fn rev_exists(rev: &str) -> Result<bool, Error> {
     let output = git_cmd()?
