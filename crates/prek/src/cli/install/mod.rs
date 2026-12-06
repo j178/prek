@@ -479,9 +479,8 @@ impl HookInvocation {
                 writeln!(hint, " for workspace `{}`", project_path.display().cyan())?;
                 write!(
                     hint,
-                    "\n{} this hook installed for `{}` only; run `{install_command}` from `{}` to install for the entire repo.",
+                    "\n{} Run `{install_command}` from `{}` to include all projects in this checkout.",
                     "hint:".bold().yellow(),
-                    project_path.display().cyan(),
                     git_root.display().cyan()
                 )?;
             }

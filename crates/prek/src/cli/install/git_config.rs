@@ -50,12 +50,13 @@ pub(super) async fn install(hooks: &[HookInvocation], printer: Printer) -> Resul
     }
 
     hook_config.register(hooks).await?;
-    for hook in hooks {
+    if let Some(first) = hooks.first() {
+        // All hooks in an install share the same project or pinned config.
         writeln!(
             printer.stdout(),
-            "Registered `{}` for this repository{}",
-            hook.hook_type.as_ref().cyan(),
-            hook.hint
+            "Registered {} for this repository{}",
+            format_hook_names(&events),
+            first.hint
         )?;
     }
     Ok(())
@@ -63,14 +64,30 @@ pub(super) async fn install(hooks: &[HookInvocation], printer: Printer) -> Resul
 
 pub(super) async fn uninstall(events: &[HookType], printer: Printer) -> Result<()> {
     let hook_config = HookConfig::repository()?;
-    for event in hook_config.unregister(events).await? {
+    let removed = hook_config.unregister(events).await?;
+    if !removed.is_empty() {
         writeln!(
             printer.stdout(),
-            "Unregistered `{}` from this repository",
-            event.as_ref().cyan()
+            "Unregistered {} from this repository",
+            format_hook_names(&removed)
         )?;
     }
     Ok(())
+}
+
+fn format_hook_names(events: &[HookType]) -> String {
+    let mut names = events
+        .iter()
+        .map(AsRef::as_ref)
+        .unique()
+        .map(|name| format!("`{}`", name.cyan()))
+        .collect_vec();
+    let last = names.pop().unwrap_or_default();
+    if names.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", names.join(", "))
+    }
 }
 
 pub(super) async fn check_shim_install(hooks: &[HookInvocation]) -> Result<()> {

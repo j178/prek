@@ -1518,7 +1518,7 @@ fn workspace_install() {
     ----- stdout -----
     Installed Git hook at `[TEMP_DIR]/.git/hooks/pre-commit` for workspace `[TEMP_DIR]/project3`
 
-    hint: this hook installed for `[TEMP_DIR]/project3` only; run `prek install` from `[TEMP_DIR]/` to install for the entire repo.
+    hint: Run `prek install` from `[TEMP_DIR]/` to include all projects in this checkout.
 
     ----- stderr -----
     ");

@@ -5,6 +5,50 @@ use crate::common::{TestEnv, cmd_snapshot};
 
 mod common;
 
+/// Report each event once with a shared workspace hint, and only list hooks actually removed.
+#[test]
+fn config_hook_reports_registered_and_removed_events() {
+    let context = TestEnv::new()
+        .with_project_config("project", "repos: []")
+        .init_git();
+    if !context.git().supports_config_hooks() {
+        return;
+    }
+
+    let mut install = context.install();
+    install.current_dir(context.child("project")).args([
+        "--hook-type=pre-push",
+        "--hook-type=commit-msg",
+        "--hook-type=pre-push",
+        "--hook-type=pre-commit",
+    ]);
+    cmd_snapshot!(context, install, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    Registered `pre-push`, `commit-msg` and `pre-commit` for this repository for workspace `[TEMP_DIR]/project`
+
+    hint: Run `prek install` from `[TEMP_DIR]/` to include all projects in this checkout.
+
+    ----- stderr -----
+    ");
+
+    let mut uninstall = context.uninstall();
+    uninstall.args([
+        "--hook-type=pre-commit",
+        "--hook-type=post-merge",
+        "--hook-type=pre-push",
+    ]);
+    cmd_snapshot!(context, uninstall, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    Unregistered `pre-commit` and `pre-push` from this repository
+
+    ----- stderr -----
+    ");
+}
+
 /// A real commit in another checkout must run one registered launcher and the
 /// existing directory hook. Removing an event twice must preserve the others and their stdin.
 #[test]
