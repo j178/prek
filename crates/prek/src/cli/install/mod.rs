@@ -9,6 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use bstr::ByteSlice;
 use clap::ValueEnum;
+use itertools::Itertools;
 use owo_colors::OwoColorize;
 use same_file::is_same_file;
 
@@ -24,9 +25,15 @@ use crate::store::Store;
 use crate::workspace::{Error as WorkspaceError, HookInitFilters, Project, Workspace};
 use crate::{git, warn_user};
 
-/// A validated command prefix, quoted for the generated POSIX shell script.
+/// The installing executable or a user-provided command prefix, quoted for the shell.
 #[derive(Debug, Clone)]
-pub(crate) struct HookCommand(String);
+pub(crate) enum HookCommand {
+    CurrentExe {
+        path: String,
+        expansion: &'static str,
+    },
+    Custom(String),
+}
 
 impl FromStr for HookCommand {
     type Err = anyhow::Error;
@@ -37,7 +44,9 @@ impl FromStr for HookCommand {
             anyhow::bail!("command cannot be empty");
         }
 
-        Ok(Self(shlex::try_join(args.iter().map(String::as_str))?))
+        Ok(Self::Custom(shlex::try_join(
+            args.iter().map(String::as_str),
+        )?))
     }
 }
 
@@ -189,20 +198,14 @@ pub(crate) async fn install(
         None
     };
 
-    let hooks = hook_types
-        .into_iter()
-        .map(|hook_type| {
-            HookInvocation::new(
-                project.as_ref(),
-                config.as_deref(),
-                selectors.as_ref(),
-                hook_type,
-                args.hook_command.as_ref(),
-                args.allow_missing_config,
-                "prek install",
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let invocation = HookInvocation::new(
+        project.as_ref(),
+        config.as_deref(),
+        selectors.as_ref(),
+        args.hook_command,
+        args.allow_missing_config,
+        "prek install",
+    )?;
 
     let repository_target = target.repository_target().await;
     let lock = lock_installation(repository_target)?;
@@ -210,20 +213,20 @@ pub(crate) async fn install(
     let mut configured = Vec::new();
     let hooks_path = match target {
         HookTarget::Directory(dir) => {
-            shims = hooks;
+            shims = hook_types;
             Some(dir.join("hooks"))
         }
         HookTarget::Repository => {
             let active = git::effective_hooks_dir()?;
             let supports_config = git_config::supported();
-            for hook in hooks {
-                let event = hook.hook_type;
+            let registered = git_config::repo_hooks().await?;
+            for event in hook_types {
                 if Shim::read(&active.join(event.as_ref()), false)?.is_some()
-                    || (!supports_config && !git_config::registered(event).await?)
+                    || (!supports_config && !registered.contains(event.as_ref().as_bytes()))
                 {
-                    shims.push(hook);
+                    shims.push(event);
                 } else {
-                    configured.push(hook);
+                    configured.push(event);
                 }
             }
             if shims.is_empty() {
@@ -240,15 +243,15 @@ pub(crate) async fn install(
         if lock.is_none() {
             anyhow::bail!("Cannot register hooks in read-only Git configuration");
         }
-        git_config::install(&configured, printer).await?;
+        git_config::install(&configured, &invocation, printer).await?;
     }
     if let Some(hooks_path) = hooks_path {
         fs_err::create_dir_all(&hooks_path)?;
         let mode = git::shared_repository_file_mode(0o755)
             .await
             .unwrap_or(0o755);
-        for hook in &shims {
-            install_hook_script(hook, &hooks_path, args.force, mode, printer).await?;
+        for event in shims {
+            install_hook_script(&invocation, event, &hooks_path, args.force, mode, printer).await?;
         }
     }
 
@@ -295,15 +298,13 @@ pub(crate) async fn prepare_hooks(
 }
 
 fn get_hook_types(
-    mut hook_types: Vec<HookType>,
+    hook_types: Vec<HookType>,
     project: Option<&Project>,
     config: Option<&Path>,
 ) -> Vec<HookType> {
-    if !hook_types.is_empty() {
-        return hook_types;
-    }
-
-    hook_types = if let Some(project) = project {
+    let hook_types = if !hook_types.is_empty() {
+        hook_types
+    } else if let Some(project) = project {
         project
             .config()
             .default_install_hook_types
@@ -326,27 +327,28 @@ fn get_hook_types(
         }
     };
     if hook_types.is_empty() {
-        hook_types = vec![HookType::PreCommit];
+        vec![HookType::PreCommit]
+    } else {
+        hook_types.into_iter().unique().collect()
     }
-
-    hook_types
 }
 
 struct HookInvocation {
-    hook_type: HookType,
-    launcher: String,
-    args: String,
+    command: HookCommand,
+    selectors: Vec<String>,
+    options: Vec<String>,
     hint: String,
 }
 
 async fn install_hook_script(
     hook: &HookInvocation,
+    event: HookType,
     hooks_path: &Path,
     overwrite: bool,
     hook_mode: u32,
     printer: Printer,
 ) -> Result<()> {
-    let hook_path = hooks_path.join(hook.hook_type.as_ref());
+    let hook_path = hooks_path.join(event.as_ref());
     let legacy_path = hook_path.with_added_extension("legacy");
 
     if hook_path.try_exists()? {
@@ -385,7 +387,7 @@ async fn install_hook_script(
         .create(true)
         .truncate(true)
         .open(&hook_path)?
-        .write_all(hook.shim().as_bytes())?;
+        .write_all(hook.shim(event).as_bytes())?;
 
     #[cfg(unix)]
     {
@@ -415,18 +417,17 @@ impl HookInvocation {
         project: Option<&Project>,
         config: Option<&Path>,
         selectors: Option<&Selectors>,
-        hook_type: HookType,
-        hook_command: Option<&HookCommand>,
+        hook_command: Option<HookCommand>,
         skip_on_missing_config: bool,
         install_command: &str,
     ) -> Result<Self> {
-        let mut args = vec![];
+        let mut selector_args = Vec::new();
 
         // Save command-line selectors in the launcher. Each hook invocation
         // reads skip variables from its own environment.
         if let Some(selectors) = selectors {
             for include in selectors.includes() {
-                args.push(shlex::try_quote(&include.as_normalized_flag())?.into_owned());
+                selector_args.push(shlex::try_quote(&include.as_normalized_flag())?.into_owned());
             }
 
             if let Some(env_var) = selectors.skips().iter().find_map(|skip| {
@@ -444,20 +445,19 @@ impl HookInvocation {
 
             for skip in selectors.skips() {
                 if let SelectorSource::CliFlag(flag) = skip.source() {
-                    args.push(format!("{flag}={}", shlex::try_quote(&skip.to_string())?));
+                    selector_args.push(format!("{flag}={}", shlex::try_quote(&skip.to_string())?));
                 }
             }
         }
 
-        args.push(format!("--hook-type={hook_type}"));
-
+        let mut options = Vec::new();
         let mut hint = String::new();
 
         // An explicit config pins the file the hook reads. For a discovered
         // subproject, record its directory relative to the Git root so the hook
         // can discover the corresponding project in whichever checkout runs it.
         if let Some(config) = config {
-            args.push(format!(
+            options.push(format!(
                 "--config={}",
                 shlex::try_quote(&config.display().to_string())?
             ));
@@ -468,7 +468,7 @@ impl HookInvocation {
             let project_path = project.path();
             let relative_path = project_path.strip_prefix(git_root).unwrap_or(project_path);
             if !relative_path.is_empty() {
-                args.push(format!(
+                options.push(format!(
                     "--cd={}",
                     shlex::try_quote(&relative_path.display().to_string())?
                 ));
@@ -487,49 +487,80 @@ impl HookInvocation {
         }
 
         if skip_on_missing_config {
-            args.push("--skip-on-missing-config".to_string());
+            options.push("--skip-on-missing-config".to_string());
         }
 
-        let (setup, command) = if let Some(command) = hook_command {
-            (String::new(), command.0.as_str())
+        let command = if let Some(command) = hook_command {
+            command
         } else {
-            let prek = std::env::current_exe()?.simplified_display().to_string();
-            let prek = shlex::try_quote(&prek)?;
-            let setup = indoc::formatdoc! {r#"
-            PREK={prek}
-
-            # Check if the full path to prek is executable, otherwise fallback to PATH
-            if [ ! -x "$PREK" ]; then
-                PREK="prek"
-            fi
-        "#};
-            (setup, r#""$PREK""#)
+            let path = std::env::current_exe()?.simplified_display().to_string();
+            let quoted = shlex::try_quote(&path)?;
+            // PREK holds either this path or the bare word `prek`. A path that shlex
+            // leaves bare can also be expanded without field splitting or globbing.
+            let expansion = if quoted == path {
+                "$PREK"
+            } else {
+                r#""$PREK""#
+            };
+            HookCommand::CurrentExe {
+                path: quoted.into_owned(),
+                expansion,
+            }
         };
         Ok(Self {
-            hook_type,
-            launcher: format!("{setup}\nexec {command} hook-impl"),
-            args: args.join(" "),
+            command,
+            selectors: selector_args,
+            options,
             hint,
         })
     }
 
-    fn shim(&self) -> String {
+    fn args(&self, event: HookType) -> String {
+        let hook_type = format!("--hook-type={event}");
+        self.selectors
+            .iter()
+            .chain([&hook_type])
+            .chain(&self.options)
+            .join(" ")
+    }
+
+    fn shim(&self, event: HookType) -> String {
+        let (setup, command) = match &self.command {
+            HookCommand::CurrentExe { path, .. } => (
+                indoc::formatdoc! {r#"
+                    PREK={path}
+
+                    # Check if the full path to prek is executable, otherwise fallback to PATH
+                    if [ ! -x "$PREK" ]; then
+                        PREK="prek"
+                    fi
+                "#},
+                r#""$PREK""#,
+            ),
+            HookCommand::Custom(command) => (String::new(), command.as_str()),
+        };
         indoc::formatdoc! {r#"
         #!/bin/sh
         # File generated by prek: https://github.com/j178/prek
         # ID: {SCRIPT_ID}
 
         HERE="$(cd "$(dirname "$0")" && pwd)"
-        {launcher} --hook-dir="$HERE" --script-version={CUR_SCRIPT_VERSION} {args} -- "$@"
+        {setup}
+        exec {command} hook-impl --hook-dir="$HERE" --script-version={CUR_SCRIPT_VERSION} {args} -- "$@"
 
         "#,
-            launcher = self.launcher,
-            args = self.args,
+            args = self.args(event),
         }
     }
 
-    fn config_command(&self) -> String {
-        format!("{} {} --", self.launcher.trim_start(), self.args)
+    fn config_command(&self, event: HookType) -> String {
+        let launcher = match &self.command {
+            HookCommand::CurrentExe { path, expansion } => {
+                format!("PREK={path}; [ -x {expansion} ] || PREK=prek; exec {expansion}")
+            }
+            HookCommand::Custom(command) => format!("exec {command}"),
+        };
+        format!("{launcher} hook-impl {} --", self.args(event))
     }
 }
 
@@ -626,11 +657,10 @@ pub(crate) async fn uninstall(
     };
 
     let lock = lock_installation(target.repository_target().await)?;
-    let mut shims = types.clone();
     let with_config =
-        matches!(target, HookTarget::Repository) && git_config::repo_file()?.try_exists()?;
-    if with_config {
-        shims.clear();
+        matches!(target, HookTarget::Repository) && !git_config::repo_hooks().await?.is_empty();
+    let shims = if with_config {
+        let mut shims = Vec::new();
         // Repositories can have both config hooks and shims, including a prek
         // shim that another installer moved to `<event>.legacy`. If the hooks
         // directory is configured only outside this repository, leave it alone
@@ -646,7 +676,10 @@ pub(crate) async fn uninstall(
                 }
             }
         }
-    }
+        shims
+    } else {
+        types.clone()
+    };
     let hooks_path = if shims.is_empty() {
         None
     } else if let HookTarget::Directory(dir) = target {

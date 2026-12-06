@@ -156,7 +156,6 @@ directory and file-scope rules.
 
 ## Git hook installation
 
-Run `prek install` from the repository root to install Git shims for the whole
-repository. Installation uses the root config's `default_install_hook_types`;
-it does not combine values from nested configs. Explicit `--hook-type` options
-take precedence. See [`prek install`](cli.md#prek-install).
+Run `prek install` from the repository root to include all projects in the checkout.
+Only the root config supplies `default_install_hook_types` for this installation.
+Explicit `--hook-type` options take precedence. See [`prek install`](cli.md#prek-install).

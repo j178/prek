@@ -1,9 +1,11 @@
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Result, bail};
+use bstr::ByteSlice;
 use itertools::Itertools;
 use owo_colors::OwoColorize;
+use rustc_hash::FxHashSet;
 
 use super::{HookInvocation, Shim};
 use crate::cli::HookType;
@@ -11,7 +13,9 @@ use crate::fs::{Simplified, path_from_bytes};
 use crate::git::{self, config, worktree};
 use crate::printer::Printer;
 
-const REPO_INCLUDE: &str = "prek-repo-hooks.config";
+// A hand-written hook can have the same name or command. Record ownership in
+// the same file as the registration so each scope can be edited independently.
+const MANAGED_HOOK: &str = "prek.managedHook";
 
 pub(super) fn supported() -> bool {
     git::GIT_VERSION
@@ -19,53 +23,81 @@ pub(super) fn supported() -> bool {
         .is_some_and(|version| (version.major, version.minor) >= (2, 54))
 }
 
-pub(super) fn repo_file() -> Result<PathBuf> {
-    Ok(git::common_dir()?.join(REPO_INCLUDE))
+pub(super) async fn repo_hooks() -> Result<FxHashSet<Vec<u8>>> {
+    Ok(config::values(&git::common_dir()?.join("config"), MANAGED_HOOK).await?)
 }
 
-pub(super) async fn registered(event: HookType) -> Result<bool> {
-    let file = repo_file()?;
-    Ok(file.try_exists()?
-        && config::get(&file, &format!("hook.prek-managed-{event}.event"))
-            .await?
-            .is_some())
-}
-
-pub(super) async fn install(hooks: &[HookInvocation], printer: Printer) -> Result<()> {
-    let events = hooks.iter().map(|hook| hook.hook_type).collect::<Vec<_>>();
-    let hook_config = HookConfig::repository()?;
+pub(super) async fn install(
+    events: &[HookType],
+    invocation: &HookInvocation,
+    printer: Printer,
+) -> Result<()> {
+    let file = git::common_dir()?.join("config");
+    // A Git writer can claim a hook name too. Validate against the installed
+    // configuration while holding the target file's lock.
+    let edit = config::lock(&file)?;
     // Each checkout can select its own hooks directory through `core.hooksPath`.
     for checkout in worktree::list().await? {
-        let hooks_dir = worktree::git_path(&checkout, "hooks").await?;
-        for event in &events {
-            let path = hooks_dir.join(event.as_ref());
-            if Shim::read(&path, true)?.is_some() {
-                bail!(
-                    "Git already runs a prek or pre-commit shim at `{}`. Uninstall that shim before registering `{event}` in Git config.",
-                    path.user_display()
-                );
-            }
-        }
-        check_names(&checkout, &events, &[&hook_config.path]).await?;
+        check_checkout(&checkout, &file, events).await?;
     }
-
-    hook_config.register(hooks).await?;
-    if let Some(first) = hooks.first() {
-        // All hooks in an install share the same project or pinned config.
-        writeln!(
-            printer.stdout(),
-            "Registered {} for this repository{}",
-            format_hook_names(&events),
-            first.hint
-        )?;
+    for &event in events {
+        let section = format!("hook.prek-managed-{event}");
+        config::add_value(&edit.draft, MANAGED_HOOK, event.as_ref()).await?;
+        config::set(&edit.draft, &format!("{section}.event"), event.as_ref()).await?;
+        config::set(
+            &edit.draft,
+            &format!("{section}.command"),
+            invocation.config_command(event),
+        )
+        .await?;
     }
+    edit.commit()?;
+    writeln!(
+        printer.stdout(),
+        "Registered {} for this repository{}",
+        format_hook_names(events),
+        invocation.hint
+    )?;
     Ok(())
 }
 
+async fn check_checkout(checkout: &Path, file: &Path, events: &[HookType]) -> Result<()> {
+    let hooks_dir = worktree::git_path(checkout, "hooks").await?;
+    for event in events {
+        let path = hooks_dir.join(event.as_ref());
+        if let Some(shim) = Shim::read(&path, true)? {
+            let uninstall = match shim {
+                Shim::Prek => format!("prek uninstall --hook-type {event}"),
+                Shim::PreCommit => format!("pre-commit uninstall --hook-type {event}"),
+            };
+            bail!(
+                "Git already runs a shim at `{}`. To register `{event}` for this repository, first remove the existing shim with `{uninstall}` in the checkout that owns it.",
+                path.user_display()
+            );
+        }
+    }
+    check_names(checkout, events, file).await
+}
+
 pub(super) async fn uninstall(events: &[HookType], printer: Printer) -> Result<()> {
-    let hook_config = HookConfig::repository()?;
-    let removed = hook_config.unregister(events).await?;
+    let file = git::common_dir()?.join("config");
+    if !file.try_exists()? || config::get(&file, MANAGED_HOOK).await?.is_none() {
+        return Ok(());
+    }
+    let edit = config::lock(&file)?;
+    let managed = config::values(&edit.draft, MANAGED_HOOK).await?;
+    let mut removed = Vec::new();
+    for &event in events {
+        if managed.contains(event.as_ref().as_bytes()) {
+            let section = format!("hook.prek-managed-{event}");
+            config::unset(&edit.draft, &format!("{section}.event"), None).await?;
+            config::unset(&edit.draft, &format!("{section}.command"), None).await?;
+            config::unset(&edit.draft, MANAGED_HOOK, Some(event.as_ref())).await?;
+            removed.push(event);
+        }
+    }
     if !removed.is_empty() {
+        edit.commit()?;
         writeln!(
             printer.stdout(),
             "Unregistered {} from this repository",
@@ -79,7 +111,6 @@ fn format_hook_names(events: &[HookType]) -> String {
     let mut names = events
         .iter()
         .map(AsRef::as_ref)
-        .unique()
         .map(|name| format!("`{}`", name.cyan()))
         .collect_vec();
     let last = names.pop().unwrap_or_default();
@@ -90,111 +121,58 @@ fn format_hook_names(events: &[HookType]) -> String {
     }
 }
 
-pub(super) async fn check_shim_install(hooks: &[HookInvocation]) -> Result<()> {
-    if let Some(event) = registered_event(&repo_file()?, hooks).await? {
+pub(super) async fn check_shim_install(events: &[HookType]) -> Result<()> {
+    let registered = repo_hooks().await?;
+    if let Some(event) = events
+        .iter()
+        .find(|event| registered.contains(event.as_ref().as_bytes()))
+    {
         bail!(
-            "`{event}` is already registered in Git config. Run `prek uninstall -t {event}` before installing a shim."
+            "`{event}` is already registered in Git config. Run `prek uninstall --hook-type {event}` before installing a shim."
         );
     }
     Ok(())
 }
 
-async fn registered_event(file: &Path, hooks: &[HookInvocation]) -> Result<Option<HookType>> {
-    if !file.try_exists()? {
-        return Ok(None);
-    }
-    let keys = config::keys(file).await?;
-    Ok(hooks
+/// Git uses the last command for a hook name across all its events. For example,
+/// a user-defined `pre-push` event under `prek-managed-pre-commit` would also
+/// run prek's pre-commit command on push. Check each definition's scope and
+/// source file to distinguish prek's own registrations from a name collision.
+async fn check_names(checkout: &Path, events: &[HookType], file: &Path) -> Result<()> {
+    let pattern = format!(
+        r"^(prek\.managedhook|hook\.prek-managed-({})\.[^.]+)$",
+        events.iter().join("|")
+    );
+    let entries = config::Entries::matching(checkout, &pattern).await?;
+    let managed: FxHashSet<_> = entries
         .iter()
-        .map(|hook| hook.hook_type)
-        .find(|event| keys.contains(format!("hook.prek-managed-{event}.event").as_bytes())))
-}
-
-/// Git uses the last command for a hook name across all its events. Check the
-/// source file so a registration cannot replace another hook's command.
-async fn check_names(checkout: &Path, events: &[HookType], owned: &[&Path]) -> Result<()> {
-    let pattern = format!(r"^hook\.prek-managed-({})\.", events.iter().join("|"));
-    let definitions = config::KeyOrigins::matching(checkout, &pattern).await?;
-    for (origin, key) in definitions.iter() {
-        if let Some(path) = origin.strip_prefix(b"file:") {
+        .filter(|entry| entry.key.eq_ignore_ascii_case(MANAGED_HOOK.as_bytes()))
+        .map(|entry| (entry.scope, entry.origin, entry.value))
+        .collect();
+    for entry in entries.iter() {
+        let Some((event, _)) = entry
+            .key
+            .strip_prefix(b"hook.prek-managed-")
+            .and_then(|rest| rest.split_once_str("."))
+        else {
+            continue;
+        };
+        // An included file has the same scope as its parent. Only trust an
+        // ownership marker from the file where prek registers that event.
+        if entry.scope == b"local"
+            && managed.contains(&(entry.scope, entry.origin, event))
+            && let Some(path) = entry.origin.strip_prefix(b"file:")
+        {
             let path = checkout.join(path_from_bytes(path)?);
-            if owned
-                .iter()
-                .any(|file| same_file::is_same_file(&path, file).unwrap_or(false))
-            {
+            if same_file::is_same_file(&path, file).unwrap_or(false) {
                 continue;
             }
         }
         bail!(
             "Git setting `{}` in `{}` already uses a hook name reserved by prek.",
-            String::from_utf8_lossy(key),
-            String::from_utf8_lossy(origin)
+            String::from_utf8_lossy(entry.key),
+            String::from_utf8_lossy(entry.origin)
         );
     }
     Ok(())
-}
-
-/// Git includes a separate file for prek's hook definitions. Removing its
-/// include leaves other settings in the parent config intact.
-struct HookConfig {
-    parent_config: PathBuf,
-    path: PathBuf,
-}
-
-impl HookConfig {
-    fn repository() -> Result<Self> {
-        Ok(Self {
-            parent_config: git::common_dir()?.join("config"),
-            path: repo_file()?,
-        })
-    }
-
-    fn lock(&self) -> Result<tempfile::TempPath> {
-        config::lock(&self.path, &self.parent_config)
-    }
-
-    async fn register(&self, hooks: &[HookInvocation]) -> Result<()> {
-        let draft = self.lock()?;
-        for hook in hooks {
-            let event = hook.hook_type;
-            let section = format!("hook.prek-managed-{event}");
-            config::set(&draft, &format!("{section}.event"), event.as_ref()).await?;
-            // During `git worktree add`, Git may run the source worktree's
-            // `post-checkout` command in the new worktree.
-            let command = hook.config_command();
-            config::set(&draft, &format!("{section}.command"), command).await?;
-        }
-        // Git skips a missing include. Add it before the rename releases the lock
-        // so an uninstall cannot run between the two writes.
-        config::add_include(&self.parent_config, REPO_INCLUDE.as_ref()).await?;
-        draft.persist(&self.path)?;
-        Ok(())
-    }
-
-    async fn unregister(&self, events: &[HookType]) -> Result<Vec<HookType>> {
-        if !self.path.try_exists()? {
-            return Ok(Vec::new());
-        }
-        let draft = self.lock()?;
-
-        let mut keys = config::keys(&draft).await?;
-        let mut removed = Vec::new();
-        for &event in events {
-            let section = format!("hook.prek-managed-{event}");
-            if keys.remove(format!("{section}.event").as_bytes()) {
-                config::remove_section(&draft, &section).await?;
-                removed.push(event);
-            }
-        }
-        if removed.is_empty() {
-            return Ok(removed);
-        }
-        if config::keys(&draft).await?.is_empty() {
-            config::remove_include(&self.parent_config, REPO_INCLUDE.as_ref()).await?;
-            fs_err::remove_file(&self.path)?;
-        } else {
-            draft.persist(&self.path)?;
-        }
-        Ok(removed)
-    }
 }

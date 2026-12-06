@@ -1,9 +1,10 @@
 //! Query Git's effective configuration and edit individual files with `git config`.
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use bstr::ByteSlice;
 use itertools::Itertools;
 use rustc_hash::FxHashSet;
 use tempfile::{Builder, TempPath};
@@ -11,7 +12,7 @@ use tempfile::{Builder, TempPath};
 use super::{Error, git_cmd, git_cmd_at};
 use crate::process::{self, Cmd};
 
-pub(super) fn command(file: &Path) -> Result<Cmd, Error> {
+fn command(file: &Path) -> Result<Cmd, Error> {
     let mut cmd = git_cmd()?;
     cmd.arg("config").arg("--file").arg(file);
     Ok(cmd)
@@ -19,6 +20,14 @@ pub(super) fn command(file: &Path) -> Result<Cmd, Error> {
 
 pub(crate) async fn get(file: &Path, key: &str) -> Result<Option<Vec<u8>>, Error> {
     read_value(&mut command(file)?, key).await
+}
+
+pub(crate) async fn values(file: &Path, key: &str) -> Result<FxHashSet<Vec<u8>>, Error> {
+    let Some(mut out) = lookup(command(file)?.args(["--null", "--get-all", key])).await? else {
+        return Ok(FxHashSet::default());
+    };
+    out.pop(); // --null terminates the final value too.
+    Ok(out.split(|&b| b == 0).map(<[u8]>::to_vec).collect())
 }
 
 pub(super) async fn scoped_value(scope: Option<&str>, key: &str) -> Result<Option<Vec<u8>>, Error> {
@@ -51,39 +60,45 @@ async fn lookup(cmd: &mut Cmd) -> Result<Option<Vec<u8>>, Error> {
     Ok(Some(cmd.check_output(out)?.stdout))
 }
 
-pub(crate) struct KeyOrigins(Vec<u8>);
+pub(crate) struct Entries(Vec<u8>);
 
-impl KeyOrigins {
+pub(crate) struct Entry<'a> {
+    pub(crate) scope: &'a [u8],
+    pub(crate) origin: &'a [u8],
+    pub(crate) key: &'a [u8],
+    pub(crate) value: &'a [u8],
+}
+
+impl Entries {
     pub(crate) async fn matching(dir: &Path, pattern: &str) -> Result<Self, Error> {
         let mut cmd = git_cmd_at(dir)?;
         cmd.args([
             "config",
             "--null",
             "--show-origin",
-            "--name-only",
+            "--show-scope",
             "--get-regexp",
             pattern,
         ]);
         Ok(Self(lookup(&mut cmd).await?.unwrap_or_default()))
     }
 
-    /// Yield each origin and key name in Git's config order.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
-        self.0.split(|&b| b == 0).tuples()
+    /// Git NUL-delimits the scope, origin, and entry. Within the entry the
+    /// first newline separates the key from its value. A bare key has no value.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = Entry<'_>> {
+        self.0
+            .split(|&b| b == 0)
+            .tuples()
+            .map(|(scope, origin, entry)| {
+                let (key, value) = entry.split_once_str("\n").unwrap_or((entry, &[]));
+                Entry {
+                    scope,
+                    origin,
+                    key,
+                    value,
+                }
+            })
     }
-}
-
-pub(crate) async fn keys(file: &Path) -> Result<FxHashSet<Vec<u8>>, Error> {
-    let out = command(file)?
-        .args(["--null", "--name-only", "--list"])
-        .output()
-        .await?;
-    Ok(out
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|key| !key.is_empty())
-        .map(<[u8]>::to_vec)
-        .collect())
 }
 
 pub(crate) async fn set(file: &Path, key: &str, value: impl AsRef<OsStr>) -> Result<(), Error> {
@@ -95,42 +110,55 @@ pub(crate) async fn set(file: &Path, key: &str, value: impl AsRef<OsStr>) -> Res
     Ok(())
 }
 
-pub(crate) async fn remove_section(file: &Path, section: &str) -> Result<(), Error> {
+/// Add the value once, preserving other values of the same key.
+pub(crate) async fn add_value(file: &Path, key: &str, value: &str) -> Result<(), Error> {
     command(file)?
-        .args(["--remove-section", section])
+        .args(["--fixed-value", "--replace-all", key, value, value])
         .output()
         .await?;
     Ok(())
 }
 
-pub(crate) async fn add_include(file: &Path, include: &OsStr) -> Result<(), Error> {
-    // Other include.path entries can belong to the user.
-    command(file)?
-        .args(["--fixed-value", "--replace-all", "include.path"])
-        .arg(include)
-        .arg(include)
-        .output()
-        .await?;
-    Ok(())
-}
-
-pub(crate) async fn remove_include(file: &Path, include: &OsStr) -> Result<(), Error> {
+/// Remove the matching entries, including when an earlier edit already removed them.
+pub(crate) async fn unset(file: &Path, key: &str, value: Option<&str>) -> Result<(), Error> {
     let mut cmd = command(file)?;
-    let out = cmd
-        .args(["--fixed-value", "--unset-all", "include.path"])
-        .arg(include)
-        .check(false)
-        .output()
-        .await?;
+    match value {
+        Some(value) => cmd.args(["--fixed-value", "--unset-all", key, value]),
+        None => cmd.args(["--unset-all", key]),
+    };
+    let out = cmd.check(false).output().await?;
     if out.status.code() != Some(5) {
         cmd.check_output(out)?;
     }
     Ok(())
 }
 
-/// Use Git's lock filename so concurrent config writers cannot overwrite the draft.
-/// Renaming it into place publishes all edits to the file together.
-pub(crate) fn lock(file: &Path, mode_from: &Path) -> Result<TempPath> {
+pub(crate) struct LockedConfig {
+    target: PathBuf,
+    pub(crate) draft: TempPath,
+}
+
+impl LockedConfig {
+    pub(crate) fn commit(self) -> Result<()> {
+        self.draft.persist(self.target)?;
+        Ok(())
+    }
+}
+
+/// Use Git's lock filename so concurrent writers cannot overwrite the draft.
+/// Follow symlinks before taking the lock so publishing the edit preserves
+/// the link, including when a dotfile manager links to a file yet to be created.
+pub(crate) fn lock(file: &Path) -> Result<LockedConfig> {
+    let mut file = file.to_owned();
+    if file.try_exists()? && !file.is_file() {
+        bail!(
+            "Git configuration `{}` is not a regular file",
+            file.display()
+        );
+    }
+    while file.is_symlink() {
+        file = file.with_file_name(fs_err::read_link(&file)?);
+    }
     let lock = Builder::new()
         .prefix(file.file_name().context("Missing Git config filename")?)
         .suffix(".lock")
@@ -138,9 +166,10 @@ pub(crate) fn lock(file: &Path, mode_from: &Path) -> Result<TempPath> {
         .tempfile_in(file.parent().context("Missing Git config directory")?)?
         .into_temp_path();
     if file.try_exists()? {
-        fs_err::copy(file, &lock)?;
-    } else {
-        fs_err::set_permissions(&lock, fs_err::metadata(mode_from)?.permissions())?;
+        fs_err::copy(&file, &lock)?;
     }
-    Ok(lock)
+    Ok(LockedConfig {
+        target: file,
+        draft: lock,
+    })
 }

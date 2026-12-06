@@ -1,11 +1,13 @@
 use assert_cmd::assert::OutputAssertExt;
 use indoc::indoc;
+use insta::assert_snapshot;
 
 use crate::common::{TestEnv, cmd_snapshot};
 
 mod common;
 
-/// Report each event once with a shared workspace hint, and only list hooks actually removed.
+/// Report each event once, with a single workspace hint and selector warning
+/// for the installation. Only list hooks actually removed.
 #[test]
 fn config_hook_reports_registered_and_removed_events() {
     let context = TestEnv::new()
@@ -16,6 +18,7 @@ fn config_hook_reports_registered_and_removed_events() {
     }
 
     let mut install = context.install();
+    install.env("PREK_SKIP", "my-check");
     install.current_dir(context.child("project")).args([
         "--hook-type=pre-push",
         "--hook-type=commit-msg",
@@ -31,6 +34,7 @@ fn config_hook_reports_registered_and_removed_events() {
     hint: Run `prek install` from `[TEMP_DIR]/` to include all projects in this checkout.
 
     ----- stderr -----
+    warning: Skip selectors from environment variables `PREK_SKIP` are ignored during installing hooks.
     ");
 
     let mut uninstall = context.uninstall();
@@ -49,8 +53,8 @@ fn config_hook_reports_registered_and_removed_events() {
     ");
 }
 
-/// A real commit in another checkout must run one registered launcher and the
-/// existing directory hook. Removing an event twice must preserve the others and their stdin.
+/// A repository hook is registered directly in the shared config. Removing it
+/// must preserve other events, their stdin, and the user's hook settings.
 #[test]
 fn repository_config_hook_lifecycle() -> anyhow::Result<()> {
     let context = TestEnv::new()
@@ -78,7 +82,10 @@ fn repository_config_hook_lifecycle() -> anyhow::Result<()> {
     let linked = context.child("linked");
     context.write_executable_file(
         ".git/hooks/commit-msg",
-        "#!/bin/sh\necho directory >> \"$PREK_HOME/calls\"\n",
+        indoc! {r#"
+            #!/bin/sh
+            echo directory >> "$PREK_HOME/calls"
+        "#},
     );
     for _ in 0..2 {
         context
@@ -94,14 +101,29 @@ fn repository_config_hook_lifecycle() -> anyhow::Result<()> {
             .assert()
             .success();
     }
+    cmd_snapshot!(context, context.git().command()
+        .args(["config", "--local", "--get", "hook.prek-managed-commit-msg.event"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    commit-msg
+
+    ----- stderr -----
+    ");
+    context.git().run([
+        "config",
+        "--local",
+        "hook.prek-managed-commit-msg.enabled",
+        "true",
+    ]);
     let calls = context.home_dir().join("calls");
     context
         .git_at(&linked)
         .run(["commit", "-qm", "from linked", "--allow-empty"]);
-    assert_eq!(
-        fs_err::read_to_string(&calls)?.lines().collect::<Vec<_>>(),
-        ["from linked", "directory"]
-    );
+    assert_snapshot!(fs_err::read_to_string(&calls)?, @"
+    from linked
+    directory
+    ");
 
     context
         .uninstall()
@@ -122,17 +144,23 @@ fn repository_config_hook_lifecycle() -> anyhow::Result<()> {
         "origin",
         "remote-url",
     ]);
-    assert_eq!(
-        fs_err::read_to_string(&calls)?.lines().collect::<Vec<_>>(),
-        [
-            "from linked",
-            "directory",
-            "directory",
-            "origin remote-url",
-            "two refs"
-        ]
-    );
+    assert_snapshot!(fs_err::read_to_string(&calls)?, @"
+    from linked
+    directory
+    directory
+    origin remote-url
+    two refs
+    ");
     context.uninstall().args(["--all"]).assert().success();
+    cmd_snapshot!(context, context.git().command()
+        .args(["config", "--local", "--get", "hook.prek-managed-commit-msg.enabled"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    true
+
+    ----- stderr -----
+    ");
     context
         .git()
         .command()
@@ -150,7 +178,11 @@ fn config_hook_conflicts() {
     if !context.git().supports_config_hooks() {
         return;
     }
-    context.write_executable_file(".git/hooks/commit-msg", "#!/bin/sh\necho original\n");
+    let original = indoc! {"
+        #!/bin/sh
+        echo original
+    "};
+    context.write_executable_file(".git/hooks/commit-msg", original);
     context
         .install_shims()
         .args(["-t", "commit-msg"])
@@ -180,10 +212,7 @@ fn config_hook_conflicts() {
         .args(["hook", "list", "pre-commit"])
         .assert()
         .code(1);
-    assert_eq!(
-        context.read(".git/hooks/commit-msg"),
-        "#!/bin/sh\necho original\n"
-    );
+    assert_eq!(context.read(".git/hooks/commit-msg"), original);
 
     context
         .git()
@@ -209,20 +238,46 @@ fn config_hook_conflicts() {
         .args(["hook", "list", "pre-commit"])
         .assert()
         .code(1);
+    cmd_snapshot!(context, context.git().command().args(["hook", "run", "pre-push"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+
+    ----- stderr -----
+    retained
+    ");
+    // A different friendly name may start with the same prefix.
     context
         .git()
-        .command()
-        .args(["hook", "run", "pre-push"])
+        .run([
+            "config",
+            "hook.prek-managed-pre-commit.audit.event",
+            "pre-commit",
+        ])
+        .run([
+            "config",
+            "hook.prek-managed-pre-commit.audit.command",
+            "echo audit",
+        ]);
+    context
+        .install()
+        .arg("--allow-missing-config")
         .assert()
-        .success()
-        .stderr(predicates::str::contains("retained"));
-    context.install().assert().success();
+        .success();
+    cmd_snapshot!(context, context.git().command().args(["hook", "run", "pre-commit"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+
+    ----- stderr -----
+    audit
+    ");
     cmd_snapshot!(context, context.install_shims(), @"
     success: false
     exit_code: 2
     ----- stdout -----
 
     ----- stderr -----
-    error: `pre-commit` is already registered in Git config. Run `prek uninstall -t pre-commit` before installing a shim.
+    error: `pre-commit` is already registered in Git config. Run `prek uninstall --hook-type pre-commit` before installing a shim.
     ");
 }

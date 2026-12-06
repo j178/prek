@@ -57,8 +57,8 @@ rest of the setup as follows:
 | Husky hook script | A Git stage plus `prek install` |
 
 If a Husky script also performs unrelated work, keep that work in a project
-script and call the script from a local hook. This keeps the Git shim small and
-makes the command easy to run outside Git.
+script and call the script from a local hook. You can then run the same script
+outside Git.
 
 ## From Lefthook
 
@@ -72,7 +72,7 @@ Translate each Lefthook command into a local hook:
 | `glob` and `exclude` | `files`, `types`, and `exclude` |
 | Parallel command groups | Hooks with the same `priority` |
 
-Installing a shim and making a hook eligible for that stage are separate
+Installing a Git hook and making a check eligible for that stage are separate
 choices. For example:
 
 ```toml
