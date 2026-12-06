@@ -1195,7 +1195,9 @@ For example, use `--exclude-tag nightly` to skip a moving tag, or `--exclude-tag
 
 **[`--exit-code`](<#prek-update--exit-code>)**
 
-Exit with status 1 if updates are available
+Exit with status 1 if updates are available or a pinned commit is unreachable from upstream HEAD and tags.
+
+Detecting unreachable commits requires Git 2.45 or newer.
 
 **[`--freeze`](<#prek-update--freeze>)**
 
