@@ -303,12 +303,13 @@ Refresh all cached data
 
 **[`--scope`](<#prek-install--scope>) *scope***
 
-Choose which worktrees will run the installed hooks.
+Choose where to register the hooks.
 
-Defaults to `repo` in the main checkout and `worktree` in a linked worktree. A worktree registration overrides a repository registration for the same event.
+Defaults to `repo` in the main checkout and `worktree` in a linked worktree. Use `global` to install for every repository on Git 2.54 or later. Without an explicit `--config`, global hooks discover each repository's config and skip repositories without one. Worktree hooks override repository hooks, which override global hooks for the same event.
 
 Possible values:
 
+- `global`
 - `repo`
 - `worktree`
 
@@ -988,10 +989,11 @@ Refresh all cached data
 
 Choose which hook registrations to remove.
 
-Defaults to `repo` in the main checkout and `worktree` in a linked worktree. Removing a worktree registration restores any inherited repository hook.
+Defaults to `repo` in the main checkout and `worktree` in a linked worktree. Use `global` to remove a user-wide registration. Removing a repository or worktree registration restores any inherited hook for the same event.
 
 Possible values:
 
+- `global`
 - `repo`
 - `worktree`
 

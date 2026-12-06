@@ -89,7 +89,7 @@ Thank you to everyone supporting prek's development, including our private spons
 - It supports native [`prek.toml`](<https://prek.j178.dev/configuration/>) in addition to pre-commit YAML, and [`prek util yaml-to-toml`](<https://prek.j178.dev/reference/cli/#prek-util-yaml-to-toml>) helps migrate existing configs.
 - Keep hook configuration in the project manifest you already use. `prek` reads `[tool.prek]` from `pyproject.toml` and `[package.metadata.prek]` or `[workspace.metadata.prek]` from `Cargo.toml`.
 - Built-in support for [workspaces](<https://prek.j178.dev/monorepos/>) means monorepos can keep separate configs per project and still run everything from one command, while independent same-depth projects can run concurrently without mixing file scopes.
-- On Git 2.54 or later, try hooks in one checkout with `prek install --scope worktree` or share them across the repository with `--scope repo`.
+- On Git 2.54 or later, try hooks in one checkout with `prek install --scope worktree`, share them across the repository with `--scope repo`, or enable them across repositories with `--scope global`.
 - [`prek install`](<https://prek.j178.dev/reference/cli/#prek-install>) and [`prek uninstall`](<https://prek.j178.dev/reference/cli/#prek-uninstall>) honor repo-local and worktree-local `core.hooksPath` when managing shims.
 - Hook [`groups`](<https://prek.j178.dev/reference/configuration/#groups>) let one config define workflows such as CI, linting, or formatting; `--group`, `--require-group`, and `--no-group` select them at runtime.
 - [`prek run`](<https://prek.j178.dev/reference/cli/#prek-run>) can select or skip multiple projects and hooks, target tracked files with repeatable `--glob` or `--directory` filters, pass explicit paths with `--files`, and preview the selection with `--dry-run`.
@@ -1452,58 +1452,27 @@ Short recipes for setup patterns that go beyond the default project-local workfl
 
 ## Enable a Global Hook with Git Config
 
-Git 2.54 introduced [config-based hooks](<https://github.blog/open-source/git/highlights-from-git-2-54/#h-config-based-hooks>), which let Git run hooks from config instead of hook scripts. This is useful when you want a personal `prek` hook that works across repositories.
+On Git 2.54 or later, run this command once, from any directory, to enable prek across your repositories:
+
+```bash
+prek install --scope global
+```
+
+When you commit, prek discovers the configuration in that repository. If the repository has no configuration, the commit proceeds. Use `--hook-type` to register another event, for example `prek install --scope global --hook-type pre-push`.
 
 > [!WARNING]
 >
 > **Only enable discovery for repositories you trust**
 >
-> The discovery form below reads the current repository's config and executes its hooks during Git operations. A repository can therefore cause project-controlled code to run with your user permissions. Use this pattern only for trusted repositories. For broader use, point the hook at a fixed config that you control and review the [Security Guide](<https://prek.j178.dev/dev/security/index.md>).
+> A repository you commit to can run the hooks in its configuration with your user permissions. If you work with untrusted repositories, choose a fixed configuration you control. See the [Security Guide](<https://prek.j178.dev/dev/security/index.md>).
 
-Confirm that your Git version supports config-based hooks:
-
-```bash
-git --version
-```
-
-The version must be 2.54 or newer.
-
-Choose the Git hook event you want to run on, for example `pre-commit`, then register a global config-based hook:
+To run the same checks everywhere, pass your configuration file at install time:
 
 ```bash
-git config --global hook.prek-pre-commit.event pre-commit
-git config --global hook.prek-pre-commit.command 'prek hook-impl --hook-type pre-commit --skip-on-missing-config --'
+prek install --scope global --config ~/.config/prek/global-hooks.toml
 ```
 
-Edit your global Git config directly, for example in `~/.gitconfig`:
-
-```text
-[hook "prek-pre-commit"]
-    event = pre-commit
-    command = prek hook-impl --hook-type pre-commit --skip-on-missing-config --
-```
-
-The config has three moving parts:
-
-- `hook.<friendly-name>.event`: the Git hook event to listen for, such as `pre-commit`, `pre-push`, or `commit-msg`.
-- `hook.<friendly-name>.command`: the command Git runs for that event.
-- `<friendly-name>`: a user-defined name for this configured hook. Keep it unique in your Git config.
-
-> [!TIP]
->
-> **Keep these command options**
->
-> Keep `--skip-on-missing-config` in the command so repositories without a `prek.toml` or `.pre-commit-config.yaml` do not fail ordinary Git operations.
->
-> Keep the trailing `--` so Git-provided hook arguments, such as a `commit-msg` filename or `pre-push` remote name and URL, are forwarded to `prek hook-impl` instead of being parsed as hook selectors.
-
-By default, `prek hook-impl` discovers the current repository's config. If you want one global hook config to run in every repository, pass that config explicitly:
-
-```bash
-git config --global hook.<friendly-name>.command 'prek hook-impl --hook-type <event> --config <config-file> --'
-```
-
-For example, a global config file at `~/.config/prek/global-hooks.toml` can run gitleaks in every repository:
+prek records the absolute path and reads the file each time the hook runs. You can edit it without reinstalling. For example, to run gitleaks:
 
 ```toml
 [[repos]]
@@ -1512,23 +1481,16 @@ rev = "v8.24.2"
 hooks = [{ id = "gitleaks" }]
 ```
 
-Then point the global Git hook at that config:
-
-```bash
-git config --global hook.gitleaks.event pre-commit
-git config --global hook.gitleaks.command 'prek hook-impl --hook-type pre-commit --config ~/.config/prek/global-hooks.toml --'
-```
+A repository or worktree installation takes precedence for the same event, including an executable prek or pre-commit shim. To see which hooks Git will run in the current checkout, use `git hook list --show-scope pre-commit`.
 
 ### Remove a global config-based hook
 
-Remove both keys for the friendly name you registered. For the first example on this page, run:
-
 ```bash
-git config --global --unset-all hook.prek-pre-commit.event
-git config --global --unset-all hook.prek-pre-commit.command
+prek uninstall --scope global --hook-type pre-commit
+prek uninstall --scope global --all
 ```
 
-For a different friendly name, replace `prek-pre-commit` in both commands. Use `prek uninstall --scope repo` to remove hooks installed by prek for a repository.
+The first command removes the global pre-commit registration. The second removes all global events installed by prek. If you previously registered a hook manually, remove its section by name, for example `git config --global --remove-section hook.prek-pre-commit`.
 
 ## More recipes
 
@@ -2109,12 +2071,13 @@ Refresh all cached data
 
 **[`--scope`](<#prek-install--scope>) *scope***
 
-Choose which worktrees will run the installed hooks.
+Choose where to register the hooks.
 
-Defaults to `repo` in the main checkout and `worktree` in a linked worktree. A worktree registration overrides a repository registration for the same event.
+Defaults to `repo` in the main checkout and `worktree` in a linked worktree. Use `global` to install for every repository on Git 2.54 or later. Without an explicit `--config`, global hooks discover each repository's config and skip repositories without one. Worktree hooks override repository hooks, which override global hooks for the same event.
 
 Possible values:
 
+- `global`
 - `repo`
 - `worktree`
 
@@ -2794,10 +2757,11 @@ Refresh all cached data
 
 Choose which hook registrations to remove.
 
-Defaults to `repo` in the main checkout and `worktree` in a linked worktree. Removing a worktree registration restores any inherited repository hook.
+Defaults to `repo` in the main checkout and `worktree` in a linked worktree. Use `global` to remove a user-wide registration. Removing a repository or worktree registration restores any inherited hook for the same event.
 
 Possible values:
 
+- `global`
 - `repo`
 - `worktree`
 
@@ -8093,6 +8057,8 @@ On older Git versions, prek installs scripts (shims) in the effective hooks dire
 
 `prek uninstall --all` removes the hooks managed by prek, including installations that use a different mechanism for each event.
 
+To enable prek across repositories on Git 2.54 or later, run `prek install --scope global`. By default it uses the committing repository's configuration and skips repositories without one. Pass `--config` to use one fixed configuration everywhere. See [Enable a Global Hook with Git Config](<https://prek.j178.dev/dev/cookbook/index.md#enable-a-global-hook-with-git-config>).
+
 ## How do I install hooks for one worktree?
 
 In a linked worktree, `prek install` defaults to worktree scope. In the main checkout, it defaults to repository scope. Use `--scope` to choose explicitly from either checkout.
@@ -8109,7 +8075,7 @@ The first command shares a hook across the repository. The second overrides that
 >
 > **New worktrees inherit a copy of the source worktree's hooks**
 >
-> `git worktree add` copies the source worktree's `config.worktree`, including any hooks installed with `prek install --scope worktree`. Later changes apply to each copy independently. To fall back to a repository hook, run `prek uninstall --scope worktree --hook-type pre-commit` in the new worktree.
+> `git worktree add` copies the source worktree's `config.worktree`, including any hooks installed with `prek install --scope worktree`. Later changes apply to each copy independently. To fall back to a repository or global hook, run `prek uninstall --scope worktree --hook-type pre-commit` in the new worktree.
 
 Private installations require Git 2.54 or later. On older Git versions, use `prek install --scope repo` from a linked worktree to install a repository shim. Git uses each checkout's effective hooks directory to find shims. On supported Git versions, migrate any existing shared shim for the same event before installing a private hook.
 
@@ -8332,6 +8298,7 @@ For a compatibility-focused command mapping, see [Compatibility with pre-commit]
 
 - On Git 2.54 or later, `prek install` registers new hooks in the repository's Git config. Reinstalling an existing prek or pre-commit shim preserves its legacy hook.
 - In a linked checkout, `prek install` and `prek uninstall` default to `--scope worktree` (Git 2.54 or later). Use `--scope repo` to manage hooks shared by all worktrees. See [Worktree installation](<https://prek.j178.dev/dev/faq/index.md#how-do-i-install-hooks-for-one-worktree>).
+- Use `prek install --scope global` to enable hooks across repositories on Git 2.54 or later. By default the hook uses each repository's configuration and skips repositories without one. See [Global installation](<https://prek.j178.dev/dev/cookbook/index.md#enable-a-global-hook-with-git-config>).
 - `prek install` and `prek uninstall` honor repo-local and worktree-local `core.hooksPath` when choosing where to manage Git shims.
 
 ### `prek validate-config`

@@ -62,6 +62,8 @@ On older Git versions, prek installs scripts (shims) in the effective hooks dire
 
 `prek uninstall --all` removes the hooks managed by prek, including installations that use a different mechanism for each event.
 
+To enable prek across repositories on Git 2.54 or later, run `prek install --scope global`. By default it uses the committing repository's configuration and skips repositories without one. Pass `--config` to use one fixed configuration everywhere. See [Enable a Global Hook with Git Config](<https://prek.j178.dev/dev/cookbook/index.md#enable-a-global-hook-with-git-config>).
+
 ## How do I install hooks for one worktree?
 
 In a linked worktree, `prek install` defaults to worktree scope. In the main checkout, it defaults to repository scope. Use `--scope` to choose explicitly from either checkout.
@@ -78,7 +80,7 @@ The first command shares a hook across the repository. The second overrides that
 >
 > **New worktrees inherit a copy of the source worktree's hooks**
 >
-> `git worktree add` copies the source worktree's `config.worktree`, including any hooks installed with `prek install --scope worktree`. Later changes apply to each copy independently. To fall back to a repository hook, run `prek uninstall --scope worktree --hook-type pre-commit` in the new worktree.
+> `git worktree add` copies the source worktree's `config.worktree`, including any hooks installed with `prek install --scope worktree`. Later changes apply to each copy independently. To fall back to a repository or global hook, run `prek uninstall --scope worktree --hook-type pre-commit` in the new worktree.
 
 Private installations require Git 2.54 or later. On older Git versions, use `prek install --scope repo` from a linked worktree to install a repository shim. Git uses each checkout's effective hooks directory to find shims. On supported Git versions, migrate any existing shared shim for the same event before installing a private hook.
 
