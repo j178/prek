@@ -35,10 +35,9 @@ pub(crate) async fn hook_impl(
     args: Vec<OsString>,
     printer: Printer,
 ) -> Result<ExitStatus> {
-    // A global install cannot check every repository for existing shims. Git
-    // runs the checkout's hook script after configured hooks, so let an active
-    // prek or pre-commit shim handle the event here.
-    if from_global && cli::install::has_active_shim(hook_type)? {
+    // Global hooks also fire in bare repositories, where there are no files to
+    // check. In a checkout, Git runs any existing shim after configured hooks.
+    if from_global && (!git::has_worktree().await? || cli::install::has_active_shim(hook_type)?) {
         return Ok(ExitStatus::Success);
     }
     let stdin = read_hook_stdin(hook_type).await?;

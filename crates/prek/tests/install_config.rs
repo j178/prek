@@ -8,6 +8,65 @@ use crate::common::{TestEnv, cmd_snapshot};
 
 mod common;
 
+/// A bare mirror can push with a global hook, even when it has no project or
+/// the registration pins a config that is unavailable on this machine.
+#[test]
+fn global_pre_push_skips_bare_repositories() {
+    let context = TestEnv::new().init_git();
+    if !context.git().supports_config_hooks() {
+        return;
+    }
+    context
+        .git()
+        .run(["commit", "--allow-empty", "-m", "initial"])
+        .run(["clone", "--bare", ".", "mirror.git"]);
+    let mirror = context.child("mirror.git");
+    let global = context.home_dir().join("gitconfig");
+    let mut install = context.install();
+    install.env("GIT_CONFIG_GLOBAL", &global).args([
+        "--scope",
+        "global",
+        "--hook-type",
+        "pre-push",
+    ]);
+    install.assert().success();
+
+    // A launcher may invoke the registered hook without Git's exported GIT_DIR.
+    context
+        .command()
+        .current_dir(&mirror)
+        .env_remove("GIT_DIR")
+        .args([
+            "hook-impl",
+            "--from-global",
+            "--hook-type=pre-push",
+            "--",
+            "origin",
+            "..",
+        ])
+        .assert()
+        .success();
+
+    let push = |refspec: &str| {
+        let mut cmd = context.git_at(&mirror).command();
+        cmd.env("GIT_CONFIG_GLOBAL", &global)
+            .args(["push", "--quiet", "..", refspec]);
+        cmd
+    };
+    push("HEAD:refs/heads/from-mirror").assert().success();
+    install
+        .args(["--config", "missing.toml"])
+        .assert()
+        .success();
+    cmd_snapshot!(context, push("HEAD:refs/heads/from-mirror-pinned"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+
+    ----- stderr -----
+    ");
+}
+
 /// A global hook discovers the committing repository or uses a pinned config.
 /// Removing narrower installations restores the inherited command for that event.
 #[test]
