@@ -50,7 +50,7 @@ prek run --all-files
 
 `prek list` shows the discovered projects and hooks. In this example, `frontend/package.json` is checked by both `frontend`'s JSON hook and the root's whitespace hook. A child config adds checks; it does not override its parent.
 
-To run hooks automatically when committing, install the Git shim once from the repository root:
+To run hooks automatically when committing, install the Git hook once from the repository root:
 
 ```bash
 prek install

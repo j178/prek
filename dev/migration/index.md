@@ -45,7 +45,7 @@ The project must install its Node dependencies before this hook runs. Map the re
 | Shell pipeline or expansion | Prefer a direct command; otherwise set `shell` explicitly |
 | Husky hook script | A Git stage plus `prek install` |
 
-If a Husky script also performs unrelated work, keep that work in a project script and call the script from a local hook. This keeps the Git shim small and makes the command easy to run outside Git.
+If a Husky script also performs unrelated work, keep that work in a project script and call the script from a local hook. You can then run the same script outside Git.
 
 ## From Lefthook
 
@@ -53,13 +53,13 @@ Translate each Lefthook command into a local hook:
 
 | Lefthook concept | prek equivalent |
 | --- | --- |
-| Hook name such as `pre-commit` or `pre-push` | Hook `stages` and an installed Git shim |
+| Hook name such as `pre-commit` or `pre-push` | Hook `stages` and an installed Git hook |
 | `commands.<name>.run` | Local hook `entry` and `args` |
 | `{staged_files}` | The default `pass_filenames = true` behavior |
 | `glob` and `exclude` | `files`, `types`, and `exclude` |
 | Parallel command groups | Hooks with the same `priority` |
 
-Installing a shim and making a hook eligible for that stage are separate choices. For example:
+Installing a Git hook and making a check eligible for that stage are separate choices. For example:
 
 ```toml
 default_install_hook_types = ["pre-commit", "pre-push"]
@@ -80,19 +80,9 @@ Give independent hooks the same explicit [`priority`](<https://prek.j178.dev/dev
 
 ## Keep the existing hook during rollout
 
-If `.git/hooks/<hook-name>` contains a custom hook or belongs to a tool other than prek or pre-commit, a normal `prek install` moves it to `<hook-name>.legacy` and installs prek in migration mode. The prek shim runs both hook implementations.
+From the main checkout, run `prek install`. On Git 2.54 or later, a new registration leaves a custom directory hook in place. Git runs prek first and the custom script afterwards. Remove the custom script when you have moved its checks into prek.
 
-```bash
-prek install
-```
-
-When the migration is complete, replace the legacy hook:
-
-```bash
-prek install --force
-```
-
-Before using `--force`, make sure the old hook contains no checks that are still needed. If you uninstall while migration mode is active, `prek uninstall` restores the legacy hook to its original path.
+On older Git versions, or when installing shims explicitly, prek moves an existing custom script to `<hook-name>.legacy`. The shim runs the legacy script before prek. After verifying that its checks have been migrated, use `prek install --force` to remove the legacy copy. Uninstalling a shim while migration mode is active restores the original script.
 
 ## Migration checklist
 
@@ -101,5 +91,5 @@ Before using `--force`, make sure the old hook contains no checks that are still
 3. Configure every Git stage that the old tool handled.
 4. Stage the config and run `prek run --all-files`.
 5. Add the same command to [CI](<https://prek.j178.dev/dev/ci/index.md>).
-6. Install the Git shims, initially preserving the old hook if useful.
+6. Install the Git hooks with `prek install`.
 7. Remove the old tool and dependencies only after local and CI runs agree.

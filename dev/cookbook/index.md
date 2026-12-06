@@ -80,7 +80,7 @@ git config --global --unset-all hook.prek-pre-commit.event
 git config --global --unset-all hook.prek-pre-commit.command
 ```
 
-For a different friendly name, replace `prek-pre-commit` in both commands. This changes the global Git configuration; it does not remove project-local hook scripts installed by `prek install`.
+For a different friendly name, replace `prek-pre-commit` in both commands. Use `prek uninstall` to remove hooks installed by prek for a repository.
 
 ## More recipes
 

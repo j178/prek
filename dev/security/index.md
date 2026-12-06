@@ -1,6 +1,6 @@
 # Security Guide
 
-A hook configuration is executable project code. Installing a Git shim or running `prek run` authorizes the selected hooks, their installation steps, and their dependencies to execute with the current user's permissions.
+A hook configuration is executable project code. Installing a Git hook or running `prek run` authorizes the selected hooks, their installation steps, and their dependencies to execute with the current user's permissions.
 
 ## Review configurations before running them
 

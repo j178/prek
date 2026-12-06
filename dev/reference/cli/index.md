@@ -27,11 +27,11 @@ prek [OPTIONS] [HOOK|PROJECT]... [COMMAND]
 
 **[`prek init`](<#prek-init>)**
 
-Create a prek configuration and install Git hook shims
+Create a prek configuration and install Git hooks
 
 **[`prek install`](<#prek-install>)**
 
-Install prek Git hook shims
+Install prek Git hooks
 
 **[`prek prepare-hooks`](<#prek-prepare-hooks>)**
 
@@ -51,7 +51,7 @@ List configured hooks
 
 **[`prek uninstall`](<#prek-uninstall>)**
 
-Uninstall prek Git hook shims
+Uninstall prek Git hooks
 
 **[`prek validate-config`](<#prek-validate-config>)**
 
@@ -83,7 +83,7 @@ Manage the prek installation
 
 ## prek init
 
-Create a prek configuration and install Git hook shims
+Create a prek configuration and install Git hooks
 
 ### Usage
 
@@ -144,7 +144,7 @@ Write trace logs to the specified file. If not specified, trace logs will be wri
 
 **[`--no-install`](<#prek-init--no-install>)**
 
-Do not install Git hook shims
+Do not install Git hooks
 
 **[`--no-progress`](<#prek-init--no-progress>)**
 
@@ -174,13 +174,13 @@ Display the prek version
 
 ## prek install
 
-Install prek Git hook shims.
+Install prek Git hooks.
 
-The effective hooks directory defaults to `.git/hooks/`, but repo-local or worktree-local `core.hooksPath` is honored when set.
+Register new hooks in Git config on Git 2.54 or later. Older Git versions install shims in the effective hooks directory. Reinstalling updates existing hooks in place.
 
-The Git shims installed by this command are determined by `--hook-type` or `default_install_hook_types` in the config file, falling back to `pre-commit` when neither is set.
+The Git hooks installed by this command are determined by `--hook-type` or `default_install_hook_types` in the config file, falling back to `pre-commit` when neither is set.
 
-A hook's `stages` field does not affect which Git shims this command installs.
+A hook's `stages` field does not affect which Git hooks this command installs.
 
 ### Usage
 
@@ -232,7 +232,7 @@ Path to alternate config file
 
 **[`--force`](<#prek-install--force>), `--overwrite`, `-f`**
 
-Force installation and overwrite existing Git shims.
+Overwrite existing hook files when installing shims.
 
 If `core.hooksPath` is configured outside this repository, install the shims into this repository's default hooks directory.
 
@@ -248,15 +248,15 @@ Display the concise help for this command
 
 **[`--hook-command`](<#prek-install--hook-command>) *command***
 
-Command used by the installed Git shims to launch prek.
+Command used by the installed Git hooks to launch prek.
 
 For example, `--hook-command 'mise exec -- prek'` or `--hook-command 'uv tool run prek'`.
 
 **[`--hook-type`](<#prek-install--hook-type>), `-t` *hook-type***
 
-Which Git shim(s) to install.
+Which Git hook type(s) to install.
 
-Specifies which Git hook type(s) you want to install shims for. Can be specified multiple times to install shims for multiple hook types.
+Selects the Git events to install. Can be specified multiple times.
 
 If not specified, uses `default_install_hook_types` from the config file, or defaults to `pre-commit` if that is also not set.
 
@@ -325,7 +325,7 @@ Display the prek version
 
 Prepare environments for configured hooks.
 
-This command does not install Git shims. To install the Git shims along with the hook environments in one command, use `prek install --prepare-hooks`.
+This command does not install Git hooks. To install the Git hooks along with the hook environments in one command, use `prek install --prepare-hooks`.
 
 ### Usage
 
@@ -884,7 +884,7 @@ Display the prek version
 
 ## prek uninstall
 
-Uninstall prek Git hook shims
+Uninstall prek Git hooks
 
 ### Usage
 
@@ -896,9 +896,7 @@ prek uninstall [OPTIONS]
 
 **[`--all`](<#prek-uninstall--all>)**
 
-Uninstall all prek-managed Git shims.
-
-Scans the hooks directory and removes every hook managed by prek, regardless of hook type.
+Uninstall every prek-managed hook in this repository
 
 **[`--cd`](<#prek-uninstall--cd>), `-C` *dir***
 
@@ -934,9 +932,9 @@ Display the concise help for this command
 
 **[`--hook-type`](<#prek-uninstall--hook-type>), `-t` *hook-type***
 
-Which Git shim(s) to uninstall.
+Which Git hook type(s) to uninstall.
 
-Specifies which Git hook type(s) you want to uninstall shims for. Can be specified multiple times to uninstall shims for multiple hook types.
+Selects the Git events to uninstall. Can be specified multiple times.
 
 If not specified, uses `default_install_hook_types` from the config file, or defaults to `pre-commit` if that is also not set. Use `--all` to remove all prek-managed hooks.
 

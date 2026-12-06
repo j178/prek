@@ -89,7 +89,7 @@ Thank you to everyone supporting prek's development, including our private spons
 - It supports native [`prek.toml`](<https://prek.j178.dev/configuration/>) in addition to pre-commit YAML, and [`prek util yaml-to-toml`](<https://prek.j178.dev/reference/cli/#prek-util-yaml-to-toml>) helps migrate existing configs.
 - Keep hook configuration in the project manifest you already use. `prek` reads `[tool.prek]` from `pyproject.toml` and `[package.metadata.prek]` or `[workspace.metadata.prek]` from `Cargo.toml`.
 - Built-in support for [workspaces](<https://prek.j178.dev/monorepos/>) means monorepos can keep separate configs per project and still run everything from one command, while independent same-depth projects can run concurrently without mixing file scopes.
-- [`prek install`](<https://prek.j178.dev/reference/cli/#prek-install>) and [`prek uninstall`](<https://prek.j178.dev/reference/cli/#prek-uninstall>) honor repo-local and worktree-local `core.hooksPath`.
+- [`prek install`](<https://prek.j178.dev/reference/cli/#prek-install>) and [`prek uninstall`](<https://prek.j178.dev/reference/cli/#prek-uninstall>) honor repo-local and worktree-local `core.hooksPath` when managing shims.
 - Hook [`groups`](<https://prek.j178.dev/reference/configuration/#groups>) let one config define workflows such as CI, linting, or formatting; `--group`, `--require-group`, and `--no-group` select them at runtime.
 - [`prek run`](<https://prek.j178.dev/reference/cli/#prek-run>) can select or skip multiple projects and hooks, target tracked files with repeatable `--glob` or `--directory` filters, pass explicit paths with `--files`, and preview the selection with `--dry-run`.
 - The progress UI streams a live preview from running hooks, so long-running checks do not look stuck and failures are easier to diagnose.
@@ -512,7 +512,7 @@ From the root of a Git repository without an existing hook configuration, run:
 prek init
 ```
 
-This creates a starter `prek.toml` and installs the `pre-commit` Git shim so Git runs prek when you commit.
+This creates a starter `prek.toml` and installs the `pre-commit` Git hook so Git runs prek when you commit.
 
 > [!NOTE]
 >
@@ -574,7 +574,7 @@ hooks = [
 ]
 ```
 
-Because `prek init` installed the Git shim, every `git commit` invokes the configured hooks for the files in that commit. Run `prek install` to reinstall the shim later, or `prek uninstall` to remove it.
+Because `prek init` installed the Git hook, every `git commit` invokes the configured hooks for the files in that commit. Use `prek uninstall` to remove the Git hook and `prek install` to install it again.
 
 ### 4\. Go further
 
@@ -634,7 +634,7 @@ The project must install its Node dependencies before this hook runs. Map the re
 | Shell pipeline or expansion | Prefer a direct command; otherwise set `shell` explicitly |
 | Husky hook script | A Git stage plus `prek install` |
 
-If a Husky script also performs unrelated work, keep that work in a project script and call the script from a local hook. This keeps the Git shim small and makes the command easy to run outside Git.
+If a Husky script also performs unrelated work, keep that work in a project script and call the script from a local hook. You can then run the same script outside Git.
 
 ## From Lefthook
 
@@ -642,13 +642,13 @@ Translate each Lefthook command into a local hook:
 
 | Lefthook concept | prek equivalent |
 | --- | --- |
-| Hook name such as `pre-commit` or `pre-push` | Hook `stages` and an installed Git shim |
+| Hook name such as `pre-commit` or `pre-push` | Hook `stages` and an installed Git hook |
 | `commands.<name>.run` | Local hook `entry` and `args` |
 | `{staged_files}` | The default `pass_filenames = true` behavior |
 | `glob` and `exclude` | `files`, `types`, and `exclude` |
 | Parallel command groups | Hooks with the same `priority` |
 
-Installing a shim and making a hook eligible for that stage are separate choices. For example:
+Installing a Git hook and making a check eligible for that stage are separate choices. For example:
 
 ```toml
 default_install_hook_types = ["pre-commit", "pre-push"]
@@ -669,19 +669,9 @@ Give independent hooks the same explicit [`priority`](<https://prek.j178.dev/dev
 
 ## Keep the existing hook during rollout
 
-If `.git/hooks/<hook-name>` contains a custom hook or belongs to a tool other than prek or pre-commit, a normal `prek install` moves it to `<hook-name>.legacy` and installs prek in migration mode. The prek shim runs both hook implementations.
+From the main checkout, run `prek install`. On Git 2.54 or later, a new registration leaves a custom directory hook in place. Git runs prek first and the custom script afterwards. Remove the custom script when you have moved its checks into prek.
 
-```bash
-prek install
-```
-
-When the migration is complete, replace the legacy hook:
-
-```bash
-prek install --force
-```
-
-Before using `--force`, make sure the old hook contains no checks that are still needed. If you uninstall while migration mode is active, `prek uninstall` restores the legacy hook to its original path.
+On older Git versions, or when installing shims explicitly, prek moves an existing custom script to `<hook-name>.legacy`. The shim runs the legacy script before prek. After verifying that its checks have been migrated, use `prek install --force` to remove the legacy copy. Uninstalling a shim while migration mode is active restores the original script.
 
 ## Migration checklist
 
@@ -690,7 +680,7 @@ Before using `--force`, make sure the old hook contains no checks that are still
 3. Configure every Git stage that the old tool handled.
 4. Stage the config and run `prek run --all-files`.
 5. Add the same command to [CI](<https://prek.j178.dev/dev/ci/index.md>).
-6. Install the Git shims, initially preserving the old hook if useful.
+6. Install the Git hooks with `prek install`.
 7. Remove the old tool and dependencies only after local and CI runs agree.
 
 # Usage
@@ -1262,7 +1252,7 @@ prek run --all-files
 
 `prek list` shows the discovered projects and hooks. In this example, `frontend/package.json` is checked by both `frontend`'s JSON hook and the root's whitespace hook. A child config adds checks; it does not override its parent.
 
-To run hooks automatically when committing, install the Git shim once from the repository root:
+To run hooks automatically when committing, install the Git hook once from the repository root:
 
 ```bash
 prek install
@@ -1537,7 +1527,7 @@ git config --global --unset-all hook.prek-pre-commit.event
 git config --global --unset-all hook.prek-pre-commit.command
 ```
 
-For a different friendly name, replace `prek-pre-commit` in both commands. This changes the global Git configuration; it does not remove project-local hook scripts installed by `prek install`.
+For a different friendly name, replace `prek-pre-commit` in both commands. Use `prek uninstall` to remove hooks installed by prek for a repository.
 
 ## More recipes
 
@@ -1842,11 +1832,11 @@ prek [OPTIONS] [HOOK|PROJECT]... [COMMAND]
 
 **[`prek init`](<#prek-init>)**
 
-Create a prek configuration and install Git hook shims
+Create a prek configuration and install Git hooks
 
 **[`prek install`](<#prek-install>)**
 
-Install prek Git hook shims
+Install prek Git hooks
 
 **[`prek prepare-hooks`](<#prek-prepare-hooks>)**
 
@@ -1866,7 +1856,7 @@ List configured hooks
 
 **[`prek uninstall`](<#prek-uninstall>)**
 
-Uninstall prek Git hook shims
+Uninstall prek Git hooks
 
 **[`prek validate-config`](<#prek-validate-config>)**
 
@@ -1898,7 +1888,7 @@ Manage the prek installation
 
 ## prek init
 
-Create a prek configuration and install Git hook shims
+Create a prek configuration and install Git hooks
 
 ### Usage
 
@@ -1959,7 +1949,7 @@ Write trace logs to the specified file. If not specified, trace logs will be wri
 
 **[`--no-install`](<#prek-init--no-install>)**
 
-Do not install Git hook shims
+Do not install Git hooks
 
 **[`--no-progress`](<#prek-init--no-progress>)**
 
@@ -1989,13 +1979,13 @@ Display the prek version
 
 ## prek install
 
-Install prek Git hook shims.
+Install prek Git hooks.
 
-The effective hooks directory defaults to `.git/hooks/`, but repo-local or worktree-local `core.hooksPath` is honored when set.
+Register new hooks in Git config on Git 2.54 or later. Older Git versions install shims in the effective hooks directory. Reinstalling updates existing hooks in place.
 
-The Git shims installed by this command are determined by `--hook-type` or `default_install_hook_types` in the config file, falling back to `pre-commit` when neither is set.
+The Git hooks installed by this command are determined by `--hook-type` or `default_install_hook_types` in the config file, falling back to `pre-commit` when neither is set.
 
-A hook's `stages` field does not affect which Git shims this command installs.
+A hook's `stages` field does not affect which Git hooks this command installs.
 
 ### Usage
 
@@ -2047,7 +2037,7 @@ Path to alternate config file
 
 **[`--force`](<#prek-install--force>), `--overwrite`, `-f`**
 
-Force installation and overwrite existing Git shims.
+Overwrite existing hook files when installing shims.
 
 If `core.hooksPath` is configured outside this repository, install the shims into this repository's default hooks directory.
 
@@ -2063,15 +2053,15 @@ Display the concise help for this command
 
 **[`--hook-command`](<#prek-install--hook-command>) *command***
 
-Command used by the installed Git shims to launch prek.
+Command used by the installed Git hooks to launch prek.
 
 For example, `--hook-command 'mise exec -- prek'` or `--hook-command 'uv tool run prek'`.
 
 **[`--hook-type`](<#prek-install--hook-type>), `-t` *hook-type***
 
-Which Git shim(s) to install.
+Which Git hook type(s) to install.
 
-Specifies which Git hook type(s) you want to install shims for. Can be specified multiple times to install shims for multiple hook types.
+Selects the Git events to install. Can be specified multiple times.
 
 If not specified, uses `default_install_hook_types` from the config file, or defaults to `pre-commit` if that is also not set.
 
@@ -2140,7 +2130,7 @@ Display the prek version
 
 Prepare environments for configured hooks.
 
-This command does not install Git shims. To install the Git shims along with the hook environments in one command, use `prek install --prepare-hooks`.
+This command does not install Git hooks. To install the Git hooks along with the hook environments in one command, use `prek install --prepare-hooks`.
 
 ### Usage
 
@@ -2699,7 +2689,7 @@ Display the prek version
 
 ## prek uninstall
 
-Uninstall prek Git hook shims
+Uninstall prek Git hooks
 
 ### Usage
 
@@ -2711,9 +2701,7 @@ prek uninstall [OPTIONS]
 
 **[`--all`](<#prek-uninstall--all>)**
 
-Uninstall all prek-managed Git shims.
-
-Scans the hooks directory and removes every hook managed by prek, regardless of hook type.
+Uninstall every prek-managed hook in this repository
 
 **[`--cd`](<#prek-uninstall--cd>), `-C` *dir***
 
@@ -2749,9 +2737,9 @@ Display the concise help for this command
 
 **[`--hook-type`](<#prek-uninstall--hook-type>), `-t` *hook-type***
 
-Which Git shim(s) to uninstall.
+Which Git hook type(s) to uninstall.
 
-Specifies which Git hook type(s) you want to uninstall shims for. Can be specified multiple times to uninstall shims for multiple hook types.
+Selects the Git events to uninstall. Can be specified multiple times.
 
 If not specified, uses `default_install_hook_types` from the config file, or defaults to `pre-commit` if that is also not set. Use `--all` to remove all prek-managed hooks.
 
@@ -7593,7 +7581,7 @@ Hooks run from the Git repository root. Candidate files come from the Git reposi
 
 ## Git hook installation
 
-Run `prek install` from the repository root to install Git shims for the whole repository. Installation uses the root config's `default_install_hook_types`; it does not combine values from nested configs. Explicit `--hook-type` options take precedence. See [`prek install`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-install>).
+Run `prek install` from the repository root to include all projects in the checkout. Only the root config supplies `default_install_hook_types` for this installation. Explicit `--hook-type` options take precedence. See [`prek install`](<https://prek.j178.dev/dev/reference/cli/index.md#prek-install>).
 
 # Environment Variable Reference
 
@@ -7939,16 +7927,9 @@ Replace `check-yaml` with the ID of the failing hook.
 
 ## A hook does not run during Git operations
 
-Confirm that the expected Git shim is installed:
+Run `prek install` and check its output for the installed Git event. On Git 2.54 or later, `git hook list --show-scope pre-commit` lists configured hooks and directory hooks for that event. For a shim on older Git versions, `git rev-parse --git-path hooks/pre-commit` shows its expected path.
 
-```bash
-prek install
-git config --show-origin --get core.hooksPath
-```
-
-`prek install` defaults to the `pre-commit` shim. Other stages require either `default_install_hook_types` in the config or an explicit `prek install --hook-type <stage>`. A hook's `stages` setting controls whether it is eligible to run, but does not install the corresponding Git shim.
-
-If another tool already owned the hook, check the install output for migration mode. prek may be running both its own hook and a preserved `.legacy` hook.
+`prek install` defaults to the `pre-commit` event. Other events require either `default_install_hook_types` in the config or an explicit `prek install --hook-type <stage>`. A hook's `stages` setting controls which events can invoke it.
 
 ## A hook is skipped or receives no files
 
@@ -8077,24 +8058,23 @@ prek run --refresh
 
 ## What does `prek install --prepare-hooks` do?
 
-In short, it installs the Git shims **and** prepares the environments for the hooks managed by prek. It is inherited from the original Python-based `pre-commit` tool to maintain compatibility with existing workflows.
+It installs the Git hooks that invoke prek and prepares the environments for the tools in your prek configuration. Without `--prepare-hooks`, prek prepares those environments on the first run. The older spelling `--install-hooks` remains an alias.
 
-It's a little confusing because it refers to two different kinds of hooks:
+`prek install` selects Git events using `--hook-type` or `default_install_hook_types`, defaulting to `pre-commit`. A hook's `stages` setting determines when that tool can run.
 
-1. **Git shims** – Scripts placed in Git's effective hooks directory, usually `.git/hooks/` unless `core.hooksPath` points elsewhere. Both prek and upstream `pre-commit` drop a small shim here so Git automatically runs them on `git commit`.
-2. **prek-managed hooks** – The tools listed in `.pre-commit-config.yaml`. When prek runs, it executes these hooks and prepares whatever runtime they need (for example, creating a Python virtual environment and installing the hook's dependencies before execution).
+## How does prek install Git hooks?
 
-Running `prek install` installs the first type: it writes the Git shim so that Git knows to call prek. Which Git shims get installed is determined by `--hook-type` or `default_install_hook_types` in the config file, and defaults to `pre-commit` if neither is set. This is not affected by a hook's `stages` field in the config: `stages` controls when a configured hook may run, not which Git shims `prek install` writes.
+On Git 2.54 or later, `prek install` registers new hooks in the repository's Git config. Git runs these before scripts in its hooks directory, including scripts installed by other tools. Run `git hook list --show-scope pre-commit` to see what Git will run for a given event. Older Git clients only run directory hooks.
 
-Adding `--prepare-hooks` tells prek to do that **and** proactively create the environments and caches required by the hooks that prek manages. That way, the next time Git invokes prek through the shim, the managed hooks are ready to run without additional setup. The older `--install-hooks` spelling remains as an alias.
+On older Git versions, prek installs scripts (shims) in the effective hooks directory. If an event already has a prek or pre-commit shim, reinstalling updates the shim in place, even after upgrading Git. This preserves the order of custom `.legacy` hooks, which run before prek. To move an event to Git config, run `prek uninstall -t <event>` followed by `prek install -t <event>` on Git 2.54 or later. Uninstalling the shim restores the legacy script.
 
-## How does `prek install` interact with `core.hooksPath` and worktrees?
+`prek uninstall --all` removes the hooks managed by prek, including installations that use a different mechanism for each event.
 
-If `core.hooksPath` is set in repo-local (`git config --local`) or worktree-local (`git config --worktree`) config, `prek install` and `prek uninstall` will honor it and operate on Git's effective hooks directory.
+## How does `core.hooksPath` affect installation?
 
-If `core.hooksPath` is only configured globally or system-wide, prek refuses to install or uninstall by default. That setting may be shared across repositories, so prek avoids mutating a hook location it does not own.
+`core.hooksPath` controls directory hooks. Git runs configured hooks even when this setting points to `/dev/null`. When managing shims, prek honors repository-local and worktree-local `core.hooksPath` settings. For global or system settings it refuses to modify the shared directory. In shim mode, `prek install --force` writes to the repository's default hooks directory.
 
-Use `prek install --force` to install into the repository's default hooks directory anyway. Use `--git-dir <GIT_DIR>` instead when you need to choose an explicit installation target.
+Use `prek install --git-dir <GIT_DIR>` to install shims explicitly in `<GIT_DIR>/hooks`, including when preparing a Git template.
 
 ## How do I use hooks from private repositories?
 
@@ -8289,10 +8269,10 @@ For a compatibility-focused command mapping, see [Compatibility with pre-commit]
 
 ### `prek init`
 
-- `prek init` creates a starter `prek.toml` at the Git worktree root and installs the Git hook shim in one command.
+- `prek init` creates a starter `prek.toml` at the Git worktree root and installs the Git hook in one command.
 - `prek init <PATH>` creates the configuration in an existing subdirectory. The path must be inside the current Git worktree.
 - `prek init --format yaml` creates `.pre-commit-config.yaml` instead. Existing configuration files are kept unchanged.
-- `prek init --no-install` creates the configuration without installing Git hook shims.
+- `prek init --no-install` creates the configuration without installing Git hooks.
 
 ### `prek run`
 
@@ -8307,6 +8287,7 @@ For a compatibility-focused command mapping, see [Compatibility with pre-commit]
 
 ### `prek install`
 
+- On Git 2.54 or later, `prek install` registers new hooks in the repository's Git config. Reinstalling an existing prek or pre-commit shim preserves its legacy hook.
 - `prek install` and `prek uninstall` honor repo-local and worktree-local `core.hooksPath` when choosing where to manage Git shims.
 
 ### `prek validate-config`
@@ -8347,7 +8328,7 @@ The `pre-commit hazmat` subcommand introduced in pre-commit [v4.5.0](<https://gi
 
 # Security Guide
 
-A hook configuration is executable project code. Installing a Git shim or running `prek run` authorizes the selected hooks, their installation steps, and their dependencies to execute with the current user's permissions.
+A hook configuration is executable project code. Installing a Git hook or running `prek run` authorizes the selected hooks, their installation steps, and their dependencies to execute with the current user's permissions.
 
 ## Review configurations before running them
 

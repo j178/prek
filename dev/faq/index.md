@@ -50,24 +50,23 @@ prek run --refresh
 
 ## What does `prek install --prepare-hooks` do?
 
-In short, it installs the Git shims **and** prepares the environments for the hooks managed by prek. It is inherited from the original Python-based `pre-commit` tool to maintain compatibility with existing workflows.
+It installs the Git hooks that invoke prek and prepares the environments for the tools in your prek configuration. Without `--prepare-hooks`, prek prepares those environments on the first run. The older spelling `--install-hooks` remains an alias.
 
-It's a little confusing because it refers to two different kinds of hooks:
+`prek install` selects Git events using `--hook-type` or `default_install_hook_types`, defaulting to `pre-commit`. A hook's `stages` setting determines when that tool can run.
 
-1. **Git shims** – Scripts placed in Git's effective hooks directory, usually `.git/hooks/` unless `core.hooksPath` points elsewhere. Both prek and upstream `pre-commit` drop a small shim here so Git automatically runs them on `git commit`.
-2. **prek-managed hooks** – The tools listed in `.pre-commit-config.yaml`. When prek runs, it executes these hooks and prepares whatever runtime they need (for example, creating a Python virtual environment and installing the hook's dependencies before execution).
+## How does prek install Git hooks?
 
-Running `prek install` installs the first type: it writes the Git shim so that Git knows to call prek. Which Git shims get installed is determined by `--hook-type` or `default_install_hook_types` in the config file, and defaults to `pre-commit` if neither is set. This is not affected by a hook's `stages` field in the config: `stages` controls when a configured hook may run, not which Git shims `prek install` writes.
+On Git 2.54 or later, `prek install` registers new hooks in the repository's Git config. Git runs these before scripts in its hooks directory, including scripts installed by other tools. Run `git hook list --show-scope pre-commit` to see what Git will run for a given event. Older Git clients only run directory hooks.
 
-Adding `--prepare-hooks` tells prek to do that **and** proactively create the environments and caches required by the hooks that prek manages. That way, the next time Git invokes prek through the shim, the managed hooks are ready to run without additional setup. The older `--install-hooks` spelling remains as an alias.
+On older Git versions, prek installs scripts (shims) in the effective hooks directory. If an event already has a prek or pre-commit shim, reinstalling updates the shim in place, even after upgrading Git. This preserves the order of custom `.legacy` hooks, which run before prek. To move an event to Git config, run `prek uninstall -t <event>` followed by `prek install -t <event>` on Git 2.54 or later. Uninstalling the shim restores the legacy script.
 
-## How does `prek install` interact with `core.hooksPath` and worktrees?
+`prek uninstall --all` removes the hooks managed by prek, including installations that use a different mechanism for each event.
 
-If `core.hooksPath` is set in repo-local (`git config --local`) or worktree-local (`git config --worktree`) config, `prek install` and `prek uninstall` will honor it and operate on Git's effective hooks directory.
+## How does `core.hooksPath` affect installation?
 
-If `core.hooksPath` is only configured globally or system-wide, prek refuses to install or uninstall by default. That setting may be shared across repositories, so prek avoids mutating a hook location it does not own.
+`core.hooksPath` controls directory hooks. Git runs configured hooks even when this setting points to `/dev/null`. When managing shims, prek honors repository-local and worktree-local `core.hooksPath` settings. For global or system settings it refuses to modify the shared directory. In shim mode, `prek install --force` writes to the repository's default hooks directory.
 
-Use `prek install --force` to install into the repository's default hooks directory anyway. Use `--git-dir <GIT_DIR>` instead when you need to choose an explicit installation target.
+Use `prek install --git-dir <GIT_DIR>` to install shims explicitly in `<GIT_DIR>/hooks`, including when preparing a Git template.
 
 ## How do I use hooks from private repositories?
 
