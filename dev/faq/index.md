@@ -56,11 +56,31 @@ It installs the Git hooks that invoke prek and prepares the environments for the
 
 ## How does prek install Git hooks?
 
-On Git 2.54 or later, `prek install` registers new hooks in the repository's Git config. Git runs these before scripts in its hooks directory, including scripts installed by other tools. Run `git hook list --show-scope pre-commit` to see what Git will run for a given event. Older Git clients only run directory hooks.
+On Git 2.54 or later, `prek install` registers new hooks in Git config. Git runs these before scripts in its hooks directory, including scripts installed by other tools. Run `git hook list --show-scope pre-commit` to see what Git will run for a given event. Older Git clients only run directory hooks.
 
 On older Git versions, prek installs scripts (shims) in the effective hooks directory. If an event already has a prek or pre-commit shim, reinstalling updates the shim in place, even after upgrading Git. This preserves the order of custom `.legacy` hooks, which run before prek. To move an event to Git config, run `prek uninstall -t <event>` followed by `prek install -t <event>` on Git 2.54 or later. Uninstalling the shim restores the legacy script.
 
 `prek uninstall --all` removes the hooks managed by prek, including installations that use a different mechanism for each event.
+
+## How do I install hooks for one worktree?
+
+In a linked worktree, `prek install` defaults to worktree scope. In the main checkout, it defaults to repository scope. Use `--scope` to choose explicitly from either checkout.
+
+```console
+$ prek install --scope repo -t pre-commit
+$ prek install --scope worktree -t pre-commit
+$ prek uninstall --scope worktree -t pre-commit
+```
+
+The first command shares a hook across the repository. The second overrides that event in the current checkout. The third removes the override so the shared hook runs again. `prek uninstall` uses the same default scope as `prek install` and `--all` applies to that scope.
+
+> [!NOTE]
+>
+> **New worktrees inherit a copy of the source worktree's hooks**
+>
+> `git worktree add` copies the source worktree's `config.worktree`, including any hooks installed with `prek install --scope worktree`. Later changes apply to each copy independently. To fall back to a repository hook, run `prek uninstall --scope worktree --hook-type pre-commit` in the new worktree.
+
+Private installations require Git 2.54 or later. On older Git versions, use `prek install --scope repo` from a linked worktree to install a repository shim. Git uses each checkout's effective hooks directory to find shims. On supported Git versions, migrate any existing shared shim for the same event before installing a private hook.
 
 ## How does `core.hooksPath` affect installation?
 

@@ -82,7 +82,7 @@ Give independent hooks the same explicit [`priority`](<https://prek.j178.dev/dev
 
 From the main checkout, run `prek install`. On Git 2.54 or later, a new registration leaves a custom directory hook in place. Git runs prek first and the custom script afterwards. Remove the custom script when you have moved its checks into prek.
 
-On older Git versions, or when installing shims explicitly, prek moves an existing custom script to `<hook-name>.legacy`. The shim runs the legacy script before prek. After verifying that its checks have been migrated, use `prek install --force` to remove the legacy copy. Uninstalling a shim while migration mode is active restores the original script.
+On older Git versions, or when installing shims explicitly, prek moves an existing custom script to `<hook-name>.legacy`. The shim runs the legacy script before prek. After verifying that its checks have been migrated, use `prek install --scope repo --force` to remove the legacy copy. Uninstalling a shim while migration mode is active restores the original script.
 
 ## Migration checklist
 

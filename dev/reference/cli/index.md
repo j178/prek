@@ -176,7 +176,7 @@ Display the prek version
 
 Install prek Git hooks.
 
-Register new hooks in Git config on Git 2.54 or later. Older Git versions install shims in the effective hooks directory. Reinstalling updates existing hooks in place.
+Register new hooks in Git config on Git 2.54 or later. Older Git versions install repository shims in the effective hooks directory. Existing shims are updated in place. A linked worktree defaults to a private installation, which requires Git 2.54 or later.
 
 The Git hooks installed by this command are determined by `--hook-type` or `default_install_hook_types` in the config file, falling back to `pre-commit` when neither is set.
 
@@ -300,6 +300,17 @@ May also be set with the `PREK_QUIET` environment variable.
 **[`--refresh`](<#prek-install--refresh>)**
 
 Refresh all cached data
+
+**[`--scope`](<#prek-install--scope>) *scope***
+
+Choose which worktrees will run the installed hooks.
+
+Defaults to `repo` in the main checkout and `worktree` in a linked worktree. A worktree registration overrides a repository registration for the same event.
+
+Possible values:
+
+- `repo`
+- `worktree`
 
 **[`--skip`](<#prek-install--skip>) *hook|project***
 
@@ -972,6 +983,17 @@ May also be set with the `PREK_QUIET` environment variable.
 **[`--refresh`](<#prek-uninstall--refresh>)**
 
 Refresh all cached data
+
+**[`--scope`](<#prek-uninstall--scope>) *scope***
+
+Choose which hook registrations to remove.
+
+Defaults to `repo` in the main checkout and `worktree` in a linked worktree. Removing a worktree registration restores any inherited repository hook.
+
+Possible values:
+
+- `repo`
+- `worktree`
 
 **[`--verbose`](<#prek-uninstall--verbose>), `-v`**
 

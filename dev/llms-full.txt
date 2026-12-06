@@ -89,6 +89,7 @@ Thank you to everyone supporting prek's development, including our private spons
 - It supports native [`prek.toml`](<https://prek.j178.dev/configuration/>) in addition to pre-commit YAML, and [`prek util yaml-to-toml`](<https://prek.j178.dev/reference/cli/#prek-util-yaml-to-toml>) helps migrate existing configs.
 - Keep hook configuration in the project manifest you already use. `prek` reads `[tool.prek]` from `pyproject.toml` and `[package.metadata.prek]` or `[workspace.metadata.prek]` from `Cargo.toml`.
 - Built-in support for [workspaces](<https://prek.j178.dev/monorepos/>) means monorepos can keep separate configs per project and still run everything from one command, while independent same-depth projects can run concurrently without mixing file scopes.
+- On Git 2.54 or later, try hooks in one checkout with `prek install --scope worktree` or share them across the repository with `--scope repo`.
 - [`prek install`](<https://prek.j178.dev/reference/cli/#prek-install>) and [`prek uninstall`](<https://prek.j178.dev/reference/cli/#prek-uninstall>) honor repo-local and worktree-local `core.hooksPath` when managing shims.
 - Hook [`groups`](<https://prek.j178.dev/reference/configuration/#groups>) let one config define workflows such as CI, linting, or formatting; `--group`, `--require-group`, and `--no-group` select them at runtime.
 - [`prek run`](<https://prek.j178.dev/reference/cli/#prek-run>) can select or skip multiple projects and hooks, target tracked files with repeatable `--glob` or `--directory` filters, pass explicit paths with `--files`, and preview the selection with `--dry-run`.
@@ -671,7 +672,7 @@ Give independent hooks the same explicit [`priority`](<https://prek.j178.dev/dev
 
 From the main checkout, run `prek install`. On Git 2.54 or later, a new registration leaves a custom directory hook in place. Git runs prek first and the custom script afterwards. Remove the custom script when you have moved its checks into prek.
 
-On older Git versions, or when installing shims explicitly, prek moves an existing custom script to `<hook-name>.legacy`. The shim runs the legacy script before prek. After verifying that its checks have been migrated, use `prek install --force` to remove the legacy copy. Uninstalling a shim while migration mode is active restores the original script.
+On older Git versions, or when installing shims explicitly, prek moves an existing custom script to `<hook-name>.legacy`. The shim runs the legacy script before prek. After verifying that its checks have been migrated, use `prek install --scope repo --force` to remove the legacy copy. Uninstalling a shim while migration mode is active restores the original script.
 
 ## Migration checklist
 
@@ -1527,7 +1528,7 @@ git config --global --unset-all hook.prek-pre-commit.event
 git config --global --unset-all hook.prek-pre-commit.command
 ```
 
-For a different friendly name, replace `prek-pre-commit` in both commands. Use `prek uninstall` to remove hooks installed by prek for a repository.
+For a different friendly name, replace `prek-pre-commit` in both commands. Use `prek uninstall --scope repo` to remove hooks installed by prek for a repository.
 
 ## More recipes
 
@@ -1981,7 +1982,7 @@ Display the prek version
 
 Install prek Git hooks.
 
-Register new hooks in Git config on Git 2.54 or later. Older Git versions install shims in the effective hooks directory. Reinstalling updates existing hooks in place.
+Register new hooks in Git config on Git 2.54 or later. Older Git versions install repository shims in the effective hooks directory. Existing shims are updated in place. A linked worktree defaults to a private installation, which requires Git 2.54 or later.
 
 The Git hooks installed by this command are determined by `--hook-type` or `default_install_hook_types` in the config file, falling back to `pre-commit` when neither is set.
 
@@ -2105,6 +2106,17 @@ May also be set with the `PREK_QUIET` environment variable.
 **[`--refresh`](<#prek-install--refresh>)**
 
 Refresh all cached data
+
+**[`--scope`](<#prek-install--scope>) *scope***
+
+Choose which worktrees will run the installed hooks.
+
+Defaults to `repo` in the main checkout and `worktree` in a linked worktree. A worktree registration overrides a repository registration for the same event.
+
+Possible values:
+
+- `repo`
+- `worktree`
 
 **[`--skip`](<#prek-install--skip>) *hook|project***
 
@@ -2777,6 +2789,17 @@ May also be set with the `PREK_QUIET` environment variable.
 **[`--refresh`](<#prek-uninstall--refresh>)**
 
 Refresh all cached data
+
+**[`--scope`](<#prek-uninstall--scope>) *scope***
+
+Choose which hook registrations to remove.
+
+Defaults to `repo` in the main checkout and `worktree` in a linked worktree. Removing a worktree registration restores any inherited repository hook.
+
+Possible values:
+
+- `repo`
+- `worktree`
 
 **[`--verbose`](<#prek-uninstall--verbose>), `-v`**
 
@@ -8064,11 +8087,31 @@ It installs the Git hooks that invoke prek and prepares the environments for the
 
 ## How does prek install Git hooks?
 
-On Git 2.54 or later, `prek install` registers new hooks in the repository's Git config. Git runs these before scripts in its hooks directory, including scripts installed by other tools. Run `git hook list --show-scope pre-commit` to see what Git will run for a given event. Older Git clients only run directory hooks.
+On Git 2.54 or later, `prek install` registers new hooks in Git config. Git runs these before scripts in its hooks directory, including scripts installed by other tools. Run `git hook list --show-scope pre-commit` to see what Git will run for a given event. Older Git clients only run directory hooks.
 
 On older Git versions, prek installs scripts (shims) in the effective hooks directory. If an event already has a prek or pre-commit shim, reinstalling updates the shim in place, even after upgrading Git. This preserves the order of custom `.legacy` hooks, which run before prek. To move an event to Git config, run `prek uninstall -t <event>` followed by `prek install -t <event>` on Git 2.54 or later. Uninstalling the shim restores the legacy script.
 
 `prek uninstall --all` removes the hooks managed by prek, including installations that use a different mechanism for each event.
+
+## How do I install hooks for one worktree?
+
+In a linked worktree, `prek install` defaults to worktree scope. In the main checkout, it defaults to repository scope. Use `--scope` to choose explicitly from either checkout.
+
+```console
+$ prek install --scope repo -t pre-commit
+$ prek install --scope worktree -t pre-commit
+$ prek uninstall --scope worktree -t pre-commit
+```
+
+The first command shares a hook across the repository. The second overrides that event in the current checkout. The third removes the override so the shared hook runs again. `prek uninstall` uses the same default scope as `prek install` and `--all` applies to that scope.
+
+> [!NOTE]
+>
+> **New worktrees inherit a copy of the source worktree's hooks**
+>
+> `git worktree add` copies the source worktree's `config.worktree`, including any hooks installed with `prek install --scope worktree`. Later changes apply to each copy independently. To fall back to a repository hook, run `prek uninstall --scope worktree --hook-type pre-commit` in the new worktree.
+
+Private installations require Git 2.54 or later. On older Git versions, use `prek install --scope repo` from a linked worktree to install a repository shim. Git uses each checkout's effective hooks directory to find shims. On supported Git versions, migrate any existing shared shim for the same event before installing a private hook.
 
 ## How does `core.hooksPath` affect installation?
 
@@ -8288,6 +8331,7 @@ For a compatibility-focused command mapping, see [Compatibility with pre-commit]
 ### `prek install`
 
 - On Git 2.54 or later, `prek install` registers new hooks in the repository's Git config. Reinstalling an existing prek or pre-commit shim preserves its legacy hook.
+- In a linked checkout, `prek install` and `prek uninstall` default to `--scope worktree` (Git 2.54 or later). Use `--scope repo` to manage hooks shared by all worktrees. See [Worktree installation](<https://prek.j178.dev/dev/faq/index.md#how-do-i-install-hooks-for-one-worktree>).
 - `prek install` and `prek uninstall` honor repo-local and worktree-local `core.hooksPath` when choosing where to manage Git shims.
 
 ### `prek validate-config`
