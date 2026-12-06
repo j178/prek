@@ -12,7 +12,7 @@ use rustc_hash::FxHashSet;
 use semver::Version;
 use tracing::{debug, trace};
 
-use crate::cli::update::{CommitPresence, RevisionSelection, SkippedDowngrade, TagTimestamp};
+use crate::cli::update::{RevisionSelection, SkippedDowngrade, TagTimestamp};
 use crate::fs::LockedFile;
 use crate::git::{GitCommandExt, GitOid};
 use crate::process::Cmd;
@@ -163,32 +163,23 @@ pub(super) async fn resolve_revision_to_commit(
 }
 
 /// Old objects can survive a retag or a force push. Only commits reachable
-/// from the current upstream HEAD or tags count as present. Disable lazy
-/// fetching so looking up an unknown SHA never requests it from the remote.
+/// from the current upstream HEAD or tags count as present. `--missing=print`
+/// prevents Git from fetching an unknown pin while resolving it.
 pub(super) async fn is_commit_present(
     repo: &UpdateRepository<'_>,
     commit: GitOid<'_>,
-) -> Result<CommitPresence> {
-    if !git_supports_no_lazy_fetch() {
-        return Ok(CommitPresence::Unknown);
-    }
-
+) -> Result<bool> {
     let output = repo
         .command()?
-        .arg("--no-lazy-fetch")
         // The difference is empty exactly when HEAD or a current tag reaches the pin.
-        .args(["rev-list", "--max-count=1"])
+        .args(["rev-list", "--missing=print", "--max-count=1"])
         .arg(format!("{}^{{commit}}", commit.as_str()))
         .args(["--not", "FETCH_HEAD", "--tags", "--"])
         .check(false)
         .output()
         .await?;
 
-    if output.status.success() && output.stdout.is_empty() {
-        Ok(CommitPresence::Present)
-    } else {
-        Ok(CommitPresence::Absent)
-    }
+    Ok(output.status.success() && output.stdout.is_empty())
 }
 
 pub(super) fn get_tags_pointing_at_revision<'a>(

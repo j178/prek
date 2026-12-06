@@ -92,17 +92,6 @@ enum FrozenMismatchAction {
     NoReplacement,
 }
 
-/// Whether the pinned SHA is available from the refs fetched for `prek update`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum CommitPresence {
-    /// The commit is present in the fetched repository view.
-    Present,
-    /// The commit is not present in the fetched repository view.
-    Absent,
-    /// The current Git cannot disable lazy fetch, so presence could not be checked safely.
-    Unknown,
-}
-
 /// Why an existing `# frozen:` comment no longer matches the configured `rev`.
 enum FrozenMismatchReason {
     /// The frozen reference resolves successfully, but to a different commit than `rev`.
