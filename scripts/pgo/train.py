@@ -40,7 +40,7 @@ def train(binary: Path, root: Path, profile_dir: Path) -> None:
 
         small.run(binary)
         small.run(binary, "run")
-        small.command(["sh", ".git/hooks/pre-commit"])
+        small.git("hook", "run", "pre-commit")
 
         if small.state() != before:
             raise RuntimeError("The staged run did not preserve the index and worktree")
@@ -60,10 +60,11 @@ def train(binary: Path, root: Path, profile_dir: Path) -> None:
     old = small.git("rev-parse", "HEAD~1").decode().strip()
     new = small.git("rev-parse", "HEAD").decode().strip()
 
-    # Drive the installed shim with the ref records Git supplies on stdin.
-    small.command(
-        ["sh", ".git/hooks/pre-push", "origin", str(small.root)],
-        input=f"refs/heads/main {new} refs/heads/main {old}\n".encode(),
+    # Git sends one line per updated ref to the pre-push hook on stdin.
+    refs = root / "pre-push-refs"
+    refs.write_bytes(f"refs/heads/main {new} refs/heads/main {old}\n".encode())
+    small.git(
+        "hook", "run", f"--to-stdin={refs}", "pre-push", "--", "origin", str(small.root)
     )
 
     for original, fixed in [
