@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.6.1
+
+Released on 2026-12-07.
+
+### Highlights
+
+On Git 2.54 or later, prek registers new hooks directly in Git config. The `--scope` option controls where a hook runs. ([#3126](https://github.com/j178/prek/pull/3126))
+
+- `prek install --scope worktree` installs a hook for one checkout. This is the default in a linked worktree, so a plain `prek install` there preserves the shared repository hook. Running `prek uninstall` in that worktree removes the override. ([#3127](https://github.com/j178/prek/pull/3127))
+- `prek install --scope repo` shares a hook across the repository's worktrees. This is the default in the main checkout. ([#3127](https://github.com/j178/prek/pull/3127))
+- `prek install --scope global` installs hooks across all your repositories. The default event is `pre-commit`. Add `--hook-type pre-push` to run checks before a push. The global hook uses each repository's configuration and skips repositories without one. Pass `--config <path>` to use one configuration everywhere. ([#3128](https://github.com/j178/prek/pull/3128))
+
+For a given event, the most specific prek registration takes precedence. Run `git hook list --show-scope pre-commit` to see which hooks apply in your checkout. ([#3128](https://github.com/j178/prek/pull/3128))
+
+### Enhancements
+
+- Register new repository hooks in Git config on Git 2.54 or later so they can run alongside custom hook scripts. Reinstalling an existing prek or pre-commit shim updates it in place ([#3126](https://github.com/j178/prek/pull/3126))
+- Install shared hooks from a linked worktree with `prek install --scope repo`, including on Git versions before 2.54. The main checkout uses this scope by default ([#3127](https://github.com/j178/prek/pull/3127))
+- Opt out of prek's global `pre-commit` hook in one repository with `git config --local hook.prek-managed-pre-commit.enabled false` ([#3128](https://github.com/j178/prek/pull/3128), [#3129](https://github.com/j178/prek/pull/3129))
+- Run the prebuilt Windows x64 and ARM64 binaries without a separate installation of the Visual C++ runtime ([#3121](https://github.com/j178/prek/pull/3121))
+- Check whether pinned hook commits are still reachable during `prek update` on Git versions before 2.45 ([#3138](https://github.com/j178/prek/pull/3138))
+
+### Performance
+
+- Avoid sorting all available versions when choosing a managed toolchain for a hook ([#3125](https://github.com/j178/prek/pull/3125))
+
+### Bug fixes
+
+- Report unreachable commit pins with `prek update --check` and `prek update --exit-code` even when the pin has no `# frozen:` comment ([#3135](https://github.com/j178/prek/pull/3135))
+- Repair stale `# frozen:` comments for SHA-256 commit pins with `prek update --freeze` ([#3137](https://github.com/j178/prek/pull/3137))
+- Skip Node.js prereleases unless the hook explicitly requests one, including when reusing a cached toolchain or hook environment ([#3123](https://github.com/j178/prek/pull/3123))
+- Keep Haskell hook executables runnable when their cached environment is restored on another machine ([#3122](https://github.com/j178/prek/pull/3122))
+
+### Documentation
+
+- Clarify how to set up a new repository or migrate an existing pre-commit configuration with the `prek` agent skill ([#3134](https://github.com/j178/prek/pull/3134), [#3136](https://github.com/j178/prek/pull/3136))
+
+### Other changes
+
+- Prefer the hybrid post-quantum key exchange `X25519MLKEM768` for HTTPS downloads made by prek (rustls 0.23.48) ([#3120](https://github.com/j178/prek/pull/3120))
+
+### Contributors
+
+- @shaanmajid
+- @j178
+
 ## 0.6.0
 
 Released on 2026-12-01.
