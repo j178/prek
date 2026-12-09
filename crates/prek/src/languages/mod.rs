@@ -498,6 +498,14 @@ impl Language {
         )?)
     }
 
+    /// Only validate arguments whose syntax is defined by the language backend.
+    pub(crate) fn validate_args(self, args: &[impl AsRef<OsStr>]) -> Result<()> {
+        if self == Self::Pygrep {
+            pygrep::Pygrep::validate_args(args)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn ensure_exec_supported(self, hook: &Hook) -> Result<()> {
         match hook.repo() {
             Repo::Meta => anyhow::bail!("`prek exec` does not support meta hooks"),

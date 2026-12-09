@@ -10,14 +10,14 @@ use crate::cli::run::HookRunReporter;
 use crate::config::{BuiltinHook, FilePattern, HookOptions, PassFilenames, Stage};
 use crate::hook::{Hook, HookEffect, Repo};
 use crate::hooks::{
-    FileReadCache, FixArgs, FixMode, HookFuture, HookOutput, check_added_large_files,
-    check_case_conflict, check_commit_trailers, check_executables_have_shebangs,
-    check_illegal_windows_names, check_json, check_json5, check_jsonc, check_merge_conflict,
-    check_shebang_scripts_are_executable, check_signed_commit, check_symlinks, check_toml,
-    check_vcs_permalinks, check_xml, check_yaml, destroyed_symlinks, detect_private_key,
-    file_contents_sorter, fix_byte_order_marker, fix_end_of_file, fix_trailing_whitespace,
-    forbid_new_submodules, mixed_line_ending, no_commit_to_branch, normalize_indentation, pattern,
-    pretty_format_json, replace_pattern, requirements_txt_fixer,
+    FileReadCache, FilenamesArgs, FixArgs, FixMode, HookFuture, HookOutput,
+    check_added_large_files, check_case_conflict, check_commit_trailers,
+    check_executables_have_shebangs, check_illegal_windows_names, check_json, check_json5,
+    check_jsonc, check_merge_conflict, check_shebang_scripts_are_executable, check_signed_commit,
+    check_symlinks, check_toml, check_vcs_permalinks, check_xml, check_yaml, destroyed_symlinks,
+    detect_private_key, file_contents_sorter, fix_byte_order_marker, fix_end_of_file,
+    fix_trailing_whitespace, forbid_new_submodules, mixed_line_ending, no_commit_to_branch,
+    normalize_indentation, pattern, pretty_format_json, replace_pattern, requirements_txt_fixer,
 };
 
 #[derive(
@@ -149,7 +149,7 @@ impl BuiltinHooks {
         }
     }
 
-    fn flags_command(self) -> Option<Command> {
+    fn args_command(self) -> Option<Command> {
         Some(match self {
             Self::CheckAddedLargeFiles => check_added_large_files::Args::command(),
             Self::CheckCommitTrailers => check_commit_trailers::Args::command(),
@@ -171,14 +171,37 @@ impl BuiltinHooks {
             Self::PrettyFormatJson => pretty_format_json::Args::command(),
             Self::ReplacePattern => replace_pattern::Args::command(),
             Self::TrailingWhitespace => fix_trailing_whitespace::Args::command(),
-            _ => return None,
+            Self::CheckCaseConflict
+            | Self::CheckExecutablesHaveShebangs
+            | Self::CheckJson
+            | Self::CheckShebangScriptsAreExecutable
+            | Self::CheckSymlinks
+            | Self::CheckToml
+            | Self::CheckXml
+            | Self::DestroyedSymlinks
+            | Self::DetectPrivateKey
+            | Self::ForbidNewSubmodules => FilenamesArgs::command(),
+            Self::CheckIllegalWindowsNames | Self::CheckJson5 | Self::CheckSignedCommit => {
+                return None;
+            }
         })
     }
 
+    pub(crate) fn validate_args(self, hook: &Hook) -> Result<()> {
+        if let Some(command) = self.args_command() {
+            command.try_get_matches_from(super::hook_argv(hook)?)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn flags_help(self) -> Option<String> {
-        let mut command = self.flags_command()?.help_template("{options}");
+        let mut command = self.args_command()?.help_template("{options}");
         let help = command.render_help().to_string();
-        if help.is_empty() { None } else { Some(help) }
+        if help.trim().is_empty() {
+            None
+        } else {
+            Some(help)
+        }
     }
 
     pub(crate) async fn run(

@@ -406,6 +406,53 @@ fn validate_manifest_checks_command_entries() {
     ");
 }
 
+/// Third-party flags are opaque, but conflicting flags on an explicit builtin must fail.
+#[test]
+fn validate_builtin_args() {
+    let context = TestEnv::new().with_config(indoc::indoc! {r"
+        repos:
+          - repo: local
+            hooks:
+              - {id: custom, name: Custom, language: system, entry: check-yaml, args: [--custom]}
+          - repo: builtin
+            hooks:
+              - {id: check-yaml, args: [--unsafe, --disallow-unknown-tags]}
+    "});
+    cmd_snapshot!(context, context.validate_config().arg(PRE_COMMIT_CONFIG_YAML), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to validate hooks in `.pre-commit-config.yaml`
+      caused by: Invalid hook `check-yaml`
+      caused by: error: the argument '--unsafe' cannot be used with '--disallow-unknown-tags'
+
+    Usage: check-yaml --unsafe [FILENAMES]...
+    ");
+}
+
+/// Pygrep options belong to prek and can be checked without installing Python.
+#[test]
+fn validate_pygrep_args() {
+    let context = TestEnv::new().with_file(
+        "hooks.yaml",
+        indoc::indoc! {r"
+        - {id: todo, name: TODO, language: pygrep, entry: TODO, args: [--multi-line]}
+    "},
+    );
+    cmd_snapshot!(context, context.validate_manifest().arg("hooks.yaml"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Invalid hook `todo` in `hooks.yaml`
+      caused by: Failed to parse `args`
+      caused by: Unknown argument: --multi-line
+    ");
+}
+
 #[test]
 fn unexpected_keys_warning() {
     let context = TestEnv::new().with_config(indoc::indoc! {r"
