@@ -51,7 +51,7 @@ pub(crate) async fn validate_manifest(
 ) -> Result<ExitStatus> {
     validate_files(manifests, "manifests", printer, async |path| {
         for hook in read_manifest(path)?.hooks {
-            hook.validate().with_context(|| {
+            hook.validate(path).with_context(|| {
                 format!("Invalid hook `{}` in `{}`", hook.id, path.user_display())
             })?;
         }

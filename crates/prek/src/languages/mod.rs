@@ -13,7 +13,7 @@ use crate::cli::reporter::HookInstallReporter;
 use crate::cli::run::HookRunReporter;
 use crate::concurrency::run_by_batch;
 use crate::config::{HookOptions, Language};
-use crate::fs::PathClean;
+use crate::fs::{PathClean, Simplified};
 use crate::git::GitCommandExt;
 use crate::hook::{Hook, HookEffect, InstallInfo, InstalledHook, Repo};
 use crate::hook_entry::PreparedHookEntry;
@@ -498,10 +498,22 @@ impl Language {
         )?)
     }
 
-    /// Only validate arguments whose syntax is defined by the language backend.
-    pub(crate) fn validate_args(self, args: &[impl AsRef<OsStr>]) -> Result<()> {
-        if self == Self::Pygrep {
-            pygrep::Pygrep::validate_args(args)?;
+    /// Only validate arguments whose behavior is defined by the language backend.
+    pub(crate) fn validate_args(
+        self,
+        args: &[impl AsRef<OsStr>],
+        id: &str,
+        path: &Path,
+    ) -> Result<()> {
+        match self {
+            Self::Pygrep => pygrep::Pygrep::validate_args(args)?,
+            Self::Fail if !args.is_empty() => {
+                crate::warn_user!(
+                    "Hook `{id}` in `{}` uses `language: fail`, which ignores `args`. Put the failure message in `entry`.",
+                    path.user_display()
+                );
+            }
+            _ => {}
         }
         Ok(())
     }
