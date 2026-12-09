@@ -70,7 +70,7 @@ pub(crate) struct HookSpec {
 }
 
 impl HookSpec {
-    pub(crate) fn from_remote(manifest: ManifestHook, config: &RemoteHook) -> Self {
+    fn from_remote(manifest: ManifestHook, config: &RemoteHook) -> Self {
         let mut spec = Self::from(manifest);
 
         if let Some(name) = &config.name {
@@ -308,16 +308,16 @@ pub(crate) enum Repo {
 
 impl Repo {
     /// Load the remote repo manifest from the path.
-    pub(crate) fn remote(url: String, rev: String, path: PathBuf) -> Result<Self, Error> {
+    pub(crate) fn remote(key: config::RemoteRepoKey<'_>, path: PathBuf) -> Result<Self, Error> {
         let manifest =
             read_manifest(&path.join(PRE_COMMIT_HOOKS_YAML)).map_err(|e| Error::Manifest {
-                repo: url.clone(),
+                repo: key.source().to_owned(),
                 error: e,
             })?;
         Ok(Self::Remote {
             path,
-            url,
-            rev,
+            url: key.source().to_owned(),
+            rev: key.rev().to_owned(),
             hooks: manifest.hooks,
         })
     }
@@ -337,12 +337,13 @@ impl Repo {
         }
     }
 
-    /// Get a hook declaration from a remote repository manifest.
-    pub(crate) fn manifest_hook(&self, id: &str) -> Option<&ManifestHook> {
+    /// Resolve a configured remote hook against this checkout's manifest.
+    pub(crate) fn hook_spec(&self, config: &RemoteHook) -> Option<HookSpec> {
         let Self::Remote { hooks, .. } = self else {
             return None;
         };
-        hooks.iter().find(|hook| hook.id == id)
+        let manifest = hooks.iter().find(|hook| hook.id == config.id)?;
+        Some(HookSpec::from_remote(manifest.clone(), config))
     }
 }
 
@@ -532,7 +533,7 @@ impl Display for Hook {
 
 impl Hook {
     /// Resolve a merged hook specification into an executable hook.
-    pub(crate) async fn from_spec(
+    pub(crate) fn from_spec(
         project: Arc<Project>,
         repo: Arc<Repo>,
         hook_spec: HookSpec,
@@ -615,7 +616,7 @@ impl Hook {
             }
         };
 
-        let mut hook = Self {
+        Ok(Self {
             project,
             repo,
             idx,
@@ -647,17 +648,18 @@ impl Hook {
             priority,
             stage_fixed,
             groups,
-        };
+        })
+    }
 
-        if let Err(err) = extract_metadata(&mut hook).await
+    /// Refine the configured toolchain and dependencies from the hook's source files.
+    pub(crate) async fn load_metadata(&mut self) {
+        if let Err(err) = extract_metadata(self).await
             && err
                 .downcast_ref::<std::io::Error>()
                 .is_none_or(|error| error.kind() != std::io::ErrorKind::NotFound)
         {
-            trace!("Failed to extract metadata from entry for hook `{hook}`: {err}");
+            trace!("Failed to extract metadata from entry for hook `{self}`: {err}");
         }
-
-        Ok(hook)
     }
 
     pub(crate) fn project(&self) -> &Project {
@@ -1041,8 +1043,8 @@ mod tests {
         RepoIdentityRef,
     };
 
-    #[tokio::test]
-    async fn hook_from_spec_fills_and_merges_attributes() -> Result<()> {
+    #[test]
+    fn hook_from_spec_fills_and_merges_attributes() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let config_path = temp.path().join(PRE_COMMIT_CONFIG_YAML);
 
@@ -1111,7 +1113,7 @@ mod tests {
         };
 
         let hook_spec = HookSpec::from_remote(manifest_hook, &hook_override);
-        let hook = Hook::from_spec(project.clone(), repo, hook_spec, 7).await?;
+        let hook = Hook::from_spec(project.clone(), repo, hook_spec, 7)?;
 
         insta::assert_debug_snapshot!(hook, @r#"
         Hook {
@@ -1222,8 +1224,8 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn hook_from_spec_empty_hook_stages_inherit_default_stages() -> Result<()> {
+    #[test]
+    fn hook_from_spec_empty_hook_stages_inherit_default_stages() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let config_path = temp.path().join(PRE_COMMIT_CONFIG_YAML);
         fs_err::write(&config_path, "repos: []\ndefault_stages: [manual]\n")?;
@@ -1250,7 +1252,7 @@ mod tests {
             },
         };
 
-        let hook = Hook::from_spec(project, repo, hook_spec, 0).await?;
+        let hook = Hook::from_spec(project, repo, hook_spec, 0)?;
 
         assert_eq!(hook.stages, Stages::from([Stage::Manual]));
         Ok(())
@@ -1315,8 +1317,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn hook_from_spec_preserves_explicit_empty_default_stages() -> Result<()> {
+    #[test]
+    fn hook_from_spec_preserves_explicit_empty_default_stages() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let config_path = temp.path().join(PRE_COMMIT_CONFIG_YAML);
         fs_err::write(&config_path, "repos: []\ndefault_stages: []\n")?;
@@ -1340,14 +1342,14 @@ mod tests {
             options: HookOptions::default(),
         };
 
-        let hook = Hook::from_spec(project, repo, hook_spec, 0).await?;
+        let hook = Hook::from_spec(project, repo, hook_spec, 0)?;
 
         assert_eq!(hook.stages, Stages::from([]));
         Ok(())
     }
 
-    #[tokio::test]
-    async fn hook_from_spec_defaults_to_all_when_stages_and_default_stages_missing() -> Result<()> {
+    #[test]
+    fn hook_from_spec_defaults_to_all_when_stages_and_default_stages_missing() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let config_path = temp.path().join(PRE_COMMIT_CONFIG_YAML);
         fs_err::write(&config_path, "repos: []\n")?;
@@ -1371,15 +1373,14 @@ mod tests {
             options: HookOptions::default(),
         };
 
-        let hook = Hook::from_spec(project, repo, hook_spec, 0).await?;
+        let hook = Hook::from_spec(project, repo, hook_spec, 0)?;
 
         assert_eq!(hook.stages, Stages::ALL);
         Ok(())
     }
 
-    #[tokio::test]
-    async fn hook_from_spec_empty_hook_stages_default_to_all_when_default_stages_missing()
-    -> Result<()> {
+    #[test]
+    fn hook_from_spec_empty_hook_stages_default_to_all_when_default_stages_missing() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let config_path = temp.path().join(PRE_COMMIT_CONFIG_YAML);
         fs_err::write(&config_path, "repos: []\n")?;
@@ -1406,14 +1407,14 @@ mod tests {
             },
         };
 
-        let hook = Hook::from_spec(project, repo, hook_spec, 0).await?;
+        let hook = Hook::from_spec(project, repo, hook_spec, 0)?;
 
         assert_eq!(hook.stages, Stages::ALL);
         Ok(())
     }
 
-    #[tokio::test]
-    async fn hook_from_spec_preserves_additional_dependency_order() -> Result<()> {
+    #[test]
+    fn hook_from_spec_preserves_additional_dependency_order() -> Result<()> {
         let (temp, project) = setup_hook_test()?;
         let repo_path = temp.path().join("remote-repo");
         let repo = Arc::new(Repo::Remote {
@@ -1445,7 +1446,7 @@ mod tests {
             },
         };
 
-        let hook = Hook::from_spec(project, repo, hook_spec, 0).await?;
+        let hook = Hook::from_spec(project, repo, hook_spec, 0)?;
         let requirement = hook
             .environment_requirement()
             .expect("Python hook installs an environment");
@@ -1603,7 +1604,9 @@ mod tests {
             },
         };
 
-        Ok(Hook::from_spec(project, repo, hook_spec, 0).await?)
+        let mut hook = Hook::from_spec(project, repo, hook_spec, 0)?;
+        hook.load_metadata().await;
+        Ok(hook)
     }
 
     async fn build_python_hook(

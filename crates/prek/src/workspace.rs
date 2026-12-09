@@ -114,59 +114,115 @@ struct ProjectInitPlan<'a> {
 impl<'a> ProjectInitPlan<'a> {
     fn new(project: &'a Arc<Project>, filters: HookInitFilters<'_>) -> Self {
         let mut repo_configs = Vec::with_capacity(project.config.repos.len());
-
-        for repo_config in &project.config.repos {
-            if let config::Repo::Remote(repo) = repo_config {
-                if !filters.keeps_remote_repo(project, repo) {
-                    continue;
-                }
+        for repo in &project.config.repos {
+            if let config::Repo::Remote(remote) = repo
+                && !filters.keeps_remote_repo(project, remote)
+            {
+                continue;
             }
-            repo_configs.push(repo_config);
+            repo_configs.push(repo);
         }
-
         Self {
             project,
             repo_configs,
         }
     }
-}
 
-fn remote_configs_to_clone<'a>(projects: &[ProjectInitPlan<'a>]) -> Vec<&'a config::RemoteRepo> {
-    let mut seen = FxHashSet::default();
-    let mut remote_configs = Vec::new();
-
-    for project in projects {
-        for &repo_config in &project.repo_configs {
-            let config::Repo::Remote(repo) = repo_config else {
-                continue;
-            };
-            if seen.insert(repo.key()) {
-                remote_configs.push(repo);
-            }
-        }
+    fn remote_repos(&self) -> impl Iterator<Item = &'a config::RemoteRepo> + '_ {
+        self.repo_configs.iter().filter_map(|repo| match repo {
+            config::Repo::Remote(remote) => Some(remote),
+            _ => None,
+        })
     }
 
-    remote_configs
+    fn resolve_hooks(
+        &self,
+        remotes: &FxHashMap<config::RemoteRepoKey<'_>, Arc<Repo>>,
+        mut on_hook: impl FnMut(Hook),
+    ) -> Result<(), Error> {
+        let mut idx = 0;
+        let mut build = |repo: &Arc<Repo>, spec: HookSpec| {
+            let hook = Hook::from_spec(Arc::clone(self.project), Arc::clone(repo), spec, idx)?;
+            on_hook(hook);
+            idx += 1;
+            Ok::<_, Error>(())
+        };
+
+        for &config in &self.repo_configs {
+            match config {
+                config::Repo::Remote(config) => {
+                    let Some(repo) = remotes.get(&config.key()) else {
+                        continue;
+                    };
+                    for hook in &config.hooks {
+                        let Some(spec) = repo.hook_spec(hook) else {
+                            return Err(Error::HookNotFound {
+                                hook: hook.id.clone(),
+                                repo: repo.to_string(),
+                            });
+                        };
+                        build(repo, spec)?;
+                    }
+                }
+                config::Repo::Local(config) => {
+                    let repo = Arc::new(Repo::Local);
+                    for hook in &config.hooks {
+                        build(&repo, hook.clone().into())?;
+                    }
+                }
+                config::Repo::Meta(config) => {
+                    let repo = Arc::new(Repo::Meta);
+                    for hook in &config.hooks {
+                        build(&repo, hook.clone().into())?;
+                    }
+                }
+                config::Repo::Builtin(config) => {
+                    let repo = Arc::new(Repo::Builtin);
+                    for hook in &config.hooks {
+                        build(&repo, hook.clone().into())?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
-async fn init_remote_repos<'a>(
-    store: &StoreWriteGuard<'_>,
-    remote_configs: Vec<&'a config::RemoteRepo>,
-    reporter: Option<&dyn HookInitReporter>,
-) -> Result<FxHashMap<config::RemoteRepoKey<'a>, Arc<Repo>>, Error> {
-    let cloned_repos = store.clone_repos(remote_configs, reporter).await?;
+fn load_remote_repos(
+    checkouts: FxHashMap<config::RemoteRepoKey<'_>, PathBuf>,
+) -> Result<FxHashMap<config::RemoteRepoKey<'_>, Arc<Repo>>, Error> {
+    let mut repos = FxHashMap::default();
+    for (key, path) in checkouts {
+        let repo = Repo::remote(key, path)?;
+        repos.insert(key, Arc::new(repo));
+    }
+    Ok(repos)
+}
 
-    cloned_repos
-        .into_iter()
-        .map(|(key, path)| {
-            let repo = Arc::new(Repo::remote(
-                key.source().to_string(),
-                key.rev().to_string(),
-                path,
-            )?);
-            Ok((key, repo))
-        })
-        .collect()
+async fn init_project_hooks(
+    projects: &[Arc<Project>],
+    store: &StoreWriteGuard<'_>,
+    filters: HookInitFilters<'_>,
+    reporter: Option<&dyn HookInitReporter>,
+) -> Result<Vec<Hook>, Error> {
+    let plans: Vec<_> = projects
+        .iter()
+        .map(|project| ProjectInitPlan::new(project, filters))
+        .collect();
+    let requested = plans.iter().flat_map(ProjectInitPlan::remote_repos);
+    let remotes = load_remote_repos(store.clone_repos(requested, reporter).await?)?;
+
+    let mut hooks = Vec::new();
+    for plan in plans {
+        plan.resolve_hooks(&remotes, |hook| hooks.push(hook))?;
+    }
+    for hook in &mut hooks {
+        hook.load_metadata().await;
+    }
+    if let Some(reporter) = reporter {
+        reporter.on_complete();
+    }
+    Ok(hooks)
 }
 
 pub(crate) struct Project {
@@ -405,90 +461,8 @@ impl Project {
         self.idx
     }
 
-    /// Initialize the project, cloning the repository and preparing hooks.
-    pub(crate) async fn init_hooks(
-        self,
-        store: &StoreWriteGuard<'_>,
-        filters: HookInitFilters<'_>,
-        reporter: Option<&dyn HookInitReporter>,
-    ) -> Result<Vec<Hook>, Error> {
-        let project = Arc::new(self);
-        let plan = ProjectInitPlan::new(&project, filters);
-        let remote_configs = remote_configs_to_clone(std::slice::from_ref(&plan));
-        let remote_repos = init_remote_repos(store, remote_configs, reporter).await?;
-
-        Project::build_hooks(plan, &remote_repos).await
-    }
-
-    /// Load and prepare hooks for the project.
-    async fn build_hooks(
-        plan: ProjectInitPlan<'_>,
-        remote_repos: &FxHashMap<config::RemoteRepoKey<'_>, Arc<Repo>>,
-    ) -> Result<Vec<Hook>, Error> {
-        let project = Arc::clone(plan.project);
-        let mut hooks = Vec::new();
-        let mut push_hook = async |repo: &Arc<Repo>, hook_spec: HookSpec| {
-            let hook = Hook::from_spec(
-                Arc::clone(&project),
-                Arc::clone(repo),
-                hook_spec,
-                hooks.len(),
-            )
-            .await?;
-            hooks.push(hook);
-            Ok::<_, Error>(())
-        };
-
-        for repo_config in plan.repo_configs {
-            let repo = match repo_config {
-                config::Repo::Remote(repo_config) => {
-                    let repo = remote_repos
-                        .get(&repo_config.key())
-                        .expect("remote repo should have been initialized");
-                    Arc::clone(repo)
-                }
-                config::Repo::Local(_) => Arc::new(Repo::Local),
-                config::Repo::Meta(_) => Arc::new(Repo::Meta),
-                config::Repo::Builtin(_) => Arc::new(Repo::Builtin),
-            };
-
-            match repo_config {
-                config::Repo::Remote(repo_config) => {
-                    for hook_config in &repo_config.hooks {
-                        let Some(manifest_hook) = repo.manifest_hook(&hook_config.id) else {
-                            return Err(Error::HookNotFound {
-                                hook: hook_config.id.clone(),
-                                repo: repo.to_string(),
-                            });
-                        };
-
-                        let hook_spec = HookSpec::from_remote(manifest_hook.clone(), hook_config);
-
-                        push_hook(&repo, hook_spec).await?;
-                    }
-                }
-                config::Repo::Local(repo_config) => {
-                    for hook_config in &repo_config.hooks {
-                        let hook_spec = HookSpec::from(hook_config.clone());
-                        push_hook(&repo, hook_spec).await?;
-                    }
-                }
-                config::Repo::Meta(repo_config) => {
-                    for hook_config in &repo_config.hooks {
-                        let hook_spec = HookSpec::from(hook_config.clone());
-                        push_hook(&repo, hook_spec).await?;
-                    }
-                }
-                config::Repo::Builtin(repo_config) => {
-                    for hook_config in &repo_config.hooks {
-                        let hook_spec = HookSpec::from(hook_config.clone());
-                        push_hook(&repo, hook_spec).await?;
-                    }
-                }
-            }
-        }
-
-        Ok(hooks)
+    pub(crate) async fn init_hooks(self, store: &StoreWriteGuard<'_>) -> Result<Vec<Hook>, Error> {
+        init_project_hooks(&[Arc::new(self)], store, HookInitFilters::none(), None).await
     }
 }
 
@@ -916,23 +890,7 @@ impl Workspace {
         filters: HookInitFilters<'_>,
         reporter: Option<&dyn HookInitReporter>,
     ) -> Result<Vec<Hook>, Error> {
-        let plans = self
-            .projects
-            .iter()
-            .map(|project| ProjectInitPlan::new(project, filters))
-            .collect::<Vec<_>>();
-        let remote_configs = remote_configs_to_clone(&plans);
-        let remote_repos = init_remote_repos(store, remote_configs, reporter).await?;
-
-        let mut hooks = Vec::new();
-        for plan in plans {
-            let project_hooks = Project::build_hooks(plan, &remote_repos).await?;
-            hooks.extend(project_hooks);
-        }
-
-        reporter.map(HookInitReporter::on_complete);
-
-        Ok(hooks)
+        init_project_hooks(&self.projects, store, filters, reporter).await
     }
 
     /// Check if all configuration files are staged in git.
