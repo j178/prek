@@ -364,6 +364,48 @@ fn validate_manifest() {
     "#);
 }
 
+/// A pygrep manifest entry is a pattern, so declaring a shell must fail validation.
+#[test]
+fn validate_manifest_rejects_unsupported_shell() {
+    let context = TestEnv::new().with_file(
+        "hooks.yaml",
+        indoc::indoc! {r"
+        - {id: check-todo, name: Check TODO, entry: TODO, language: pygrep, shell: sh}
+    "},
+    );
+
+    cmd_snapshot!(context, context.validate_manifest().arg("hooks.yaml"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Invalid hook `check-todo` in `hooks.yaml`
+      caused by: Hook specified `shell` but the language `pygrep` does not support shell execution: `entry` is the regex pattern
+    ");
+}
+
+/// A literal quote is a valid pygrep pattern. Only the empty system command should fail.
+#[test]
+fn validate_manifest_checks_command_entries() {
+    let context = TestEnv::new().with_file(
+        "hooks.yaml",
+        indoc::indoc! {r#"
+        - {id: quote, name: Quote, entry: "'", language: pygrep}
+        - {id: empty, name: Empty, entry: "", language: system}
+    "#},
+    );
+    cmd_snapshot!(context, context.validate_manifest().arg("hooks.yaml"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Invalid hook `empty` in `hooks.yaml`
+      caused by: Failed to parse entry: entry is empty
+    ");
+}
+
 #[test]
 fn unexpected_keys_warning() {
     let context = TestEnv::new().with_config(indoc::indoc! {r"

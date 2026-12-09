@@ -19,12 +19,12 @@ use tracing::{instrument, trace};
 use crate::cli::run::HookRunReporter;
 use crate::config::{
     self, BuiltinHook, Config, FilePattern, HookOptions, Language, LocalHook, ManifestHook,
-    MetaHook, PassFilenames, RemoteHook, Stages, read_manifest,
+    MetaHook, PassFilenames, RemoteHook, Shell, Stages, read_manifest,
 };
 use crate::hook_entry::{ExpandContext, HookEntry};
 use crate::hooks::{self, BuiltinHooks, FileReadCache, HookOutput, MetaHooks};
+use crate::languages::extract_metadata;
 use crate::languages::version::LanguageRequest;
-use crate::languages::{ShellSupport, extract_metadata};
 use crate::store::{Store, StoreWriteGuard};
 use crate::workspace::Project;
 
@@ -129,51 +129,12 @@ impl HookSpec {
 
         self
     }
+}
 
-    fn validate(&self, repo: &Repo) -> Result<()> {
-        let language = self.language;
-        let additional_dependencies = self
-            .options
-            .additional_dependencies
-            .as_deref()
-            .unwrap_or_default();
-
-        if !additional_dependencies.is_empty() {
-            let dependencies = additional_dependencies.join(", ");
-            if !language.supports_install_env() {
-                bail!(
-                    "Hook specified `additional_dependencies: {dependencies}` but the language `{language}` does not install an environment"
-                );
-            }
-
-            if !language.supports_dependency() {
-                bail!(
-                    "Hook specified `additional_dependencies: {dependencies}` but the language `{language}` does not support installing dependencies for now"
-                );
-            }
-        }
-
-        if !language.supports_language_version()
-            && let Some(language_version) = &self.options.language_version
-            && !language_version.is_default()
-        {
-            bail!(
-                "Hook specified `language_version: {language_version}` but the language `{language}` does not support toolchain installation for now"
-            );
-        }
-
-        if self.options.shell.is_some() {
-            if matches!(repo, Repo::Meta | Repo::Builtin) {
-                bail!("Hook specified `shell` but {repo} hooks do not support shell execution");
-            }
-
-            if let ShellSupport::Unsupported(reason) = language.shell_support() {
-                bail!(
-                    "Hook specified `shell` but the language `{language}` does not support shell execution: {reason}"
-                );
-            }
-        }
-
+impl ManifestHook {
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.language.validate_options(&self.options)?;
+        HookImpl::Language(self.language).command_words(&self.entry, self.options.shell)?;
         Ok(())
     }
 }
@@ -441,8 +402,30 @@ enum HookImpl {
 }
 
 impl HookImpl {
+    /// Shell source, regex patterns and messages are interpreted without splitting them into argv.
+    fn command_words(self, entry: &str, shell: Option<Shell>) -> Result<Option<Vec<String>>> {
+        if shell.is_some()
+            || matches!(
+                self,
+                Self::Meta(_) | Self::Language(Language::Fail | Language::Pygrep)
+            )
+        {
+            return Ok(None);
+        }
+        let words = shlex::split(entry)
+            .with_context(|| format!("Failed to parse entry `{entry}` as commands"))?;
+        if words.is_empty() {
+            bail!("Failed to parse entry: entry is empty");
+        }
+        Ok(Some(words))
+    }
+
     fn resolve(repo: &Repo, spec: &HookSpec) -> Result<(Self, HookEffect)> {
         static NO_FAST_PATH: LazyLock<bool> = LazyLock::new(|| EnvVars::PREK_NO_FAST_PATH.is_set());
+
+        if spec.options.shell.is_some() && matches!(repo, Repo::Builtin | Repo::Meta) {
+            bail!("Hook specified `shell` but {repo} hooks do not support shell execution");
+        }
 
         let remote = match repo {
             Repo::Builtin => {
@@ -540,8 +523,9 @@ impl Hook {
         idx: usize,
     ) -> Result<Self, Error> {
         let hook_spec = hook_spec.with_project_defaults(project.config());
-        hook_spec
-            .validate(&repo)
+        let language_request = hook_spec
+            .language
+            .validate_options(&hook_spec.options)
             .map_err(|error| hook_error(&hook_spec.id, error))?;
         let (implementation, effect) = HookImpl::resolve(&repo, &hook_spec)
             .map_err(|error| hook_error(&hook_spec.id, error))?;
@@ -583,7 +567,7 @@ impl Hook {
             fail_fast,
             pass_filenames,
             description,
-            language_version,
+            language_version: _,
             log_file,
             shell,
             require_serial,
@@ -593,27 +577,24 @@ impl Hook {
             _unused_keys: _,
         } = options;
 
-        let language_request = LanguageRequest::from_config(language, language_version.as_ref())
-            .map_err(|error| hook_error(&id, error))?;
         let ctx = ExpandContext {
             hook_repo: repo.path().unwrap_or(project.path()),
             config_dir: project.config_dir(),
         };
         let args = ctx.expand_args(args.unwrap_or_default());
-        let entry = match (shell, implementation) {
-            (Some(shell), _) => HookEntry::shell(id.clone(), raw_entry, shell),
-            (None, HookImpl::Meta(_) | HookImpl::Language(Language::Fail | Language::Pygrep)) => {
-                HookEntry::Literal(raw_entry)
+        let entry = if let Some(words) = implementation
+            .command_words(&raw_entry, shell)
+            .map_err(|error| hook_error(&id, error))?
+        {
+            let mut argv = ctx.expand_args(words);
+            if matches!(implementation, HookImpl::Language(Language::Script)) {
+                argv[0] = ctx.hook_repo.join(&argv[0]).into_os_string();
             }
-            (None, _) => {
-                let mut argv = ctx
-                    .parse_command(&raw_entry)
-                    .map_err(|error| hook_error(&id, error))?;
-                if matches!(implementation, HookImpl::Language(Language::Script)) {
-                    argv[0] = ctx.hook_repo.join(&argv[0]).into_os_string();
-                }
-                HookEntry::Argv(argv)
-            }
+            HookEntry::Argv(argv)
+        } else if let Some(shell) = shell {
+            HookEntry::shell(id.clone(), raw_entry, shell)
+        } else {
+            HookEntry::Literal(raw_entry)
         };
 
         Ok(Self {
