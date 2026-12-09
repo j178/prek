@@ -132,10 +132,13 @@ impl HookSpec {
 }
 
 impl ManifestHook {
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self, path: &Path) -> Result<()> {
         self.language.validate_options(&self.options)?;
-        self.language
-            .validate_args(self.options.args.as_deref().unwrap_or_default())?;
+        self.language.validate_args(
+            self.options.args.as_deref().unwrap_or_default(),
+            &self.id,
+            path,
+        )?;
         HookImpl::Language(self.language).command_words(&self.entry, self.options.shell)?;
         Ok(())
     }
@@ -638,7 +641,9 @@ impl Hook {
         // A remote fast path can be disabled to run the pinned upstream implementation.
         let result = match (self.repo(), self.implementation) {
             (Repo::Builtin, HookImpl::Builtin(builtin)) => builtin.validate_args(self),
-            _ => self.language.validate_args(&self.args),
+            _ => self
+                .language
+                .validate_args(&self.args, &self.id, self.project.config_file()),
         };
         result.map_err(|err| hook_error(&self.id, err))
     }

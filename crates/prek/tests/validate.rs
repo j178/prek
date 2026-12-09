@@ -453,6 +453,27 @@ fn validate_pygrep_args() {
     ");
 }
 
+/// Ignored fail-hook arguments should warn while the configuration remains valid.
+#[test]
+fn validate_fail_args_warns() {
+    let context = TestEnv::new().with_config(indoc::indoc! {r"
+        repos:
+          - repo: local
+            hooks:
+              - {id: blocked, name: Blocked, language: fail, entry: Blocked, args: [message]}
+              - {id: empty, name: Empty, language: fail, entry: Blocked, args: []}
+    "});
+    cmd_snapshot!(context, context.validate_config().arg(PRE_COMMIT_CONFIG_YAML), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+
+    ----- stderr -----
+    warning: Hook `blocked` in `.pre-commit-config.yaml` uses `language: fail`, which ignores `args`. Put the failure message in `entry`.
+    success: All configs are valid
+    ");
+}
+
 #[test]
 fn unexpected_keys_warning() {
     let context = TestEnv::new().with_config(indoc::indoc! {r"
