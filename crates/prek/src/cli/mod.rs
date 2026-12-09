@@ -278,6 +278,10 @@ pub(crate) enum Command {
     /// Uninstall prek Git hooks.
     Uninstall(UninstallArgs),
     /// Validate prek configuration files.
+    ///
+    /// Checks local, builtin, and meta hooks, and remote hooks whose configured
+    /// revision is already cached. Use `--full` to check every configured hook.
+    /// Validation does not install hook environments or run hooks.
     ValidateConfig(ValidateConfigArgs),
     /// Validate pre-commit hook manifests (`.pre-commit-hooks.yaml`).
     ValidateManifest(ValidateManifestArgs),
@@ -927,6 +931,9 @@ pub(crate) struct ValidateConfigArgs {
     /// The path to the configuration file.
     #[arg(value_name = "CONFIG")]
     pub(crate) configs: Vec<PathBuf>,
+    /// Validate all configured hooks, cloning any missing repository revisions.
+    #[arg(long)]
+    pub(crate) full: bool,
 }
 
 #[derive(Debug, Args)]

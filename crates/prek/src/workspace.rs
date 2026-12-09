@@ -464,6 +464,26 @@ impl Project {
     pub(crate) async fn init_hooks(self, store: &StoreWriteGuard<'_>) -> Result<Vec<Hook>, Error> {
         init_project_hooks(&[Arc::new(self)], store, HookInitFilters::none(), None).await
     }
+
+    /// Check the effective hook configurations and return the number of uncached revisions skipped.
+    pub(crate) async fn validate_hooks(self, store: &Store, full: bool) -> Result<usize, Error> {
+        let project = Arc::new(self);
+        let plan = ProjectInitPlan::new(&project, HookInitFilters::none());
+        let requested = plan.remote_repos();
+        let (checkouts, skipped) = if full {
+            let store = store.write_lock().await?;
+            (store.clone_repos(requested, None).await?, 0)
+        } else {
+            let checkouts = store.repo_checkouts(requested)?;
+            for repo in &checkouts.missing {
+                debug!(%repo, "Skipping uncached repository");
+            }
+            (checkouts.cached, checkouts.missing.len())
+        };
+
+        plan.resolve_hooks(&load_remote_repos(checkouts)?, drop)?;
+        Ok(skipped)
+    }
 }
 
 /// Cache entry for a project configuration file

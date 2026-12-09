@@ -20,10 +20,23 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+use std::fmt::{self, Display};
+
 use anstream::{eprint, print};
 use indicatif::ProgressDrawTarget;
+use owo_colors::OwoColorize;
 
 use crate::terminal::progress_draw_target;
+
+pub(crate) fn display_error(err: &anyhow::Error) -> impl Display {
+    fmt::from_fn(move |f| {
+        write!(f, "{}: {err}", "error".red().bold())?;
+        for cause in err.chain().skip(1) {
+            write!(f, "\n  {}: {cause}", "caused by".red().bold())?;
+        }
+        Ok(())
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Printer {
