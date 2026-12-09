@@ -138,12 +138,12 @@ impl<'a> ProjectInitPlan<'a> {
     fn resolve_hooks(
         &self,
         remotes: &FxHashMap<config::RemoteRepoKey<'_>, Arc<Repo>>,
-        mut on_hook: impl FnMut(Hook),
+        mut on_hook: impl FnMut(Hook) -> Result<(), hook::Error>,
     ) -> Result<(), Error> {
         let mut idx = 0;
         let mut build = |repo: &Arc<Repo>, spec: HookSpec| {
             let hook = Hook::from_spec(Arc::clone(self.project), Arc::clone(repo), spec, idx)?;
-            on_hook(hook);
+            on_hook(hook)?;
             idx += 1;
             Ok::<_, Error>(())
         };
@@ -214,7 +214,10 @@ async fn init_project_hooks(
 
     let mut hooks = Vec::new();
     for plan in plans {
-        plan.resolve_hooks(&remotes, |hook| hooks.push(hook))?;
+        plan.resolve_hooks(&remotes, |hook| {
+            hooks.push(hook);
+            Ok(())
+        })?;
     }
     for hook in &mut hooks {
         hook.load_metadata().await;
@@ -481,7 +484,7 @@ impl Project {
             (checkouts.cached, checkouts.missing.len())
         };
 
-        plan.resolve_hooks(&load_remote_repos(checkouts)?, drop)?;
+        plan.resolve_hooks(&load_remote_repos(checkouts)?, |hook| hook.validate_args())?;
         Ok(skipped)
     }
 }

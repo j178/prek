@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -257,10 +258,12 @@ pub(crate) fn contents_equal<'a>(
     original.is_empty()
 }
 
+fn hook_argv(hook: &Hook) -> anyhow::Result<impl Iterator<Item = &OsString>> {
+    Ok(hook.entry.argv()?.iter().chain(&hook.args))
+}
+
 fn parse_hook_args<T: Parser>(hook: &Hook) -> anyhow::Result<T> {
-    Ok(T::try_parse_from(
-        hook.entry.argv()?.iter().chain(&hook.args),
-    )?)
+    Ok(T::try_parse_from(hook_argv(hook)?)?)
 }
 
 fn hook_filenames<'a>(

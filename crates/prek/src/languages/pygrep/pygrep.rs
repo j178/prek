@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -26,10 +26,11 @@ struct Args {
 }
 
 impl Args {
-    fn parse(args: &[OsString]) -> Result<Self> {
+    fn parse(args: &[impl AsRef<OsStr>]) -> Result<Self> {
         let mut parsed = Args::default();
 
         for arg in args {
+            let arg = arg.as_ref();
             match arg.to_str() {
                 Some("--ignore-case" | "-i") => parsed.ignore_case = true,
                 Some("--multiline") => parsed.multiline = true,
@@ -71,6 +72,13 @@ static SCRIPT: &str = include_str!("script.py");
 const INSTALL_PYTHON_VERSION: &str = "3.13";
 
 pub(crate) struct Pygrep;
+
+impl Pygrep {
+    pub(in crate::languages) fn validate_args(args: &[impl AsRef<OsStr>]) -> Result<()> {
+        Args::parse(args).context("Failed to parse `args`")?;
+        Ok(())
+    }
+}
 
 fn find_installed_python(python_dir: &Path) -> Option<PathBuf> {
     fs_err::read_dir(python_dir)
