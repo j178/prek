@@ -152,6 +152,7 @@ impl<'a> ProjectInitPlan<'a> {
             match config {
                 config::Repo::Remote(config) => {
                     let Some(repo) = remotes.get(&config.key()) else {
+                        debug!(repo = %config, "Skipping uncached repository");
                         continue;
                     };
                     for hook in &config.hooks {
@@ -466,23 +467,21 @@ impl Project {
     }
 
     /// Check the effective hook configurations and return the number of uncached revisions skipped.
-    pub(crate) async fn validate_hooks(self, store: &Store, full: bool) -> Result<usize, Error> {
+    pub(crate) async fn validate_hooks(
+        self,
+        store: &Store,
+        fetch_missing: bool,
+    ) -> Result<usize, Error> {
         let project = Arc::new(self);
         let plan = ProjectInitPlan::new(&project, HookInitFilters::none());
-        let requested = plan.remote_repos();
-        let (checkouts, skipped) = if full {
-            let store = store.write_lock().await?;
-            (store.clone_repos(requested, None).await?, 0)
-        } else {
-            let checkouts = store.repo_checkouts(requested)?;
-            for repo in &checkouts.missing {
-                debug!(%repo, "Skipping uncached repository");
-            }
-            (checkouts.cached, checkouts.missing.len())
-        };
+        let mut checkouts = store.repo_checkouts(plan.remote_repos())?;
+        if fetch_missing {
+            checkouts.fetch_missing(store).await?;
+        }
 
-        plan.resolve_hooks(&load_remote_repos(checkouts)?, drop)?;
-        Ok(skipped)
+        let remotes = load_remote_repos(checkouts.cached)?;
+        plan.resolve_hooks(&remotes, drop)?;
+        Ok(checkouts.missing.len())
     }
 }
 

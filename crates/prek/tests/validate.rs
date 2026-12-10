@@ -35,7 +35,7 @@ fn validate_config() {
 
     ----- stderr -----
     warning: Skipped hooks from 1 uncached repository in `.pre-commit-config.yaml`. Use `--full` to validate them.
-    success: All configs passed the available checks
+    success: All configs are valid
     ");
 
     context.write_file(
@@ -182,7 +182,7 @@ fn invalid_config_error() {
 
     ----- stderr -----
     warning: Skipped hooks from 1 uncached repository in `.pre-commit-config.yaml`. Use `--full` to validate them.
-    success: All configs passed the available checks
+    success: All configs are valid
     ");
 
     context.write_config(indoc::indoc! {r"

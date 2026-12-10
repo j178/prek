@@ -12,11 +12,6 @@ use crate::store::Store;
 use crate::warn_user;
 use crate::workspace::Project;
 
-enum Coverage {
-    Complete,
-    Partial,
-}
-
 pub(crate) async fn validate_configs(
     store: &Store,
     configs: Vec<PathBuf>,
@@ -28,19 +23,18 @@ pub(crate) async fn validate_configs(
             .validate_hooks(store, full)
             .await
             .with_context(|| format!("Failed to validate hooks in `{}`", path.user_display()))?;
-        if skipped == 0 {
-            return Ok(Coverage::Complete);
+        if skipped > 0 {
+            let noun = if skipped == 1 {
+                "repository"
+            } else {
+                "repositories"
+            };
+            warn_user!(
+                "Skipped hooks from {skipped} uncached {noun} in `{}`. Use `--full` to validate them.",
+                path.user_display()
+            );
         }
-        let noun = if skipped == 1 {
-            "repository"
-        } else {
-            "repositories"
-        };
-        warn_user!(
-            "Skipped hooks from {skipped} uncached {noun} in `{}`. Use `--full` to validate them.",
-            path.user_display()
-        );
-        Ok(Coverage::Partial)
+        Ok(())
     })
     .await
 }
@@ -51,7 +45,7 @@ pub(crate) async fn validate_manifest(
 ) -> Result<ExitStatus> {
     validate_files(manifests, "manifests", printer, async |path| {
         read_manifest(path)?;
-        Ok(Coverage::Complete)
+        Ok(())
     })
     .await
 }
@@ -60,10 +54,9 @@ async fn validate_files(
     paths: Vec<PathBuf>,
     kind: &str,
     printer: Printer,
-    validate: impl AsyncFn(&Path) -> Result<Coverage>,
+    validate: impl AsyncFn(&Path) -> Result<()>,
 ) -> Result<ExitStatus> {
     let mut status = ExitStatus::Success;
-    let mut verdict = "are valid";
 
     if paths.is_empty() {
         warn_user!("No {kind} to check");
@@ -71,20 +64,16 @@ async fn validate_files(
     }
 
     for path in paths {
-        match validate(&path).await {
-            Ok(Coverage::Complete) => {}
-            Ok(Coverage::Partial) => verdict = "passed the available checks",
-            Err(err) => {
-                writeln!(printer.stderr(), "{}", display_error(&err))?;
-                status = ExitStatus::Failure;
-            }
+        if let Err(err) = validate(&path).await {
+            writeln!(printer.stderr(), "{}", display_error(&err))?;
+            status = ExitStatus::Failure;
         }
     }
 
     if status == ExitStatus::Success {
         writeln!(
             printer.stderr(),
-            "{}: All {kind} {verdict}",
+            "{}: All {kind} are valid",
             "success".green().bold()
         )?;
     }

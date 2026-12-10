@@ -30,6 +30,24 @@ pub(crate) struct RepoCheckouts<'a> {
     pub(crate) missing: Vec<&'a RemoteRepo>,
 }
 
+impl RepoCheckouts<'_> {
+    pub(crate) async fn fetch_missing(&mut self, store: &Store) -> Result<(), Error> {
+        if self.missing.is_empty() {
+            return Ok(());
+        }
+
+        let writer = store.write_lock().await?;
+        // Another process may have fetched some revisions before we acquired the lock.
+        // `clone_repos` checks them again under the lock.
+        let fetched = writer
+            .clone_repos(self.missing.iter().copied(), None)
+            .await?;
+        self.cached.extend(fetched);
+        self.missing.clear();
+        Ok(())
+    }
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct RepoMarker {
     pub(crate) repo: String,
