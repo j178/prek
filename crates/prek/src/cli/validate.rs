@@ -63,7 +63,7 @@ async fn validate_files(
     validate: impl AsyncFn(&Path) -> Result<Coverage>,
 ) -> Result<ExitStatus> {
     let mut status = ExitStatus::Success;
-    let mut checked = kind;
+    let mut verdict = "are valid";
 
     if paths.is_empty() {
         warn_user!("No {kind} to check");
@@ -73,7 +73,7 @@ async fn validate_files(
     for path in paths {
         match validate(&path).await {
             Ok(Coverage::Complete) => {}
-            Ok(Coverage::Partial) => checked = "available hooks",
+            Ok(Coverage::Partial) => verdict = "passed the available checks",
             Err(err) => {
                 writeln!(printer.stderr(), "{}", display_error(&err))?;
                 status = ExitStatus::Failure;
@@ -84,7 +84,7 @@ async fn validate_files(
     if status == ExitStatus::Success {
         writeln!(
             printer.stderr(),
-            "{}: All {checked} are valid",
+            "{}: All {kind} {verdict}",
             "success".green().bold()
         )?;
     }
