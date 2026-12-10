@@ -189,15 +189,49 @@ impl<'a> ProjectInitPlan<'a> {
     }
 }
 
-fn load_remote_repos(
-    checkouts: FxHashMap<config::RemoteRepoKey<'_>, PathBuf>,
-) -> Result<FxHashMap<config::RemoteRepoKey<'_>, Arc<Repo>>, Error> {
-    let mut repos = FxHashMap::default();
+enum HookResolutionMode<'a> {
+    Initialize(&'a StoreWriteGuard<'a>, Option<&'a dyn HookInitReporter>),
+    Validate {
+        store: &'a Store,
+        fetch_missing: bool,
+    },
+}
+
+/// Visit the effective hooks in configuration order and report skipped remote revisions.
+async fn resolve_project_hooks(
+    projects: &[Arc<Project>],
+    filters: HookInitFilters<'_>,
+    mode: HookResolutionMode<'_>,
+    mut on_hook: impl FnMut(Hook),
+) -> Result<usize, Error> {
+    let plans: Vec<_> = projects
+        .iter()
+        .map(|project| ProjectInitPlan::new(project, filters))
+        .collect();
+    let requested = plans.iter().flat_map(ProjectInitPlan::remote_repos);
+    let (checkouts, skipped) = match mode {
+        HookResolutionMode::Initialize(store, reporter) => {
+            (store.clone_repos(requested, reporter).await?, 0)
+        }
+        HookResolutionMode::Validate {
+            store,
+            fetch_missing,
+        } => {
+            let mut checkouts = store.repo_checkouts(requested)?;
+            if fetch_missing {
+                checkouts.fetch_missing(store).await?;
+            }
+            (checkouts.cached, checkouts.missing.len())
+        }
+    };
+    let mut remotes = FxHashMap::default();
     for (key, path) in checkouts {
-        let repo = Repo::remote(key, path)?;
-        repos.insert(key, Arc::new(repo));
+        remotes.insert(key, Arc::new(Repo::remote(key, path)?));
     }
-    Ok(repos)
+    for plan in plans {
+        plan.resolve_hooks(&remotes, &mut on_hook)?;
+    }
+    Ok(skipped)
 }
 
 async fn init_project_hooks(
@@ -206,17 +240,9 @@ async fn init_project_hooks(
     filters: HookInitFilters<'_>,
     reporter: Option<&dyn HookInitReporter>,
 ) -> Result<Vec<Hook>, Error> {
-    let plans: Vec<_> = projects
-        .iter()
-        .map(|project| ProjectInitPlan::new(project, filters))
-        .collect();
-    let requested = plans.iter().flat_map(ProjectInitPlan::remote_repos);
-    let remotes = load_remote_repos(store.clone_repos(requested, reporter).await?)?;
-
     let mut hooks = Vec::new();
-    for plan in plans {
-        plan.resolve_hooks(&remotes, |hook| hooks.push(hook))?;
-    }
+    let mode = HookResolutionMode::Initialize(store, reporter);
+    resolve_project_hooks(projects, filters, mode, |hook| hooks.push(hook)).await?;
     for hook in &mut hooks {
         hook.load_metadata().await;
     }
@@ -472,16 +498,11 @@ impl Project {
         store: &Store,
         fetch_missing: bool,
     ) -> Result<usize, Error> {
-        let project = Arc::new(self);
-        let plan = ProjectInitPlan::new(&project, HookInitFilters::none());
-        let mut checkouts = store.repo_checkouts(plan.remote_repos())?;
-        if fetch_missing {
-            checkouts.fetch_missing(store).await?;
-        }
-
-        let remotes = load_remote_repos(checkouts.cached)?;
-        plan.resolve_hooks(&remotes, drop)?;
-        Ok(checkouts.missing.len())
+        let mode = HookResolutionMode::Validate {
+            store,
+            fetch_missing,
+        };
+        resolve_project_hooks(&[Arc::new(self)], HookInitFilters::none(), mode, drop).await
     }
 }
 
