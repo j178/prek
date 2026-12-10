@@ -12,7 +12,7 @@ use tracing::{instrument, trace};
 use crate::cli::reporter::HookInstallReporter;
 use crate::cli::run::HookRunReporter;
 use crate::concurrency::run_by_batch;
-use crate::config::Language;
+use crate::config::{HookOptions, Language};
 use crate::fs::PathClean;
 use crate::git::GitCommandExt;
 use crate::hook::{Hook, HookEffect, InstallInfo, InstalledHook, Repo};
@@ -251,30 +251,12 @@ pub(crate) enum ShellSupport {
     Unsupported(&'static str),
 }
 
-// `pre-commit` language support:
-// bun: install requested version, support env, support additional deps
-// conda: only system version, support env, support additional deps
-// coursier: only system version, support env, support additional deps
-// dart: only system version, support env, support additional deps
-// docker_image: only system version, no env, no additional deps
-// docker: only system version, support env, no additional deps
-// dotnet: install requested version, support env, support additional deps
-// fail: only system version, no env, no additional deps
-// golang: install requested version, support env, support additional deps
-// haskell: only system version, support env, support additional deps
-// lua: only system version, support env, support additional deps
-// mise: install requested version, support env, support additional deps
-// node: install requested version, support env, support additional deps (delegated to nodeenv)
-// perl: only system version, support env, support additional deps
-// php: only system version, support env, support additional deps
-// pygrep: only system version, no env, no additional deps
-// python: install requested version, support env, support additional deps (delegated to virtualenv)
-// r: only system version, support env, support additional deps
-// ruby: install requested version, support env, support additional deps (delegated to rbenv)
-// rust: install requested version, support env, support additional deps (delegated to rustup and cargo)
-// script: only system version, no env, no additional deps
-// swift: only system version, support env, no additional deps
-// system: only system version, no env, no additional deps
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnvironmentSupport {
+    None,
+    WithoutDependencies,
+    WithDependencies,
+}
 
 impl Language {
     fn backend(self) -> &'static dyn LanguageBackend {
@@ -313,14 +295,17 @@ impl Language {
         }
     }
 
-    pub(crate) fn supports_install_env(self) -> bool {
+    fn environment_support(self) -> EnvironmentSupport {
         match self {
+            Self::DockerImage | Self::Fail | Self::Script | Self::System => {
+                EnvironmentSupport::None
+            }
+            Self::Docker | Self::Pygrep | Self::Swift => EnvironmentSupport::WithoutDependencies,
             Self::Bun
             | Self::Conda
             | Self::Coursier
             | Self::Dart
             | Self::Deno
-            | Self::Docker
             | Self::Dotnet
             | Self::Golang
             | Self::Haskell
@@ -330,14 +315,15 @@ impl Language {
             | Self::Node
             | Self::Perl
             | Self::Php
-            | Self::Pygrep
             | Self::Python
             | Self::R
             | Self::Ruby
-            | Self::Rust
-            | Self::Swift => true,
-            Self::DockerImage | Self::Fail | Self::Script | Self::System => false,
+            | Self::Rust => EnvironmentSupport::WithDependencies,
         }
+    }
+
+    pub(crate) fn supports_install_env(self) -> bool {
+        self.environment_support() != EnvironmentSupport::None
     }
 
     pub(crate) fn shell_support(self) -> ShellSupport {
@@ -467,38 +453,49 @@ impl Language {
         }
     }
 
-    /// Whether the language supports installing dependencies.
-    ///
-    /// For example, Python and Node.js support installing dependencies, while
-    /// System and Fail do not.
-    pub(crate) fn supports_dependency(self) -> bool {
-        match self {
-            Self::Bun
-            | Self::Conda
-            | Self::Coursier
-            | Self::Dart
-            | Self::Deno
-            | Self::Dotnet
-            | Self::Golang
-            | Self::Haskell
-            | Self::Julia
-            | Self::Lua
-            | Self::Mise
-            | Self::Node
-            | Self::Perl
-            | Self::Php
-            | Self::Python
-            | Self::R
-            | Self::Ruby
-            | Self::Rust => true,
-            Self::Docker
-            | Self::DockerImage
-            | Self::Fail
-            | Self::Pygrep
-            | Self::Script
-            | Self::Swift
-            | Self::System => false,
+    pub(crate) fn validate_options(
+        self,
+        options: &HookOptions,
+    ) -> Result<version::LanguageRequest> {
+        if let Some(deps) = &options.additional_dependencies
+            && !deps.is_empty()
+        {
+            let reason = match self.environment_support() {
+                EnvironmentSupport::None => Some("does not install an environment"),
+                EnvironmentSupport::WithoutDependencies => {
+                    Some("does not support installing dependencies for now")
+                }
+                EnvironmentSupport::WithDependencies => None,
+            };
+            if let Some(reason) = reason {
+                anyhow::bail!(
+                    "Hook specified `additional_dependencies: {}` but the language `{self}` {reason}",
+                    deps.join(", ")
+                );
+            }
         }
+
+        if !self.supports_language_version()
+            && let Some(version) = &options.language_version
+            && !version.is_default()
+        {
+            anyhow::bail!(
+                "Hook specified `language_version: {version}` but the language `{self}` does not support toolchain installation for now"
+            );
+        }
+
+        if options.shell.is_some()
+            && let ShellSupport::Unsupported(reason) = self.shell_support()
+        {
+            anyhow::bail!(
+                "Hook specified `shell` but the language `{self}` does not support shell execution: {reason}"
+            );
+        }
+
+        Ok(version::LanguageRequest::from_config(
+            self,
+            options.language_version.as_ref(),
+        )?)
     }
 
     pub(crate) fn ensure_exec_supported(self, hook: &Hook) -> Result<()> {

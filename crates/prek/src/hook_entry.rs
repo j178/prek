@@ -2,7 +2,6 @@ use std::ffi::{OsStr, OsString};
 use std::ops::Deref;
 use std::path::Path;
 
-use anyhow::Context;
 use tempfile::TempDir;
 
 use crate::config::Shell;
@@ -16,15 +15,6 @@ pub(crate) struct ExpandContext<'a> {
 }
 
 impl ExpandContext<'_> {
-    pub(crate) fn parse_command(&self, entry: &str) -> anyhow::Result<Vec<OsString>> {
-        let words = shlex::split(entry)
-            .with_context(|| format!("Failed to parse entry `{entry}` as commands"))?;
-        if words.is_empty() {
-            anyhow::bail!("Failed to parse entry: entry is empty");
-        }
-        Ok(self.expand_args(words))
-    }
-
     pub(crate) fn expand_args(&self, args: Vec<String>) -> Vec<OsString> {
         args.into_iter().map(|arg| self.expand_arg(arg)).collect()
     }
