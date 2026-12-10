@@ -15,7 +15,7 @@ use crate::cli::ExitStatus;
 use crate::cli::cache_size::{dir_size_bytes, human_readable_bytes};
 use crate::cli::run::InstallCache;
 use crate::config::{self, Error as ConfigError, Repo as ConfigRepo, load_config};
-use crate::hook::{HookEnvRequirement, HookSpec, InstallInfo, Repo as HookRepo, RepoIdentityRef};
+use crate::hook::{HookEnvRequirement, HookSpec, InstallInfo, Repo as HookRepo};
 use crate::printer::Printer;
 use crate::store::{CacheBucket, ExclusiveStore, RepoMarker, Store, StoreWriteGuard, ToolBucket};
 
@@ -401,11 +401,7 @@ fn hook_env_requirements_from_config(
                     continue;
                 }
 
-                let repo = match HookRepo::remote(
-                    repo_config.source().to_string(),
-                    repo_config.rev.clone(),
-                    repo_path,
-                ) {
+                let repo = match HookRepo::remote(repo_config.key(), repo_path) {
                     Ok(repo) => repo,
                     Err(err) => {
                         warn!(repo = %repo_config.repo(), %err, "Failed to load repo manifest, skipping");
@@ -413,20 +409,16 @@ fn hook_env_requirements_from_config(
                     }
                 };
 
-                let remote_repo = RepoIdentityRef::new(repo_config.source(), &repo_config.rev);
-
                 for hook_config in &repo_config.hooks {
-                    let Some(manifest_hook) = repo.manifest_hook(&hook_config.id) else {
+                    let Some(hook_spec) = repo.hook_spec(hook_config) else {
                         continue;
                     };
 
-                    let hook_spec = HookSpec::from_remote(manifest_hook.clone(), hook_config);
-
-                    match HookEnvRequirement::from_hook_spec(config, hook_spec, Some(remote_repo)) {
+                    match HookEnvRequirement::from_hook_spec(config, hook_spec, repo.identity()) {
                         Ok(Some(requirement)) => requirements.push(requirement),
                         Ok(None) => {}
                         Err(err) => {
-                            warn!(hook = %hook_config.id, repo = %remote_repo, %err, "Failed to compute hook environment requirement, skipping");
+                            warn!(hook = %hook_config.id, %repo, %err, "Failed to compute hook environment requirement, skipping");
                         }
                     }
                 }

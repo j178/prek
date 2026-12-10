@@ -15,7 +15,7 @@ use crate::config::{FilePattern, HookOptions, Language, MetaHook, has_project_co
 use crate::hook::{Hook, HookEffect, Repo};
 use crate::hooks::{BuiltinHooks, HookOutput};
 use crate::store::Store;
-use crate::workspace::{HookInitFilters, Project};
+use crate::workspace::Project;
 
 // For builtin hooks (meta hooks and builtin pre-commit-hooks), they are not run
 // in the project root like other hooks. Instead, they run in the workspace root.
@@ -137,7 +137,7 @@ pub(crate) async fn check_hooks_apply(
 
     for project in projects {
         let project_hooks = project
-            .init_hooks(&store.write_lock().await?, HookInitFilters::none(), None)
+            .init_hooks(&store.write_lock().await?)
             .await
             .context("Failed to init hooks")?;
         let hooks = project_hooks
