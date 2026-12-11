@@ -206,8 +206,28 @@ impl Store {
         }
     }
 
+    /// Return the available checkouts and missing revisions. If requested, clone missing
+    /// revisions, taking the write lock only when the cache is incomplete.
+    pub(crate) async fn resolve_repos<'a>(
+        &self,
+        repos: impl IntoIterator<Item = &'a RemoteRepo>,
+        clone_missing: bool,
+    ) -> Result<RepoCheckouts<'a>, Error> {
+        let mut checkouts = self.repo_checkouts(repos)?;
+        if clone_missing && !checkouts.missing.is_empty() {
+            // Another process may finish a clone while we wait. `clone_repos` checks again
+            // under the write lock before fetching.
+            let writer = self.write_lock().await?;
+            let missing = std::mem::take(&mut checkouts.missing);
+            checkouts
+                .cached
+                .extend(writer.clone_repos(missing, None).await?);
+        }
+        Ok(checkouts)
+    }
+
     /// Look up each distinct repository revision once, in configuration order.
-    pub(crate) fn repo_checkouts<'a>(
+    fn repo_checkouts<'a>(
         &self,
         repos: impl IntoIterator<Item = &'a RemoteRepo>,
     ) -> Result<RepoCheckouts<'a>, Error> {
