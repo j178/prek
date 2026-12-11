@@ -1007,7 +1007,9 @@ Display the prek version
 
 ## prek validate-config
 
-Validate prek configuration files
+Validate prek configuration files.
+
+Checks local, builtin, and meta hooks, and remote hooks whose configured revision is already cached. Use `--full` to check every configured hook. Validation does not install hook environments or run hooks.
 
 ### Usage
 
@@ -1044,6 +1046,10 @@ Possible values:
 **[`--config`](<#prek-validate-config--config>), `-c` *config***
 
 Path to alternate config file
+
+**[`--full`](<#prek-validate-config--full>)**
+
+Validate all configured hooks, cloning any missing repository revisions
 
 **[`--help`](<#prek-validate-config--help>), `-h`**
 
