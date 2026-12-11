@@ -62,10 +62,7 @@ run = "uv run --group docs zensical serve"
 
 [tasks.build-docs]
 description = "Build documentation"
-run = [
-  "uv run --group docs zensical build",
-  "uv run --group docs llmstxt-standalone build",
-]
+run = "uv run --group docs zensical build"
 
 [tasks.update-macports]
 description = "Update MacPorts portfile"

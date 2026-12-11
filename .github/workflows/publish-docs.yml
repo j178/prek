@@ -81,7 +81,6 @@ jobs:
           # before the first release is published.
           root_version="$(uv run --group docs python -c 'import json; versions = json.load(open("published/versions.json")); print(next((item["version"] for item in versions if "latest" in item["aliases"]), "dev"))')"
           cp -a "published/$root_version/." published/
-          uv run --group docs llmstxt-standalone build --site-dir published --output-dir published
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

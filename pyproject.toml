@@ -30,7 +30,6 @@ Homepage = "https://prek.j178.dev/"
 [dependency-groups]
 dev = ["rooster"]
 docs = [
-  "llmstxt-standalone>=0.2.0",
   "mike",
   "zensical>=0.1.3",
 ]
