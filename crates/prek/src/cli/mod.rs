@@ -703,6 +703,8 @@ pub(crate) struct RunOptions {
     pub(crate) file_selection: FileSelectionArgs,
 
     /// When hooks fail, run `git diff` directly afterward.
+    ///
+    /// Not available with `--output-format json`, which reserves stdout for its document.
     #[arg(long, help_heading = "Run options")]
     pub(crate) show_diff_on_failure: bool,
 
@@ -736,8 +738,50 @@ pub(crate) struct RunOptions {
     #[arg(long, conflicts_with = "hide_status", help_heading = "Run options")]
     pub(crate) no_hide_status: bool,
 
+    /// The output format.
+    ///
+    /// `text` prints dotted status lines. `concise` prints the status before the hook
+    /// name, without dot padding.
+    ///
+    /// `json` writes a single JSON document to stdout after all hooks finish, without
+    /// progress output or ANSI styling. It reports every selected hook and ignores
+    /// `--hide-status`. Captured hook output is included as text and is not parsed.
+    ///
+    /// `try-repo` reports only the hooks it generates a config for, so hooks excluded
+    /// with `--skip` do not appear.
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = RunOutputFormat::Text,
+        help_heading = "Run options"
+    )]
+    pub(crate) output_format: RunOutputFormat,
+
     #[command(flatten)]
     pub(crate) extra: RunExtraArgs,
+}
+
+impl RunOptions {
+    /// Rejects option combinations that Clap cannot express.
+    ///
+    /// `--show-diff-on-failure` writes to stdout, which JSON mode reserves for its single
+    /// document. Clap cannot compare flag values, and a `conflicts_with` would also reject an
+    /// explicit `--output-format text`. Commands that do expensive work before running hooks
+    /// should call this first.
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        if self.output_format == RunOutputFormat::Json && self.show_diff_on_failure {
+            anyhow::bail!("`--show-diff-on-failure` cannot be used with `--output-format json`");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, clap::ValueEnum, Default)]
+pub(crate) enum RunOutputFormat {
+    #[default]
+    Text,
+    Concise,
+    Json,
 }
 
 #[derive(Debug, Clone, Default, Args)]
