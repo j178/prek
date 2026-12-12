@@ -358,8 +358,10 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
         | Command::Cache(CacheNamespace {
             command: CacheCommand::Clean | CacheCommand::GC(_),
         }) => unreachable!("cache maintenance is dispatched before opening the shared store"),
-        Command::ValidateConfig(args) => cli::validate_configs(args.configs, printer),
-        Command::ValidateManifest(args) => cli::validate_manifest(args.manifests, printer),
+        Command::ValidateConfig(args) => {
+            cli::validate_configs(&store, args.configs, args.full, printer).await
+        }
+        Command::ValidateManifest(args) => cli::validate_manifest(args.manifests, printer).await,
         Command::SampleConfig(args) => cli::sample_config(args.file.into(), args.format, printer),
         Command::Update(args) => {
             let filesystem = FilesystemOptions::user()?;
@@ -519,11 +521,7 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code.into(),
         Err(err) => {
-            let mut causes = err.chain();
-            eprintln!("{}: {}", "error".red().bold(), causes.next().unwrap());
-            for err in causes {
-                eprintln!("  {}: {}", "caused by".red().bold(), err);
-            }
+            eprintln!("{}", printer::display_error(&err));
             ExitStatus::Error.into()
         }
     }

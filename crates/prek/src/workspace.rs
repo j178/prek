@@ -152,6 +152,7 @@ impl<'a> ProjectInitPlan<'a> {
             match config {
                 config::Repo::Remote(config) => {
                     let Some(repo) = remotes.get(&config.key()) else {
+                        debug!(repo = %config, "Skipping uncached repository");
                         continue;
                     };
                     for hook in &config.hooks {
@@ -188,15 +189,20 @@ impl<'a> ProjectInitPlan<'a> {
     }
 }
 
-fn load_remote_repos(
+/// Visit the effective hooks in configuration order using the available checkouts.
+fn resolve_project_hooks<'a>(
+    plans: impl IntoIterator<Item = ProjectInitPlan<'a>>,
     checkouts: FxHashMap<config::RemoteRepoKey<'_>, PathBuf>,
-) -> Result<FxHashMap<config::RemoteRepoKey<'_>, Arc<Repo>>, Error> {
-    let mut repos = FxHashMap::default();
+    mut on_hook: impl FnMut(Hook),
+) -> Result<(), Error> {
+    let mut remotes = FxHashMap::default();
     for (key, path) in checkouts {
-        let repo = Repo::remote(key, path)?;
-        repos.insert(key, Arc::new(repo));
+        remotes.insert(key, Arc::new(Repo::remote(key, path)?));
     }
-    Ok(repos)
+    for plan in plans {
+        plan.resolve_hooks(&remotes, &mut on_hook)?;
+    }
+    Ok(())
 }
 
 async fn init_project_hooks(
@@ -210,12 +216,10 @@ async fn init_project_hooks(
         .map(|project| ProjectInitPlan::new(project, filters))
         .collect();
     let requested = plans.iter().flat_map(ProjectInitPlan::remote_repos);
-    let remotes = load_remote_repos(store.clone_repos(requested, reporter).await?)?;
+    let checkouts = store.clone_repos(requested, reporter).await?;
 
     let mut hooks = Vec::new();
-    for plan in plans {
-        plan.resolve_hooks(&remotes, |hook| hooks.push(hook))?;
-    }
+    resolve_project_hooks(plans, checkouts, |hook| hooks.push(hook))?;
     for hook in &mut hooks {
         hook.load_metadata().await;
     }
@@ -463,6 +467,21 @@ impl Project {
 
     pub(crate) async fn init_hooks(self, store: &StoreWriteGuard<'_>) -> Result<Vec<Hook>, Error> {
         init_project_hooks(&[Arc::new(self)], store, HookInitFilters::none(), None).await
+    }
+
+    /// Check the effective hook configurations and return the number of uncached revisions skipped.
+    pub(crate) async fn validate_hooks(
+        self,
+        store: &Store,
+        clone_missing: bool,
+    ) -> Result<usize, Error> {
+        let project = Arc::new(self);
+        let plan = ProjectInitPlan::new(&project, HookInitFilters::none());
+        let checkouts = store
+            .resolve_repos(plan.remote_repos(), clone_missing)
+            .await?;
+        resolve_project_hooks([plan], checkouts.cached, drop)?;
+        Ok(checkouts.missing.len())
     }
 }
 

@@ -577,7 +577,9 @@ prek uninstall [OPTIONS]
 
 ## prek validate-config
 
-Validate prek configuration files
+Validate prek configuration files.
+
+Checks local, builtin, and meta hooks, and remote hooks whose configured revision is already cached. Use `--full` to check every configured hook. Validation does not install hook environments or run hooks.
 
 <h3 class="cli-reference">Usage</h3>
 
@@ -600,6 +602,7 @@ prek validate-config [OPTIONS] [CONFIG]...
 <li><code>always</code>:  Enables colored output regardless of the detected environment</li>
 <li><code>never</code>:  Disables colored output</li>
 </ul></dd><dt id="prek-validate-config--config"><a href="#prek-validate-config--config"><code>--config</code></a>, <code>-c</code> <i>config</i></dt><dd><p>Path to alternate config file</p>
+</dd><dt id="prek-validate-config--full"><a href="#prek-validate-config--full"><code>--full</code></a></dt><dd><p>Validate all configured hooks, cloning any missing repository revisions</p>
 </dd><dt id="prek-validate-config--help"><a href="#prek-validate-config--help"><code>--help</code></a>, <code>-h</code></dt><dd><p>Display the concise help for this command</p>
 </dd><dt id="prek-validate-config--log-file"><a href="#prek-validate-config--log-file"><code>--log-file</code></a> <i>log-file</i></dt><dd><p>Write trace logs to the specified file. If not specified, trace logs will be written to <code>$PREK_HOME/prek.log</code></p>
 </dd><dt id="prek-validate-config--no-progress"><a href="#prek-validate-config--no-progress"><code>--no-progress</code></a></dt><dd><p>Hide all progress outputs.</p>

@@ -28,12 +28,13 @@ fn validate_config() {
               - id: check-json
     "});
     // Validate one file.
-    cmd_snapshot!(context, context.validate_config().arg(PRE_COMMIT_CONFIG_YAML), @r"
+    cmd_snapshot!(context, context.validate_config().arg(PRE_COMMIT_CONFIG_YAML), @"
     success: true
     exit_code: 0
     ----- stdout -----
 
     ----- stderr -----
+    warning: Skipped hooks from 1 uncached repository in `.pre-commit-config.yaml`. Use `--full` to validate them.
     success: All configs are valid
     ");
 
@@ -46,12 +47,13 @@ fn validate_config() {
     );
 
     // Validate multiple files.
-    cmd_snapshot!(context, context.validate_config().arg(PRE_COMMIT_CONFIG_YAML).arg("config-1.yaml"), @r#"
+    cmd_snapshot!(context, context.validate_config().arg(PRE_COMMIT_CONFIG_YAML).arg("config-1.yaml"), @"
     success: false
     exit_code: 1
     ----- stdout -----
 
     ----- stderr -----
+    warning: Skipped hooks from 1 uncached repository in `.pre-commit-config.yaml`. Use `--full` to validate them.
     error: Failed to parse `config-1.yaml`
       caused by: error: line 2 column 5: missing field `rev`
      --> <input>:2:5
@@ -59,7 +61,82 @@ fn validate_config() {
     1 | repos:
     2 |   - repo: https://github.com/pre-commit/pre-commit-hooks
       |     ^ missing field `rev`
-    "#);
+    ");
+}
+
+/// Offline validation should reject dependencies a local system hook cannot install.
+#[test]
+fn local_hook_with_unsupported_dependencies() {
+    let context = TestEnv::new().with_config(indoc::indoc! {r"
+        repos:
+          - repo: local
+            hooks:
+              - id: lint
+                name: Lint
+                entry: ruff check
+                language: system
+                additional_dependencies: [ruff]
+    "});
+
+    cmd_snapshot!(context, context.validate_config().arg(PRE_COMMIT_CONFIG_YAML), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to validate hooks in `.pre-commit-config.yaml`
+      caused by: Invalid hook `lint`
+      caused by: Hook specified `additional_dependencies: ruff` but the language `system` does not install an environment
+    ");
+}
+
+/// Fetching a missing revision exposes unknown hook IDs. A later offline check must
+/// use that manifest for overrides and skip any other revision of the same repository.
+#[test]
+fn validate_remote_hooks_at_the_configured_revision() {
+    let context = TestEnv::new();
+    let repo = context
+        .create_hook_repo(
+            "hooks",
+            "- {id: lint, name: Lint, entry: lint, language: system}",
+        )
+        .build();
+    let config = |rev: &str, hook: &str| {
+        indoc::formatdoc! {"
+            repos:
+              - repo: '{repo}'
+                rev: '{rev}'
+                hooks: [{{{hook}}}]
+        "}
+    };
+
+    context.write_config(config("v1.0.0", "id: missing"));
+    cmd_snapshot!(context, context.validate_config().args(["--full", PRE_COMMIT_CONFIG_YAML]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to validate hooks in `.pre-commit-config.yaml`
+      caused by: Hook `missing` was not found in repository `[HOME]/test-repos/hooks@v1.0.0`. Check the hook ID or choose a `rev` that includes it
+    ");
+
+    context.write_config(config(
+        "v1.0.0",
+        "id: lint, additional_dependencies: [ruff]",
+    ));
+    context.write_file("other.yaml", config("v2.0.0", "id: lint"));
+    cmd_snapshot!(context, context.validate_config().args(["other.yaml", PRE_COMMIT_CONFIG_YAML]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    warning: Skipped hooks from 1 uncached repository in `other.yaml`. Use `--full` to validate them.
+    error: Failed to validate hooks in `.pre-commit-config.yaml`
+      caused by: Invalid hook `lint`
+      caused by: Hook specified `additional_dependencies: ruff` but the language `system` does not install an environment
+    ");
 }
 
 #[test]
@@ -104,6 +181,7 @@ fn invalid_config_error() {
     ----- stdout -----
 
     ----- stderr -----
+    warning: Skipped hooks from 1 uncached repository in `.pre-commit-config.yaml`. Use `--full` to validate them.
     success: All configs are valid
     ");
 
