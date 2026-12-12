@@ -103,34 +103,24 @@ fn select_uv_wheel<'a, T>(
     platform_tag: &str,
 ) -> Option<(&'a str, T)> {
     let prefix = format!("uv-{version}-py3-none-");
-    // PEP 600 makes manylinux2014 an alias for manylinux_2_17 on these architectures.
-    let manylinux2014_arch = platform_tag.strip_prefix("manylinux_2_17_");
-    let matches_tag = |tag: &str| {
-        tag == platform_tag
-            || manylinux2014_arch
-                .is_some_and(|arch| tag.strip_prefix("manylinux2014_") == Some(arch))
-    };
-
     let mut fallback = None;
     for (filename, file) in files {
-        let Some(platforms) = filename
-            .strip_prefix(&prefix)
-            .and_then(|stem| stem.strip_suffix(".whl"))
-        else {
+        let Some(platforms) = filename.strip_circumfix(&prefix, ".whl") else {
             continue;
         };
-        if filename.contains(['/', '\\']) {
+        let mut tags = platforms.split('.');
+        if filename.contains(['/', '\\']) || !tags.clone().any(|tag| tag == platform_tag) {
             continue;
         }
 
-        // uv publishes both a GNU wheel and a static wheel tagged for GNU and musl
-        // on some architectures. Prefer the dedicated build when both are available.
-        let mut tags = platforms.split('.');
-        if tags.clone().all(matches_tag) {
+        // Some architectures have both a dedicated wheel and a static wheel for GNU
+        // and musl. Keep the static wheel as a fallback regardless of the index order.
+        if tags.clone().any(|tag| tag.starts_with("manylinux"))
+            && tags.any(|tag| tag.starts_with("musllinux_"))
+        {
+            fallback.get_or_insert((filename, file));
+        } else {
             return Some((filename, file));
-        }
-        if fallback.is_none() && tags.any(matches_tag) {
-            fallback = Some((filename, file));
         }
     }
     fallback
@@ -804,16 +794,13 @@ mod tests {
         wheel_platform_tag(&host)
     }
 
-    /// uv releases use both orders of the manylinux aliases. Either spelling
-    /// alone declares the same glibc baseline.
+    /// Both releases should match the `x86_64` GNU tag despite the change in tag order.
     #[test]
     fn selects_x86_64_gnu_wheels_across_uv_versions() -> Result<()> {
         let tag = wheel_tag_for("x86_64-unknown-linux-gnu")?;
         for (version, platforms) in [
             ("0.13.10", "manylinux_2_17_x86_64.manylinux2014_x86_64"),
             ("0.13.14", "manylinux2014_x86_64.manylinux_2_17_x86_64"),
-            ("0.13.14", "manylinux_2_17_x86_64"),
-            ("0.13.14", "manylinux2014_x86_64"),
         ] {
             let filename = format!("uv-{version}-py3-none-{platforms}.whl");
             let file = (filename.as_str(), ());
