@@ -34,6 +34,7 @@ on:
 # Reusable workflows need their own setting because workflow env is not inherited.
 env:
   ACTIONS_CACHE_MODE: none
+  UV_VERSION: "0.13.14"
 
 jobs:
   # Run 'dist plan' (or host) to determine what tasks we need to do
@@ -244,21 +245,21 @@ jobs:
     permissions:
       id-token: write
     steps:
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+          version: ${{ env.UV_VERSION }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheels-*
-          path: wheels
+          path: dist
           merge-multiple: true
       - name: Publish to PyPI
-        # `uv publish` can upload attestations but cannot generate them yet.
-        # TODO: Switch back to `uv publish` once it can generate attestations:
-
-        # https://github.com/astral-sh/uv/issues/15618
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          packages-dir: wheels/
-          attestations: true
-          skip-existing: true
+        # Check PyPI before signing so retries only attest files that still need uploading.
+        run: >-
+          uv publish --trusted-publishing always
+          --preview-features pypi-attestations --attestations always
+          --check-url https://pypi.org/simple
 
   custom-publish-npm:
     needs:
