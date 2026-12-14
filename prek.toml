@@ -26,7 +26,7 @@ hooks = [
 
 [[repos]]
 repo = "https://github.com/crate-ci/typos"
-rev = "276087d9a4f06398b3e04825487805e2d7375888"  # frozen: v1.52.2
+rev = "530a344fe896d73d3051f14d9985d10463c95fba"  # frozen: v1.53.0
 hooks = [{ id = "typos" }]
 
 [[repos]]
@@ -62,7 +62,7 @@ hooks = [
 
 [[repos]]
 repo = "https://github.com/tombi-toml/tombi-pre-commit"
-rev = "1066584123cce44a99b4818c2b2c4a7e732ff8e9"  # frozen: v1.11.3
+rev = "26cd0bb1497f53caf41ea4990acfca823d866cef"  # frozen: v1.11.4
 hooks = [
   { id = "tombi-format", args = ["--offline"], files = '\.toml$' },
 ]
