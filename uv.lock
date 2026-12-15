@@ -639,7 +639,7 @@ dev = [{ name = "rooster", marker = "python_full_version >= '3.12'", git = "http
 docker = [{ name = "cargo-zigbuild", specifier = ">=0.24.1" }]
 docs = [
     { name = "mike", marker = "python_full_version >= '3.12'", git = "https://github.com/squidfunk/mike.git?rev=2d4ad799442f4592db8ad53b179bfb33db8c69ac" },
-    { name = "zensical", marker = "python_full_version >= '3.12'", specifier = ">=0.1.5" },
+    { name = "zensical", marker = "python_full_version >= '3.12'", specifier = ">=0.1.6" },
 ]
 
 [[package]]
