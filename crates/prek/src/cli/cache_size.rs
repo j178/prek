@@ -49,20 +49,46 @@ pub(crate) fn human_readable_bytes(bytes: u64) -> (f32, &'static str) {
     (bytes_f32 / 1024_f32.powi(i as i32), UNITS[i])
 }
 
+// Windows directory entries already include file sizes. Looking up each name
+// through the cursor's parent handle would add a system call per file.
+#[cfg(windows)]
 pub(crate) fn dir_size_bytes(path: &Path) -> u64 {
-    if !path.exists() {
-        return 0;
-    }
-
     walkdir::WalkDir::new(path)
-        .follow_links(false)
+        .max_open(crate::fs::WALKDIR_MAX_OPEN)
         .into_iter()
         .filter_map(Result::ok)
-        .filter_map(|entry| match entry.metadata() {
-            Ok(metadata) if metadata.is_file() => Some(metadata.len()),
-            _ => None,
-        })
+        .filter(|entry| entry.file_type().is_file())
+        .filter_map(|entry| entry.metadata().ok())
+        .map(|metadata| metadata.len())
         .sum()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn dir_size_bytes(path: &Path) -> u64 {
+    let mut cursor = walkdir::cursor::Cursor::builder()
+        .max_open(crate::fs::WALKDIR_MAX_OPEN)
+        .build(path);
+    let mut bytes = 0;
+    while let Some(result) = cursor.next() {
+        let Ok(entry) = result else { continue };
+        let file = entry.dir_entry();
+        if !file.file_type().is_file() {
+            continue;
+        }
+
+        // Avoid resolving the full path for every file. The root and entries
+        // buffered to respect max_open have no open parent directory.
+        let metadata = match entry.parent() {
+            Some(parent) => parent.symlink_metadata(file.file_name()),
+            None => walkdir::symlink_metadata(file.path()),
+        };
+        if let Ok(metadata) = metadata
+            && metadata.is_file()
+        {
+            bytes += metadata.len();
+        }
+    }
+    bytes
 }
 
 #[cfg(test)]

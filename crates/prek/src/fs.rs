@@ -32,6 +32,10 @@ use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use tracing::{debug, error, info, trace};
 
+// walkdir 3 keeps a handle per directory level by default. Keep v2's limit
+// so deep trees like nested node_modules don't exhaust the process's file descriptors.
+pub(crate) const WALKDIR_MAX_OPEN: usize = 10;
+
 pub static CWD: LazyLock<PathBuf> = LazyLock::new(|| {
     std::env::current_dir()
         .map(|cwd| dunce::canonicalize(&cwd).unwrap_or(cwd))
