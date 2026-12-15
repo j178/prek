@@ -1871,21 +1871,21 @@ fn install_invalid_config_warning() {
     "});
 
     // Install should succeed but show a warning about the invalid config.
-    cmd_snapshot!(context, context.install_shims(), @r#"
+    cmd_snapshot!(context, context.install_shims(), @"
     success: true
     exit_code: 0
     ----- stdout -----
     Installed Git hook at `.git/hooks/pre-commit`
 
     ----- stderr -----
-    warning: Failed to parse `.pre-commit-config.yaml`: error: line 3 column 5: missing field `rev`
-     --> <input>:3:5
+    warning: Failed to parse `.pre-commit-config.yaml`: error: line 2 column 5: missing field `rev`
+     --> <input>:2:5
       |
     1 | repos:
     2 |   - repo: https://github.com/pre-commit/pre-commit-hooks
-    3 |     hooks:
       |     ^ missing field `rev`
+    3 |     hooks:
     4 |       - id: trailing-whitespace
       |
-    "#);
+    ");
 }

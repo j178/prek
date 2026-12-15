@@ -459,17 +459,17 @@ mod tests {
                   - id: typos
         "};
         let err = serde_saphyr::from_str::<Config>(yaml).unwrap_err();
-        insta::assert_snapshot!(err, @r#"
-        error: line 3 column 5: missing field `rev`
-         --> <input>:3:5
+        insta::assert_snapshot!(err, @"
+        error: line 2 column 5: missing field `rev`
+         --> <input>:2:5
           |
         1 | repos:
         2 |   - repo: https://github.com/crate-ci/typos
-        3 |     hooks:
           |     ^ missing field `rev`
+        3 |     hooks:
         4 |       - id: typos
           |
-        "#);
+        ");
 
         // Allow `rev` before `repo`
         let yaml = indoc::indoc! {r"
@@ -550,13 +550,15 @@ mod tests {
         "};
         let err = serde_saphyr::from_str::<Config>(yaml).unwrap_err();
         insta::assert_snapshot!(err, @"
-        error: line 6 column 9: missing field `id`
-         --> <input>:6:9
+        error: line 5 column 9: missing field `id`
+         --> <input>:5:9
           |
+        3 |     rev: v1.0.0
         4 |     hooks:
         5 |       - name: typos
-        6 |         alias: typo
           |         ^ missing field `id`
+        6 |         alias: typo
+          |
         ");
 
         // Local hook should have `id`, `name`, and `entry` and `language`.
@@ -610,13 +612,15 @@ mod tests {
         "};
         let err = serde_saphyr::from_str::<Config>(yaml).unwrap_err();
         insta::assert_snapshot!(err, @"
-        error: line 6 column 9: missing field `id`
-         --> <input>:6:9
+        error: line 5 column 9: missing field `id`
+         --> <input>:5:9
           |
+        3 |     rev: v1.0.0
         4 |     hooks:
         5 |       - name: typos
-        6 |         alias: typo
           |         ^ missing field `id`
+        6 |         alias: typo
+          |
         ");
 
         // Invalid meta hook id

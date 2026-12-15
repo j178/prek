@@ -139,12 +139,12 @@ fn invalid_config() {
 
     ----- stderr -----
     error: Failed to parse `.pre-commit-config.yaml`
-      caused by: error: line 2 column 3: unknown field `glog`, expected one of glob
+      caused by: error: line 2 column 3: unknown field `glog`, expected `glob`
      --> <input>:2:3
       |
     1 | files:
     2 |   glog: "*.rs"
-      |   ^ unknown field `glog`, expected one of glob
+      |   ^ unknown field `glog`, expected `glob`
     3 | repos: []
       |
     "#);
