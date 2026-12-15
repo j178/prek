@@ -7,7 +7,7 @@
   "properties": {
     "update": {
       "description": "Default settings for `prek update` in this project.",
-      "$ref": "#/definitions/UpdateOptions"
+      "$ref": "#/definitions/UpdateOptions",
     },
     "priorities": {
       "description": "Configuration-local aliases for numeric hook priorities.",

@@ -21,6 +21,7 @@ hooks = [
   { id = "mixed-line-ending" },
   { id = "check-yaml" },
   { id = "check-toml" },
+  { id = "check-json" },
   { id = "end-of-file-fixer" },
 ]
 
