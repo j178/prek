@@ -680,7 +680,7 @@ jobs:
         if: ${{ contains(format(' {0} ', matrix.languages), ' conda ') }}
         uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
         with:
-          pixi-version: v0.84.2
+          pixi-version: v0.86.0
           run-install: false
           cache: false
 
