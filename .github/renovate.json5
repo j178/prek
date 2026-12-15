@@ -87,6 +87,13 @@
       matchManagers: ['cargo'],
       matchIsBreaking: false,
     },
+    // serde-saphyr also depends on granit-parser.
+    {
+      groupName: 'YAML dependencies',
+      matchManagers: ['cargo'],
+      matchPackageNames: ['granit-parser', 'serde-saphyr'],
+      separateMajorMinor: false,
+    },
     // Bump Python dependencies without raising the minimum supported Python version.
     {
       groupName: 'Python dependencies',
