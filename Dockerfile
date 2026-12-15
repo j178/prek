@@ -3,7 +3,7 @@ FROM --platform=$BUILDPLATFORM docker.io/astral/uv:0.13.13@sha256:b22461f453ec93
 FROM --platform=$BUILDPLATFORM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 
 # Keep the snapshot at least as recent as the Ubuntu base image.
-ARG UBUNTU_SNAPSHOT=20260928T000000Z
+ARG UBUNTU_SNAPSHOT=20261215T000000Z
 # renovate: datasource=github-tags depName=rust-lang/rustup
 ARG RUSTUP_VERSION=1.29.3
 
