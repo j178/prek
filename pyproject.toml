@@ -31,7 +31,7 @@ Homepage = "https://prek.j178.dev/"
 dev = ["rooster"]
 docs = [
   "mike",
-  "zensical>=0.1.5",
+  "zensical>=0.1.6",
 ]
 docker = ["cargo-zigbuild>=0.24.1"]
 
