@@ -2,6 +2,7 @@ use std::path::Path;
 
 use itertools::Itertools;
 use prek_consts::{CARGO_TOML, PYPROJECT_TOML};
+use serde::Deserialize;
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
@@ -43,6 +44,20 @@ pub(crate) fn has_project_config(path: &Path) -> std::io::Result<bool> {
     // Recover the table names so a syntax error in an opted-in manifest is reported on load.
     let (document, _) = DeTable::parse_recoverable(&content);
     Ok(take_section(document.into_inner(), sections).is_some())
+}
+
+/// Preserve the original bytes of standalone configs. In a shared manifest,
+/// dotted keys and arrays of tables can span unrelated sections, so hash the
+/// selected value without its source locations.
+pub(crate) fn read_config_for_hash(path: &Path) -> anyhow::Result<Vec<u8>> {
+    if manifest_sections(path).is_none() {
+        return Ok(fs_err::read(path)?);
+    }
+
+    let content = fs_err::read_to_string(path)?;
+    let section = parse_project_toml(path, &content)?;
+    let table = toml::Table::deserialize(toml::de::ValueDeserializer::from(section))?;
+    Ok(serde_json::to_vec(&table)?)
 }
 
 /// Select the project settings and retain their byte offsets in the original document.

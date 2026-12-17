@@ -22,7 +22,7 @@ pub(crate) use hook::{
 };
 pub(crate) use pattern::{FilePattern, GlobPatterns};
 pub(crate) use priority::{Priority, PriorityAlias, validate_group_name};
-pub(crate) use project_toml::{has_project_config, parse_project_toml};
+pub(crate) use project_toml::{has_project_config, parse_project_toml, read_config_for_hash};
 #[cfg(feature = "schemars")]
 pub(crate) use repo::{BuiltinRepo, LocalRepo, MetaRepo};
 pub(crate) use repo::{RemoteRepo, RemoteRepoKey, Repo};

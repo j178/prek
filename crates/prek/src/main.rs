@@ -209,6 +209,19 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
         .command
         .unwrap_or_else(|| Command::Run(Box::new(cli.run_args)));
     match &command {
+        Command::Cache(CacheNamespace {
+            command: CacheCommand::ConfigHash(args),
+        }) => {
+            // The action forwards run flags, but its cache probe must always emit
+            // the hash and must never truncate the log intended for the run.
+            let mut globals = cli.globals;
+            globals.no_log_file = true;
+            globals.quiet = 1;
+            let store = Store::open()?;
+            let base = std::env::current_dir()?;
+            let printer = initialize_command(&globals, None)?;
+            return cli::cache_config_hash(&store, &base, globals.config, &args.options, printer);
+        }
         Command::Clean
         | Command::Cache(CacheNamespace {
             command: CacheCommand::Clean,
@@ -356,8 +369,8 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
         Command::Clean
         | Command::GC(_)
         | Command::Cache(CacheNamespace {
-            command: CacheCommand::Clean | CacheCommand::GC(_),
-        }) => unreachable!("cache maintenance is dispatched before opening the shared store"),
+            command: CacheCommand::Clean | CacheCommand::GC(_) | CacheCommand::ConfigHash(_),
+        }) => unreachable!("these cache commands are dispatched before initializing the store"),
         Command::ValidateConfig(args) => {
             cli::validate_configs(&store, args.configs, args.full, printer).await
         }
