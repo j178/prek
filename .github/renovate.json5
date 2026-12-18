@@ -44,7 +44,17 @@
       ],
       versioningTemplate: 'semver',
     },
-    // Update komac and its release archive checksum together.
+    // Update release tools and their archive checksums together.
+    {
+      customType: 'regex',
+      managerFilePatterns: ['/^\\.github/workflows/build-release-binaries\\.yml$/'],
+      matchStrings: [
+        'CARGO_PORTABLE_VERSION:\\s*"(?<currentValue>v[^"]+)"\\s+CARGO_PORTABLE_SHA256:\\s*"(?<currentDigest>[a-f0-9]{64})"',
+      ],
+      datasourceTemplate: 'github-release-attachments',
+      depNameTemplate: 'cargo-portable',
+      packageNameTemplate: 'messense/cargo-portable',
+    },
     {
       customType: 'regex',
       managerFilePatterns: ['/^\\.github/workflows/publish-winget\\.yml$/'],

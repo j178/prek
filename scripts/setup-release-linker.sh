@@ -18,22 +18,15 @@ case "$TARGET" in
         fi
         ;;
     *-linux-*)
-        linker_bin="$(rustc --print sysroot)/lib/rustlib/$(rustc --print host-tuple)/bin"
+        linker_flags="-Clink-arg=-Wl,--icf=all"
 
-        if [ "$TARGET" = powerpc64le-unknown-linux-gnu ] ||
-            [ "$TARGET" = riscv64gc-unknown-linux-gnu ]; then
-            # GCC 4.8 (ppc64le) and 7.5 (riscv64) predate -fuse-ld=lld.
-            lld_dir="$(mktemp -d)"
-            ln -s "$linker_bin/rust-lld" "$lld_dir/ld"
-            test -x "$lld_dir/ld"
-            linker_flags="-Clink-arg=-B$lld_dir"
-        else
-            lld_dir="$linker_bin/gcc-ld"
+        # cargo-portable already selects rust-lld for cross builds.
+        host="$(rustc --print host-tuple)"
+        if [ "$TARGET" = "$host" ]; then
+            lld_dir="$(rustc --print sysroot)/lib/rustlib/$host/bin/gcc-ld"
             test -x "$lld_dir/ld.lld"
-            linker_flags="-Clink-arg=-B$lld_dir -Clink-arg=-fuse-ld=lld"
+            linker_flags="-Clink-arg=-B$lld_dir -Clink-arg=-fuse-ld=lld $linker_flags"
         fi
-
-        linker_flags="$linker_flags -Clink-arg=-Wl,--icf=all"
         ;;
 esac
 

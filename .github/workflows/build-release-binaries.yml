@@ -186,7 +186,7 @@ jobs:
             *.sha256
           if-no-files-found: error
 
-  manylinux-cross:
+  linux-cross:
     name: ${{ matrix.platform.target }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -195,135 +195,66 @@ jobs:
       matrix:
         platform:
           - target: powerpc64le-unknown-linux-gnu
-            manylinux: "2_17"
+            glibc: "2.17"
           - target: riscv64gc-unknown-linux-gnu
-            manylinux: "2_31"
+            glibc: "2.31"
+          - target: x86_64-unknown-linux-musl
+          - target: aarch64-unknown-linux-musl
     env:
       TARGET: ${{ matrix.platform.target }}
+      GLIBC: ${{ matrix.platform.glibc }}
+      CARGO_PORTABLE_VERSION: "v0.7.3"
+      CARGO_PORTABLE_SHA256: "8c65e2a0bc236311edd20ff07a1911f3d5859887329731d58efebd0589ba0f18"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: "Build wheels"
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+      - uses: messense/setup-cargo-portable@50060d1451cba7ab988ffee5b792d51bda57d1e9 # v1
         with:
-          sccache: false
-          maturin-version: ${{ env.MATURIN_VERSION }}
-          target: ${{ env.TARGET }}
-          manylinux: ${{ matrix.platform.manylinux }}
-          args: --release --locked --out dist --features self-update --compatibility pypi
-          before-script-linux: |
-            scripts/install-cargo-tools.sh cargo-auditable
-            source scripts/setup-release-linker.sh
-          docker-options: -e TARGET -e CARGO
-        env:
-          CARGO: ${{ github.workspace }}/scripts/cargo.sh
+          version: ${{ env.CARGO_PORTABLE_VERSION }}
+          sha256: ${{ env.CARGO_PORTABLE_SHA256 }}
+          targets: ${{ env.TARGET }}
+          # Let cargo-portable use its bundled Clang.
+          clang: "false"
 
-      - name: "Upload wheels"
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          name: wheels-linux-${{ env.TARGET }}
-          path: dist
+          enable-cache: false
 
-      - name: "Archive binary"
+      - name: Install cargo-auditable
+        run: scripts/install-cargo-tools.sh cargo-auditable
+
+      - name: Build wheel
         shell: bash
         run: |
-          set -euo pipefail
+          if [[ -n "$GLIBC" ]]; then
+            portable_target="$TARGET.$GLIBC"
+            tags=("manylinux_${GLIBC/./_}")
+          else
+            portable_target="$TARGET"
+            tags=(musllinux_1_1)
+            # Also support glibc systems older than the aarch64 GNU build's baseline.
+            if [[ "$TARGET" == aarch64-unknown-linux-musl ]]; then
+              tags+=(manylinux_2_17)
+            fi
+          fi
 
-          ARCHIVE_NAME="prek-$TARGET"
-          ARCHIVE_FILE="$ARCHIVE_NAME.tar.gz"
+          portable_env=$(cargo portable env --target "$portable_target")
+          eval "$portable_env"
+          source scripts/setup-release-linker.sh
 
-          mkdir -p "$ARCHIVE_NAME"
-          cp "target/$TARGET/release/prek" "$ARCHIVE_NAME/prek"
-          tar czvf "$ARCHIVE_FILE" "$ARCHIVE_NAME"
-          shasum -a 256 "$ARCHIVE_FILE" > "$ARCHIVE_FILE.sha256"
+          CARGO="$GITHUB_WORKSPACE/scripts/cargo.sh" uvx "maturin@${MATURIN_VERSION#v}" build \
+            --target "$TARGET" --release --locked --out dist --features self-update \
+            --compatibility "${tags[@]}" pypi
 
-      - name: "Upload binary"
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: artifacts-${{ env.TARGET }}
-          path: |
-            *.tar.gz
-            *.sha256
-
-  musllinux:
-    name: x86_64-unknown-linux-musl
-    runs-on: ubuntu-latest
-    env:
-      TARGET: x86_64-unknown-linux-musl
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: "Build wheels"
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
-        with:
-          sccache: false
-          maturin-version: ${{ env.MATURIN_VERSION }}
-          target: ${{ env.TARGET }}
-          manylinux: musllinux_1_1
-          args: --release --locked --out dist --features self-update --compatibility pypi
-          before-script-linux: |
-            scripts/install-cargo-tools.sh cargo-auditable
-            source scripts/setup-release-linker.sh
-          docker-options: -e TARGET -e CARGO
-        env:
-          CARGO: ${{ github.workspace }}/scripts/cargo.sh
-
-      - name: "Upload wheels"
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wheels-linux-${{ env.TARGET }}
-          path: dist
-
-      - name: "Archive binary"
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          ARCHIVE_NAME="prek-$TARGET"
-          ARCHIVE_FILE="$ARCHIVE_NAME.tar.gz"
-
-          mkdir -p "$ARCHIVE_NAME"
-          cp "target/$TARGET/release/prek" "$ARCHIVE_NAME/prek"
-          tar czvf "$ARCHIVE_FILE" "$ARCHIVE_NAME"
-          shasum -a 256 "$ARCHIVE_FILE" > "$ARCHIVE_FILE.sha256"
-
-      - name: "Upload binary"
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: artifacts-${{ env.TARGET }}
-          path: |
-            *.tar.gz
-            *.sha256
-
-  musllinux-cross:
-    name: aarch64-unknown-linux-musl
-    runs-on: ubuntu-latest
-    env:
-      TARGET: aarch64-unknown-linux-musl
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: "Build wheels"
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
-        with:
-          sccache: false
-          maturin-version: ${{ env.MATURIN_VERSION }}
-          target: ${{ env.TARGET }}
-          manylinux: musllinux_1_1
-          # Also support glibc systems older than the aarch64 GNU build's baseline.
-          args: --release --locked --out dist --features self-update --compatibility 2_17 --compatibility pypi
-          before-script-linux: |
-            scripts/install-cargo-tools.sh cargo-auditable
-            source scripts/setup-release-linker.sh
-          docker-options: -e TARGET -e CARGO
-        env:
-          CARGO: ${{ github.workspace }}/scripts/cargo.sh
+          binary="target/$TARGET/release/prek"
+          if [[ -n "$GLIBC" ]]; then
+            cargo portable audit --target "$portable_target" "$binary"
+          else
+            cargo portable audit --json "$binary" | jq -e --arg arch "${TARGET%%-*}" \
+              '.[0] | select(.arch == $arch and .interpreter == null and .needed == [])'
+          fi
 
       - name: "Upload wheels"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -354,7 +285,7 @@ jobs:
 
   check-sboms:
     name: Check release dependency metadata
-    needs: [native, manylinux-cross, musllinux, musllinux-cross]
+    needs: [native, linux-cross]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
