@@ -47,9 +47,9 @@
     // Update release tools and their archive checksums together.
     {
       customType: 'regex',
-      managerFilePatterns: ['/^\\.github/workflows/build-release-binaries\\.yml$/'],
+      managerFilePatterns: ['/^scripts/install-cargo-tools\\.sh$/'],
       matchStrings: [
-        'CARGO_PORTABLE_VERSION:\\s*"(?<currentValue>v[^"]+)"\\s+CARGO_PORTABLE_SHA256:\\s*"(?<currentDigest>[a-f0-9]{64})"',
+        'CARGO_PORTABLE_VERSION=(?<currentValue>v\\S+)\\s+CARGO_PORTABLE_SUMS_SHA256=(?<currentDigest>[a-f0-9]{64})',
       ],
       datasourceTemplate: 'github-release-attachments',
       depNameTemplate: 'cargo-portable',
@@ -139,7 +139,6 @@
     {
       groupName: 'Docker images',
       matchFileNames: ['Dockerfile'],
-      minimumGroupSize: 2,
       separateMajorMinor: false,
     },
     // Disable updates for GitHub runners: we'd only pin them to a specific version

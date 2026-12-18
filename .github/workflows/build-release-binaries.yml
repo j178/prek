@@ -203,27 +203,19 @@ jobs:
     env:
       TARGET: ${{ matrix.platform.target }}
       GLIBC: ${{ matrix.platform.glibc }}
-      CARGO_PORTABLE_VERSION: "v0.7.3"
-      CARGO_PORTABLE_SHA256: "8c65e2a0bc236311edd20ff07a1911f3d5859887329731d58efebd0589ba0f18"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: messense/setup-cargo-portable@50060d1451cba7ab988ffee5b792d51bda57d1e9 # v1
-        with:
-          version: ${{ env.CARGO_PORTABLE_VERSION }}
-          sha256: ${{ env.CARGO_PORTABLE_SHA256 }}
-          targets: ${{ env.TARGET }}
-          # Let cargo-portable use its bundled Clang.
-          clang: "false"
-
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
 
-      - name: Install cargo-auditable
-        run: scripts/install-cargo-tools.sh cargo-auditable
+      - name: Install build tools
+        run: |
+          rustup target add "$TARGET"
+          scripts/install-cargo-tools.sh cargo-portable cargo-auditable
 
       - name: Build wheel
         shell: bash
