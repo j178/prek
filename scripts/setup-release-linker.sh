@@ -6,6 +6,10 @@ linker_flags=
 
 case "$TARGET" in
     *-apple-darwin)
+        if [ -z "${SDKROOT:-}" ]; then
+            SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+            export SDKROOT
+        fi
         linker_flags="-Clinker=rust-lld -Clinker-flavor=ld64.lld -Clink-arg=--icf=safe"
         ;;
     *-pc-windows-msvc)
@@ -19,6 +23,8 @@ case "$TARGET" in
         ;;
     *-linux-*)
         # cargo-portable selects rust-lld for all Linux targets.
+        portable_env=$(cargo portable env --target "$TARGET${GLIBC:+.$GLIBC}")
+        eval "$portable_env"
         linker_flags="-Clink-arg=-Wl,--icf=all"
         ;;
 esac
