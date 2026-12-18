@@ -16,6 +16,7 @@ on:
 env:
   ACTIONS_CACHE_MODE: none
   PREK_BASE_IMG: ghcr.io/${{ github.repository_owner }}/prek
+  # renovate: datasource=docker depName=alpine versioning=docker
   ALPINE_VERSION: "3.24"
 
 permissions: {}
