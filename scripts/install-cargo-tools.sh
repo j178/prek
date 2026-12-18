@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Shared by release runners, maturin containers, and Docker builds.
+# Shared by release runners and Docker builds.
 set -eu
 
 # renovate: datasource=crate depName=cargo-auditable
@@ -31,7 +31,7 @@ if [ "$#" -eq 0 ]; then
     exit 1
 fi
 
-# Cross-compilation containers may set a default target that cannot run build tools.
+# Build tools must run on the host even when Cargo has a different default target.
 for tool in "$@"; do
     case "$tool" in
         cargo-portable) install_cargo_portable ;;

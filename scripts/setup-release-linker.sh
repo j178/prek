@@ -18,15 +18,8 @@ case "$TARGET" in
         fi
         ;;
     *-linux-*)
+        # cargo-portable selects rust-lld for all Linux targets.
         linker_flags="-Clink-arg=-Wl,--icf=all"
-
-        # cargo-portable already selects rust-lld for cross builds.
-        host="$(rustc --print host-tuple)"
-        if [ "$TARGET" = "$host" ]; then
-            lld_dir="$(rustc --print sysroot)/lib/rustlib/$host/bin/gcc-ld"
-            test -x "$lld_dir/ld.lld"
-            linker_flags="-Clink-arg=-B$lld_dir -Clink-arg=-fuse-ld=lld $linker_flags"
-        fi
         ;;
 esac
 
