@@ -33,7 +33,6 @@ docs = [
   "mike",
   "zensical>=0.1.6",
 ]
-docker = ["cargo-zigbuild>=0.24.1"]
 
 [tool.uv.sources]
 rooster = { git = "https://github.com/j178/rooster", rev = "c1901e113611dbe4c2c30917a4d4d392e6d0c679" }

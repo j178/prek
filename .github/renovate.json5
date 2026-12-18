@@ -2,52 +2,51 @@
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
   extends: [
     'config:recommended',
-    // https://docs.renovatebot.com/presets-default/#configmigration
     ':configMigration',
-    // https://docs.renovatebot.com/presets-customManagers/#custommanagersgithubactionsversions
-    // Update _VERSION environment variables in GitHub Action files.
     'customManagers:githubActionsVersions',
     'customManagers:dockerfileVersions',
   ],
-  schedule: ["* * 1,15 * *"],
+  schedule: ['* 0-4 1,15 * *'],
+  minimumReleaseAge: '7 days',
   prHourlyLimit: 10,
-  labels: [
-    'internal'
-  ],
+  labels: ['internal'],
   semanticCommits: 'disabled',
-  cargo: {
-    // See https://docs.renovatebot.com/configuration-options/#rangestrategy
-    rangeStrategy: "update-lockfile",
-  },
-  // Pin GitHub Actions references in documentation to immutable SHAs.
-  'github-actions': {
-    managerFilePatterns: [
-      '/README\\.md$/',
-      '/^docs/.*\\.md$/',
-    ],
-  },
+
   enabledManagers: [
-    'github-actions',
     'cargo',
     'custom.regex',
     'dockerfile',
+    'github-actions',
     'pep621',
     'rust-toolchain',
   ],
+  'github-actions': {
+    managerFilePatterns: ['**/README.md', 'docs/**/*.md'],
+  },
   customManagers: [
     // Release tool versions are shared by CI and Docker builds.
     {
       customType: 'regex',
-      managerFilePatterns: ['/^scripts/install-cargo-tools\\.sh$/'],
+      managerFilePatterns: ['scripts/install-cargo-tools.sh'],
       matchStrings: [
         '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+[A-Z_]+_VERSION=(?<currentValue>\\S+)',
       ],
       versioningTemplate: 'semver',
     },
-    // Update komac and its release archive checksum together.
+    // Update release tools and their archive checksums together.
     {
       customType: 'regex',
-      managerFilePatterns: ['/^\\.github/workflows/publish-winget\\.yml$/'],
+      managerFilePatterns: ['scripts/install-cargo-tools.sh'],
+      matchStrings: [
+        'CARGO_PORTABLE_VERSION=(?<currentValue>v\\S+)\\s+CARGO_PORTABLE_SUMS_SHA256=(?<currentDigest>[a-f0-9]{64})',
+      ],
+      datasourceTemplate: 'github-release-attachments',
+      depNameTemplate: 'cargo-portable',
+      packageNameTemplate: 'messense/cargo-portable',
+    },
+    {
+      customType: 'regex',
+      managerFilePatterns: ['.github/workflows/publish-winget.yml'],
       matchStrings: [
         'KOMAC_VERSION:\\s*"(?<currentValue>v[^"]+)"\\s+KOMAC_SHA256:\\s*"(?<currentDigest>[a-f0-9]{64})"',
       ],
@@ -55,32 +54,32 @@
       depNameTemplate: 'komac',
       packageNameTemplate: 'russellbanks/Komac',
     },
-    // Update `uv` version in `crates/prek/src/languages/python/uv.rs` and CI workflows.
+    // Test with the same uv version that prek installs by default.
     {
       customType: 'regex',
       managerFilePatterns: [
-        '/src/languages/python/uv.rs$/',
-        '/.github/workflows/.*\\.yml$/',
+        'crates/prek/src/languages/python/uv.rs',
+        '.github/workflows/*.{yml,yaml}',
       ],
-      datasourceTemplate: 'pypi',
-      packageNameTemplate: 'uv',
       matchStrings: [
         'const\\s+DEFAULT_UV_VERSION\\s*:\\s*&str\\s*=\\s*"(?<currentValue>\\d+\\.\\d+\\.\\d+)"',
         'UV_VERSION:\\s*"(?<currentValue>\\d+\\.\\d+\\.\\d+)"',
-      ]
+      ],
+      datasourceTemplate: 'pypi',
+      packageNameTemplate: 'uv',
     },
-    // Minimum supported Rust toolchain version
     {
-      customType: "regex",
-      managerFilePatterns: ["/(^|/)Cargo\\.toml$/"],
+      customType: 'regex',
+      managerFilePatterns: ['**/Cargo.toml'],
       matchStrings: [
         'rust-version\\s*=\\s*"(?<currentValue>\\d+\\.\\d+(\\.\\d+)?)"',
       ],
-      depNameTemplate: "msrv",
-      packageNameTemplate: "rust-lang/rust",
-      datasourceTemplate: "github-releases",
-    }
+      datasourceTemplate: 'github-releases',
+      depNameTemplate: 'msrv',
+      packageNameTemplate: 'rust-lang/rust',
+    },
   ],
+
   packageRules: [
     {
       groupName: 'Rust dependencies',
@@ -105,11 +104,7 @@
     {
       groupName: 'CI tools',
       matchManagers: ['custom.regex'],
-      matchFileNames: [
-        '.github/workflows/**',
-        'scripts/install-cargo-tools.sh',
-        'crates/prek/src/languages/python/uv.rs',
-      ],
+      matchFileNames: ['.github/workflows/**', 'scripts/**', 'crates/**'],
       separateMajorMinor: false,
     },
     {
@@ -118,39 +113,31 @@
       matchDepTypes: ['uses-with'],
       separateMajorMinor: false,
     },
-    // Group all GitHub Actions updates together
     {
       groupName: 'GitHub Actions',
       matchManagers: ['github-actions'],
       matchDepTypes: ['action'],
-      // Pin GitHub Actions to immutable SHAs
-      pinDigests: true
+      pinDigests: true,
     },
+    // Override the CI tools group for Alpine without regrouping the workflow's actions.
     {
       groupName: 'Docker images',
-      matchFileNames: ['Dockerfile'],
-      minimumGroupSize: 2,
+      matchManagers: ['dockerfile', 'custom.regex'],
+      matchFileNames: ['Dockerfile', '.github/workflows/build-docker.yml'],
       separateMajorMinor: false,
     },
-    // Disable updates for GitHub runners: we'd only pin them to a specific version
-    // if there was a deliberate reason to do so
+    // Pinned runner versions are deliberate.
     {
       matchDatasources: ['github-runners'],
-      enabled: false
+      enabled: false,
     },
+    // Keep the MSRV two six-week releases behind stable, plus one day.
     {
-      matchManagers: [ 'cargo', 'github-actions', 'pep621', 'custom.regex', 'dockerfile', 'rust-toolchain' ],
-      minimumReleaseAge: '7 days'
+      groupName: 'MSRV',
+      matchManagers: ['custom.regex'],
+      matchDepNames: ['msrv'],
+      commitMessageTopic: 'MSRV',
+      minimumReleaseAge: '85 days',
     },
-    {
-      commitMessageTopic: "MSRV",
-      matchManagers: ["custom.regex"],
-      matchDepNames: ["msrv"],
-      // We have a rolling support policy for the MSRV
-      // 2 releases back * 6 weeks per release * 7 days per week + 1
-      minimumReleaseAge: "85 days",
-      internalChecksFilter: "strict",
-      groupName: "MSRV",
-    }
-  ]
+  ],
 }

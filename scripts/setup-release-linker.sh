@@ -6,6 +6,10 @@ linker_flags=
 
 case "$TARGET" in
     *-apple-darwin)
+        if [ -z "${SDKROOT:-}" ]; then
+            SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+            export SDKROOT
+        fi
         linker_flags="-Clinker=rust-lld -Clinker-flavor=ld64.lld -Clink-arg=--icf=safe"
         ;;
     *-pc-windows-msvc)
@@ -18,22 +22,10 @@ case "$TARGET" in
         fi
         ;;
     *-linux-*)
-        linker_bin="$(rustc --print sysroot)/lib/rustlib/$(rustc --print host-tuple)/bin"
-
-        if [ "$TARGET" = powerpc64le-unknown-linux-gnu ] ||
-            [ "$TARGET" = riscv64gc-unknown-linux-gnu ]; then
-            # GCC 4.8 (ppc64le) and 7.5 (riscv64) predate -fuse-ld=lld.
-            lld_dir="$(mktemp -d)"
-            ln -s "$linker_bin/rust-lld" "$lld_dir/ld"
-            test -x "$lld_dir/ld"
-            linker_flags="-Clink-arg=-B$lld_dir"
-        else
-            lld_dir="$linker_bin/gcc-ld"
-            test -x "$lld_dir/ld.lld"
-            linker_flags="-Clink-arg=-B$lld_dir -Clink-arg=-fuse-ld=lld"
-        fi
-
-        linker_flags="$linker_flags -Clink-arg=-Wl,--icf=all"
+        # cargo-portable selects rust-lld for all Linux targets.
+        portable_env=$(cargo portable env --target "$TARGET${GLIBC:+.$GLIBC}")
+        eval "$portable_env"
+        linker_flags="-Clink-arg=-Wl,--icf=all"
         ;;
 esac
 
