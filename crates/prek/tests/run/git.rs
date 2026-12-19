@@ -356,6 +356,74 @@ fn restaging_hook_preserves_conflicted_stash() {
     assert_eq!(context.read("untracked.txt"), "keep untracked content\n");
 }
 
+/// A passing hook whose changes conflict with the stashed unstaged changes makes the run fail.
+/// The JSON report must say `failed: true` even though every hook passed.
+#[test]
+fn json_report_fails_when_stash_restore_reverts_hook_changes() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: local
+            hooks:
+              - id: restage
+                name: restage
+                language: system
+                entry: python3 hook.py
+                files: ^doc\.md$
+                pass_filenames: false
+        "})
+        .with_file(
+            "hook.py",
+            indoc::indoc! {r"
+                from pathlib import Path
+                import subprocess
+
+                Path('doc.md').write_bytes(b'NORMALISED\nbody\nstaged edit\n')
+                subprocess.run(['git', 'add', '.'], check=True)
+            "},
+        )
+        .with_file("doc.md", "ORIGINAL\nbody\n")
+        .init_git();
+    context.git().commit("Initial commit");
+    context.write_file("doc.md", "ORIGINAL\nbody\nstaged edit\n");
+    context.git().add("doc.md");
+    context.write_file("doc.md", "ORIGINAL\nbody\nstaged edit\nUNSTAGED TAIL\n");
+
+    let output = context
+        .run()
+        .arg("--output-format=json")
+        .output()
+        .expect("prek should run");
+    assert_eq!(output.status.code(), Some(1));
+
+    let mut report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("stdout should be a single JSON document");
+    // Durations vary between runs.
+    for hook in report["hooks"].as_array_mut().expect("hooks array") {
+        hook["duration_secs"] = serde_json::Value::Null;
+    }
+
+    insta::assert_snapshot!(serde_json::to_string_pretty(&report).expect("report should serialize"), @r#"
+    {
+      "failed": true,
+      "hooks": [
+        {
+          "project": "",
+          "id": "restage",
+          "name": "restage",
+          "alias": "",
+          "status": "passed",
+          "skip_reason": null,
+          "exit_code": 0,
+          "duration_secs": null,
+          "files_modified": null,
+          "output": ""
+        }
+      ]
+    }
+    "#);
+}
+
 #[test]
 fn failed_stash_restore_aborts_commit_and_allows_recovery() -> Result<()> {
     let context = TestEnv::new()
