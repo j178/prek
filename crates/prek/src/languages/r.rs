@@ -302,9 +302,9 @@ async fn copy_dir_all(src: PathBuf, dst: PathBuf) -> Result<()> {
 }
 
 fn copy_dir_all_blocking(src: &Path, dst: &Path) -> Result<()> {
-    for entry in walkdir::WalkDir::new(src) {
+    for entry in walkdir::WalkDir::new(src).max_open(crate::fs::WALKDIR_MAX_OPEN) {
         let entry = entry?;
-        let target = dst.join(entry.path().strip_prefix(src)?);
+        let target = dst.join(entry.relative_path());
         if entry.file_type().is_dir() {
             fs_err::create_dir_all(target)?;
         } else if entry.file_type().is_file() {
