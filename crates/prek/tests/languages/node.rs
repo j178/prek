@@ -248,6 +248,18 @@ fn additional_dependencies() {
 /// <https://github.com/npm/cli/issues/9189>
 #[test]
 fn remote_package_is_installed_from_git() {
+    check_remote_package("default");
+}
+
+/// Node 16.3.0 ships npm 7.15.1. It must still install and run the hook
+/// even though `npm pack` doesn't support `--pack-destination` yet.
+#[cfg(feature = "ci")]
+#[test]
+fn remote_package_with_older_npm() {
+    check_remote_package("16.3.0");
+}
+
+fn check_remote_package(language_version: &str) {
     let context = TestEnv::new().init_git();
     let hook_repo = context
         .create_hook_repo(
@@ -293,11 +305,13 @@ fn remote_package_is_installed_from_git() {
             rev: v1.0.0
             hooks:
               - id: remote-node-hook
+                language_version: '{language_version}'
                 verbose: true
     ", hook_repo});
     context.git().add(".");
 
-    cmd_snapshot!(context, context.run().env(EnvVars::PREK_HOME, ".prek-cache"), @r"
+    insta::allow_duplicates! {
+        cmd_snapshot!(context, context.run().env(EnvVars::PREK_HOME, ".prek-cache"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -309,6 +323,7 @@ fn remote_package_is_installed_from_git() {
 
     ----- stderr -----
     ");
+    }
 }
 
 /// A remote Node package's `prepare` script must be able to use its dev dependencies.

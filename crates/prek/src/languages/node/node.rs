@@ -272,10 +272,15 @@ impl Npm<'_> {
         hook_repo: Option<&str>,
         additional_dependencies: &[String],
     ) -> Result<()> {
-        let hook_install = match hook_repo {
-            Some(hook_repo) if self.version().await?.major >= 12 => HookInstall::Git(hook_repo),
-            Some(hook_repo) => HookInstall::Tarball(self.pack_hook(hook_repo).await?),
-            None => HookInstall::None,
+        let hook_install = if let Some(hook_repo) = hook_repo {
+            let version = self.version().await?;
+            if version.major >= 12 {
+                HookInstall::Git(hook_repo)
+            } else {
+                HookInstall::Tarball(self.pack_hook(hook_repo, &version).await?)
+            }
+        } else {
+            HookInstall::None
         };
 
         let mut cmd = self.command();
@@ -299,16 +304,20 @@ impl Npm<'_> {
         Ok(())
     }
 
-    async fn pack_hook(&self, hook_repo: &str) -> Result<PackedNodeHook> {
+    async fn pack_hook(&self, hook_repo: &str, version: &Version) -> Result<PackedNodeHook> {
         let temp_dir = tempfile::tempdir().context("Failed to create npm pack directory")?;
 
         let mut cmd = self.command();
-        cmd.arg("pack")
-            .arg("--global=false")
-            .arg("--pack-destination")
-            .arg(temp_dir.path())
-            .arg(hook_repo);
-        cmd.check(true)
+        cmd.arg("pack").arg("--global=false");
+        if *version < Version::new(7, 18, 0) {
+            // Older npm treats the value of `--pack-destination` as another package
+            // to pack and writes tarballs to the working directory.
+            cmd.current_dir(temp_dir.path());
+        } else {
+            cmd.arg("--pack-destination").arg(temp_dir.path());
+        }
+        cmd.arg(hook_repo)
+            .check(true)
             .output()
             .await
             .context("Failed to pack Node hook repository")?;
