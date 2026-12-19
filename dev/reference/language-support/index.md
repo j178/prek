@@ -517,6 +517,8 @@ Supported formats:
 
 For remote hook repositories, `language_version` may be inferred from `[project].requires-python` in the hook repository's `pyproject.toml`.
 
+If `uv` reports that a hook or one of its dependencies needs a newer Python, prek tries to find a compatible interpreter and retries the installation once. The hook's version constraints and toolchain policy still apply.
+
 #### Dependency management with `uv`
 
 prek uses `uv` for creating virtual environments and installing dependencies:
