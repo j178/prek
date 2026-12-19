@@ -271,6 +271,70 @@ fn can_not_download() {
     "#);
 }
 
+/// A managed Python 3.11 satisfies `python3`, but a transitive dependency needs
+/// 3.12. The hook should run with that dependency installed on CI's Python 3.12.
+#[cfg(feature = "ci")]
+#[test]
+fn retry_with_compatible_python() -> anyhow::Result<()> {
+    use assert_cmd::assert::OutputAssertExt;
+
+    let context = TestEnv::new()
+        .with_file(
+            "dependency/setup.py",
+            indoc::indoc! {r#"
+                from setuptools import setup
+                setup(name="leaf", version="1", python_requires=">=3.12")
+            "#},
+        )
+        .with_file(
+            "setup.py",
+            indoc::indoc! {r#"
+                from pathlib import Path
+                from setuptools import setup
+                leaf = Path("dependency").resolve().as_uri()
+                setup(name="parent", version="1", packages=[], install_requires=[f"leaf @ {leaf}"])
+            "#},
+        )
+        .init_git();
+    let package = serde_json::to_string(context.work_dir().path())?;
+    context.write_config(indoc::formatdoc! {r#"
+        default_language_version:
+          python: python3
+        repos:
+          - repo: local
+            hooks:
+              - id: seed
+                name: seed
+                language: python
+                language_version: {{ request: '3.11', preference: only-managed }}
+                entry: python
+              - id: check
+                name: check
+                language: python
+                entry: python -c 'from importlib.metadata import version; print(version("leaf"))'
+                additional_dependencies: [{package}]
+                always_run: true
+                pass_filenames: false
+                verbose: true
+    "#});
+    context.git().add(".");
+    context.prepare_hooks().arg("seed").assert().success();
+
+    cmd_snapshot!(context, context.run().arg("check"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    check....................................................................Passed
+    - hook id: check
+    - duration: [TIME]
+
+      1
+
+    ----- stderr -----
+    ");
+    Ok(())
+}
+
 /// Test that `additional_dependencies` are installed correctly.
 #[test]
 fn additional_dependencies() {

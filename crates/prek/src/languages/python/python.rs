@@ -7,13 +7,14 @@ use asyncband::once::OnceMap;
 use prek_consts::env_vars::EnvVars;
 use prek_consts::prepend_paths;
 use rustc_hash::FxBuildHasher;
-use tracing::{debug, trace};
+use tracing::debug;
 
 use crate::cli::reporter::HookInstallReporter;
 use crate::git::GitCommandExt;
 use crate::hook::InstalledHook;
 use crate::hook::{Hook, InstallInfo};
 use crate::languages::python::PythonRequest;
+use crate::languages::python::retry::retry_request;
 use crate::languages::python::uv::Uv;
 use crate::languages::version::{LanguageRequest, ToolchainSource};
 use crate::languages::{ExecutionEnvironment, LanguageBackend};
@@ -104,51 +105,27 @@ impl LanguageBackend for Python {
             .await
             .context("Failed to install uv")?;
 
-        let mut info = InstallInfo::new(&hook, &store.hooks_dir())?;
+        let request = &hook.language_request;
+        let mut info = Self::create_environment(&uv, store, &hook, request).await?;
+        if let Some(mut pip) = Self::pip_install_command(&uv, store, &info, hook.repo_path())
+            && let Err(error) = pip.current_dir(install_cwd).output().await
+        {
+            let Some(retry) = retry_request(&error, request, &info.language_version) else {
+                return Err(error.into());
+            };
 
-        debug!(%hook, target = %info.env_path.display(), "Installing environment");
-
-        // Create venv (auto download Python if needed)
-        Self::create_venv(&uv, store, &info, &hook.language_request)
-            .await
-            .context("Failed to create Python virtual environment")?;
-
-        // Install dependencies
-        let mut pip_install = Self::pip_install_command(&uv, store, &info.env_path);
-        pip_install.current_dir(install_cwd);
-
-        if let Some(repo_path) = hook.repo_path() {
-            trace!(
-                "Installing dependencies from repo path: {}",
-                repo_path.display()
-            );
-            pip_install
-                .arg("--directory")
-                .arg(repo_path)
-                .arg(".")
-                .args(&hook.additional_dependencies)
+            debug!(%hook, python = %info.language_version, "Retrying with a newer Python");
+            info = Self::create_environment(&uv, store, &hook, &retry)
+                .await
+                .map_err(|err| {
+                    // The resolver explains which dependency needs a newer Python.
+                    debug!(%hook, "No compatible Python environment available: {err:#}");
+                    error
+                })?;
+            pip.env(EnvVars::VIRTUAL_ENV, &info.env_path)
                 .output()
                 .await?;
-        } else if !hook.additional_dependencies.is_empty() {
-            trace!(
-                "Installing additional dependencies: {:?}",
-                hook.additional_dependencies
-            );
-            pip_install
-                .args(&hook.additional_dependencies)
-                .output()
-                .await?;
-        } else {
-            debug!("No dependencies to install");
         }
-
-        let python = python_exec(&info.env_path);
-        let python_info = query_python_info(&python)
-            .await
-            .context("Failed to query Python info")?;
-
-        info.with_language_version(python_info.version)
-            .with_toolchain(python_info.python_exec);
 
         info.persist_env_path();
 
@@ -215,25 +192,59 @@ enum VenvAttempt {
 }
 
 impl Python {
+    async fn create_environment(
+        uv: &Uv,
+        store: &Store,
+        hook: &Hook,
+        request: &LanguageRequest,
+    ) -> Result<InstallInfo> {
+        let mut info = InstallInfo::new(hook, &store.hooks_dir())?;
+        debug!(%hook, target = %info.env_path.display(), "Installing environment");
+        Self::create_venv(uv, store, &info, request)
+            .await
+            .context("Failed to create Python virtual environment")?;
+
+        let python = query_python_info(&python_exec(&info.env_path))
+            .await
+            .context("Failed to query Python info")?;
+        info.with_language_version(python.version)
+            .with_toolchain(python.python_exec);
+        Ok(info)
+    }
+
     fn remove_uv_python_override_envs(cmd: &mut Cmd) -> &mut Cmd {
         cmd.env_remove(EnvVars::UV_PYTHON)
             .env_remove(EnvVars::UV_SYSTEM_PYTHON)
     }
 
-    fn pip_install_command(uv: &Uv, store: &Store, env_path: &Path) -> Cmd {
+    fn pip_install_command(
+        uv: &Uv,
+        store: &Store,
+        info: &InstallInfo,
+        repo: Option<&Path>,
+    ) -> Option<Cmd> {
+        if repo.is_none() && info.dependencies.is_empty() {
+            return None;
+        }
+
         let mut cmd = uv.cmd(store);
         cmd.arg("pip")
             .arg("install")
             // Explicitly set project to root to avoid uv searching for project-level configs.
             // `--project` has no other effect on `uv pip` subcommands.
             .args(["--project", "/"])
-            .env(EnvVars::VIRTUAL_ENV, env_path);
+            .env(EnvVars::VIRTUAL_ENV, &info.env_path);
+        if let Some(path) = repo {
+            cmd.arg("--directory").arg(path).arg(".");
+        }
+        cmd.args(&info.dependencies);
+
         Self::remove_uv_python_override_envs(&mut cmd)
             // Remove GIT environment variables that may leak from git hooks (e.g., in worktrees).
             // These can break packages using setuptools_scm for file discovery.
             .sanitize_git_repo_env()
             .check(true);
-        cmd
+        Some(cmd)
     }
 
     async fn create_venv(
@@ -524,8 +535,9 @@ mod tests {
 
     #[test]
     fn pip_install_command_removes_uv_system_python_override() {
-        let (_temp, uv, store, info) = setup_test_install();
-        let cmd = Python::pip_install_command(&uv, &store, &info.env_path);
+        let (temp, uv, store, info) = setup_test_install();
+        let cmd = Python::pip_install_command(&uv, &store, &info, Some(temp.path()))
+            .expect("a hook repository requires installation");
         let envs = env_map(&cmd);
 
         assert_eq!(envs.get(EnvVars::UV_SYSTEM_PYTHON.name()), Some(&None));
