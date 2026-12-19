@@ -6,6 +6,7 @@ mod pep723;
 mod pyproject;
 #[allow(clippy::module_inception)]
 mod python;
+mod retry;
 mod uv;
 mod version;
 
