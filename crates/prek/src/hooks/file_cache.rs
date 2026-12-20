@@ -125,7 +125,7 @@ pub(crate) enum FileContents {
 
 impl FileContents {
     pub(crate) fn as_str(&self, path: &Path) -> anyhow::Result<&str> {
-        std::str::from_utf8(self)
+        simdutf8::compat::from_utf8(self)
             .map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -268,7 +268,10 @@ mod tests {
     fn invalid_utf8_preserves_the_io_error() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("invalid.json5");
-        fs_err::write(&path, b"\xff")?;
+        // Leave a truncated code point after a full SIMD block of valid UTF-8.
+        let mut contents = "配置".repeat(16).into_bytes();
+        contents.pop();
+        fs_err::write(&path, contents)?;
         let original = anyhow::Error::from(
             fs_err::read_to_string(&path)
                 .err()
