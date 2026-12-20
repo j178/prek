@@ -39,10 +39,9 @@ impl LanguageBackend for Haskell {
         let bin_dir = info.env_path.join("bin");
         fs_err::tokio::create_dir_all(&bin_dir).await?;
 
-        let project_dir = hook.repo_path().unwrap_or(hook.work_dir());
         // A bare package name can match both the main library and an executable of the same name.
         // `pkg:<package>:exes` selects all executables in that package.
-        let project_targets = fs_err::read_dir(project_dir)?
+        let project_targets = fs_err::read_dir(install_cwd)?
             .flatten()
             .filter_map(|entry| {
                 let path = entry.path();
@@ -60,6 +59,9 @@ impl LanguageBackend for Haskell {
             .collect::<Vec<_>>();
 
         if project_targets.is_empty() && hook.additional_dependencies.is_empty() {
+            if hook.repo_path().is_none() {
+                anyhow::bail!("Local Haskell hooks require `additional_dependencies`");
+            }
             anyhow::bail!("Expected .cabal files or additional_dependencies");
         }
 
@@ -81,13 +83,13 @@ impl LanguageBackend for Haskell {
         }
 
         if !project_targets.is_empty() {
-            cabal_install(install_cwd, &bin_dir, &project_targets, Some(project_dir))
+            cabal_install(install_cwd, &bin_dir, &project_targets)
                 .await
                 .context("Failed to install Haskell hook project")?;
         }
 
         if !hook.additional_dependencies.is_empty() {
-            cabal_install(install_cwd, &bin_dir, &hook.additional_dependencies, None)
+            cabal_install(install_cwd, &bin_dir, &hook.additional_dependencies)
                 .await
                 .context("Failed to install Haskell additional dependencies")?;
         }
@@ -120,20 +122,10 @@ impl LanguageBackend for Haskell {
     }
 }
 
-// Project targets need an explicit source directory because local installs run elsewhere.
-// Additional dependencies omit it so relative targets resolve from `install_cwd`.
-async fn cabal_install(
-    install_cwd: &Path,
-    bin_dir: &Path,
-    targets: &[String],
-    project_dir: Option<&Path>,
-) -> Result<()> {
-    let mut command = Cmd::new("cabal");
-    command.current_dir(install_cwd).arg("v2-install");
-    if let Some(project_dir) = project_dir {
-        command.arg("--project-dir").arg(project_dir);
-    }
-    command
+async fn cabal_install(install_cwd: &Path, bin_dir: &Path, targets: &[String]) -> Result<()> {
+    Cmd::new("cabal")
+        .current_dir(install_cwd)
+        .arg("v2-install")
         // Cabal's default symlinks can point into a store on a different machine.
         .arg("--install-method=copy")
         .arg("--installdir")

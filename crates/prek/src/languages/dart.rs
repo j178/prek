@@ -105,26 +105,18 @@ impl LanguageBackend for Dart {
 
         let dart = find_dart_binary()?;
 
-        let source_path = hook.repo_path().unwrap_or_else(|| hook.work_dir());
-        if source_path.join(PUBSPEC_YAML).exists() {
+        if install_cwd.join(PUBSPEC_YAML).exists() {
             install_from_pubspec(
                 &dart,
                 &info.env_path,
-                source_path,
-                &hook.additional_dependencies,
                 install_cwd,
+                &hook.additional_dependencies,
             )
             .await?;
         } else if !hook.additional_dependencies.is_empty() {
-            install_package_config(
-                &dart,
-                &info.env_path,
-                None,
-                None,
-                &hook.additional_dependencies,
-            )
-            .await
-            .context("Failed to install Dart additional dependencies")?;
+            install_package_config(&dart, &info.env_path, None, &hook.additional_dependencies)
+                .await
+                .context("Failed to install Dart additional dependencies")?;
         }
 
         info.with_toolchain(dart);
@@ -254,7 +246,6 @@ fn packages_arg_insert_position(entry: &[OsString], hook_args: &[OsString]) -> O
 async fn compile_executables(
     dart: &Path,
     install_cwd: &Path,
-    source_path: &Path,
     bin_dir: &Path,
     packages_path: &Path,
     executables: BTreeMap<String, PubspecExecutable>,
@@ -271,7 +262,7 @@ async fn compile_executables(
         if relative_entrypoint.extension().is_none() {
             relative_entrypoint.set_extension("dart");
         }
-        let source_file = source_path.join("bin").join(relative_entrypoint);
+        let source_file = install_cwd.join("bin").join(relative_entrypoint);
         if !source_file.exists() {
             debug!("Skipping executable `{output_name}`: source file not found");
             continue;
@@ -302,11 +293,7 @@ async fn compile_executables(
 }
 
 /// Build the synthetic pubspec used to resolve the hook's Dart dependencies.
-fn build_env_pubspec(
-    source_path: Option<&Path>,
-    package_name: Option<&str>,
-    dependencies: &[String],
-) -> Pubspec {
+fn build_env_pubspec(package: Option<(&str, &Path)>, dependencies: &[String]) -> Pubspec {
     let mut resolved_dependencies = BTreeMap::new();
 
     for dep in dependencies {
@@ -321,11 +308,11 @@ fn build_env_pubspec(
         }
     }
 
-    if let (Some(source_path), Some(package_name)) = (source_path, package_name) {
+    if let Some((name, path)) = package {
         resolved_dependencies.insert(
-            package_name.to_string(),
+            name.to_string(),
             PubspecDependency::Path {
-                path: source_path.to_path_buf(),
+                path: path.to_path_buf(),
             },
         );
     }
@@ -342,11 +329,10 @@ fn build_env_pubspec(
 async fn install_package_config(
     dart: &Path,
     env_path: &Path,
-    source_path: Option<&Path>,
-    package_name: Option<&str>,
+    package: Option<(&str, &Path)>,
     dependencies: &[String],
 ) -> Result<()> {
-    let pubspec = build_env_pubspec(source_path, package_name, dependencies);
+    let pubspec = build_env_pubspec(package, dependencies);
     let pubspec_content = serde_saphyr::to_string(&pubspec)?;
     let pubspec_path = env_path.join(PUBSPEC_YAML);
     fs_err::tokio::write(&pubspec_path, pubspec_content).await?;
@@ -364,23 +350,21 @@ async fn install_package_config(
     Ok(())
 }
 
-/// Install a local Dart package hook and compile its declared executables.
+/// Install the hook repository's package and compile its declared executables.
 async fn install_from_pubspec(
     dart: &Path,
     env_path: &Path,
-    source_path: &Path,
-    dependencies: &[String],
     install_cwd: &Path,
+    dependencies: &[String],
 ) -> Result<()> {
-    let pubspec_path = source_path.join(PUBSPEC_YAML);
+    let pubspec_path = install_cwd.join(PUBSPEC_YAML);
     let pubspec_content = fs_err::read_to_string(&pubspec_path)?;
     let pubspec: Pubspec = serde_saphyr::from_str(&pubspec_content)?;
 
     install_package_config(
         dart,
         env_path,
-        Some(source_path),
-        Some(&pubspec.name),
+        Some((&pubspec.name, install_cwd)),
         dependencies,
     )
     .await
@@ -389,7 +373,6 @@ async fn install_from_pubspec(
     compile_executables(
         dart,
         install_cwd,
-        source_path,
         &bin_path(env_path),
         &package_config_path(env_path),
         pubspec.executables,
@@ -487,7 +470,7 @@ mod tests {
         let temp_dir = tempfile::tempdir()?;
         let dependencies = Vec::new();
 
-        let pubspec = build_env_pubspec(Some(temp_dir.path()), Some("sample"), &dependencies);
+        let pubspec = build_env_pubspec(Some(("sample", temp_dir.path())), &dependencies);
 
         match pubspec.dependencies.get("sample") {
             Some(PubspecDependency::Path { path }) => assert_eq!(path, temp_dir.path()),
