@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
-use super::{Dialect, Error, ErrorKind, Parser};
+use super::{Error, ErrorKind, Parser, Syntax};
 
-impl<'a> Parser<'a> {
+impl<'a, S: Syntax> Parser<'a, S> {
     // Validation can skip decoding string values. Keys and formatted strings
     // borrow the original text when no escape needs to be expanded.
     pub(super) fn string(&mut self, decode: bool) -> Result<Cow<'a, str>, Error> {
@@ -38,7 +38,7 @@ impl<'a> Parser<'a> {
                         part = self.pos;
                     }
                 }
-                b if self.dialect == Dialect::Json5 && !matches!(b, b'\r' | b'\n') => self.pos += 1,
+                b if S::JSON5 && !matches!(b, b'\r' | b'\n') => self.pos += 1,
                 _ => return Err(self.error(ErrorKind::ControlCharacter, self.pos)),
             }
         }
@@ -58,7 +58,7 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 return self.unicode_escape(start).map(Some);
             }
-            Some(_) if self.dialect == Dialect::Json5 => return self.json5_escape(start),
+            Some(_) if S::JSON5 => return self.json5_escape(start),
             _ => return Err(self.error(ErrorKind::InvalidEscape, start)),
         };
         self.pos += 1;

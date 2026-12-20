@@ -25,18 +25,56 @@ pub enum Dialect {
     Json5,
 }
 
-impl Dialect {
-    fn is_quote(self, byte: u8) -> bool {
-        byte == b'"' || (self == Self::Json5 && byte == b'\'')
+// Select a grammar once per document so the compiler can remove dialect
+// checks from the loops that scan strings, numbers and whitespace.
+trait Syntax {
+    const ALLOW_COMMENTS: bool = false;
+    const ALLOW_EMPTY_DOCUMENT: bool = false;
+    const JSON5: bool = false;
+
+    fn allow_trailing_commas(&self) -> bool {
+        false
     }
 
-    fn is_number_start(self, byte: u8) -> bool {
+    fn is_quote(byte: u8) -> bool {
+        byte == b'"' || (Self::JSON5 && byte == b'\'')
+    }
+
+    fn is_number_start(byte: u8) -> bool {
         matches!(byte, b'-' | b'0'..=b'9')
-            || (self == Self::Json5 && matches!(byte, b'+' | b'.' | b'I' | b'N'))
+            || (Self::JSON5 && matches!(byte, b'+' | b'.' | b'I' | b'N'))
     }
 
-    fn is_line_terminator(self, ch: char) -> bool {
-        matches!(ch, '\n' | '\r') || (self == Self::Json5 && matches!(ch, '\u{2028}' | '\u{2029}'))
+    fn is_line_terminator(ch: char) -> bool {
+        matches!(ch, '\n' | '\r') || (Self::JSON5 && matches!(ch, '\u{2028}' | '\u{2029}'))
+    }
+}
+
+struct Json;
+
+impl Syntax for Json {}
+
+struct Jsonc {
+    allow_trailing_commas: bool,
+}
+
+impl Syntax for Jsonc {
+    const ALLOW_COMMENTS: bool = true;
+    const ALLOW_EMPTY_DOCUMENT: bool = true;
+
+    fn allow_trailing_commas(&self) -> bool {
+        self.allow_trailing_commas
+    }
+}
+
+struct Json5;
+
+impl Syntax for Json5 {
+    const ALLOW_COMMENTS: bool = true;
+    const JSON5: bool = true;
+
+    fn allow_trailing_commas(&self) -> bool {
+        true
     }
 }
 
@@ -91,13 +129,28 @@ pub enum ErrorKind {
 /// Check syntax in the selected dialect. Duplicate object names are allowed.
 /// Strings must represent Unicode scalar values, so unpaired surrogates fail.
 pub fn validate(input: &str, dialect: Dialect) -> Result<(), Error> {
-    Parser::new(input, dialect, DuplicateKeys::Allow).parse(&mut ())
+    parse(input, dialect, DuplicateKeys::Allow)
 }
 
 /// Validate a document in the selected dialect and reject duplicate keys
 /// within each object. Only JSON5 treats a UTF-8 BOM as whitespace.
 pub fn check(input: &str, dialect: Dialect) -> Result<(), Error> {
-    Parser::new(input, dialect, DuplicateKeys::Reject).parse(&mut ())
+    parse(input, dialect, DuplicateKeys::Reject)
+}
+
+fn parse(input: &str, dialect: Dialect, duplicates: DuplicateKeys) -> Result<(), Error> {
+    match dialect {
+        Dialect::Json => Parser::new(input, Json, duplicates).parse(&mut ()),
+        Dialect::Jsonc {
+            allow_trailing_commas,
+        } => {
+            let syntax = Jsonc {
+                allow_trailing_commas,
+            };
+            Parser::new(input, syntax, duplicates).parse(&mut ())
+        }
+        Dialect::Json5 => Parser::new(input, Json5, duplicates).parse(&mut ()),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,10 +195,10 @@ impl Visitor<'_> for () {
     fn begin_object(&mut self) {}
 }
 
-struct Parser<'a> {
+struct Parser<'a, S> {
     input: &'a str,
     pos: usize,
-    dialect: Dialect,
+    syntax: S,
     duplicates: DuplicateKeys,
     keys: KeyBuffer<'a>,
 }
@@ -155,12 +208,12 @@ enum Frame<'a, O> {
     Object { keys: Keys<'a>, layout: O },
 }
 
-impl<'a> Parser<'a> {
-    fn new(input: &'a str, dialect: Dialect, duplicates: DuplicateKeys) -> Self {
+impl<'a, S: Syntax> Parser<'a, S> {
+    fn new(input: &'a str, syntax: S, duplicates: DuplicateKeys) -> Self {
         Self {
             input,
             pos: 0,
-            dialect,
+            syntax,
             duplicates,
             keys: KeyBuffer::default(),
         }
@@ -172,7 +225,7 @@ impl<'a> Parser<'a> {
         let mut line = 1;
         let mut line_start = 0;
         for (i, ch) in prefix.char_indices() {
-            if !self.dialect.is_line_terminator(ch) {
+            if !S::is_line_terminator(ch) {
                 continue;
             }
             if ch != '\n' || !prefix[..i].ends_with('\r') {
@@ -204,7 +257,7 @@ impl<'a> Parser<'a> {
     fn parse<V: Visitor<'a>>(&mut self, visitor: &mut V) -> Result<(), Error> {
         let mut stack = Vec::new();
         self.whitespace()?;
-        if self.peek().is_none() && matches!(self.dialect, Dialect::Jsonc { .. }) {
+        if S::ALLOW_EMPTY_DOCUMENT && self.peek().is_none() {
             return Ok(());
         }
 
@@ -277,14 +330,14 @@ impl<'a> Parser<'a> {
                 }
                 visitor.literal("{}");
             }
-            Some(b) if self.dialect.is_quote(b) => {
+            Some(b) if S::is_quote(b) => {
                 if visitor.active() {
                     visitor.string(self.string(true)?);
                 } else {
                     self.string(false)?;
                 }
             }
-            Some(b) if self.dialect.is_number_start(b) => self.number(visitor)?,
+            Some(b) if S::is_number_start(b) => self.number(visitor)?,
             Some(b't') => visitor.literal(self.literal("true")?),
             Some(b'f') => visitor.literal(self.literal("false")?),
             Some(b'n') => visitor.literal(self.literal("null")?),
@@ -306,12 +359,7 @@ impl<'a> Parser<'a> {
         if !self.eat(close) {
             return Ok(true);
         }
-        if matches!(
-            self.dialect,
-            Dialect::Jsonc {
-                allow_trailing_commas: true
-            } | Dialect::Json5
-        ) {
+        if self.syntax.allow_trailing_commas() {
             return Ok(false);
         }
         Err(self.error(ErrorKind::TrailingComma, comma))
@@ -324,9 +372,9 @@ impl<'a> Parser<'a> {
         visitor: &mut V,
     ) -> Result<(), Error> {
         let start = self.pos;
-        let key = if self.peek().is_some_and(|b| self.dialect.is_quote(b)) {
+        let key = if self.peek().is_some_and(S::is_quote) {
             self.string(self.duplicates == DuplicateKeys::Reject)?
-        } else if self.dialect == Dialect::Json5 {
+        } else if S::JSON5 {
             self.identifier()?
         } else {
             return Err(self.error(ErrorKind::ExpectedKey, start));
@@ -359,22 +407,21 @@ impl<'a> Parser<'a> {
 
     fn number(&mut self, visitor: &mut impl Visitor<'a>) -> Result<(), Error> {
         let start = self.pos;
-        let json5 = self.dialect == Dialect::Json5;
-        if self.peek() == Some(b'-') || (json5 && self.peek() == Some(b'+')) {
+        if self.peek() == Some(b'-') || (S::JSON5 && self.peek() == Some(b'+')) {
             self.pos += 1;
         }
 
-        if json5 && self.non_decimal_number()? {
+        if S::JSON5 && self.non_decimal_number()? {
             visitor.literal(&self.input[start..self.pos]);
             return Ok(());
         }
 
         // JSON5 accepts both .5 and 5., but a bare dot has no digits.
-        if json5 && self.eat(b'.') {
+        if S::JSON5 && self.eat(b'.') {
             self.digits(u8::is_ascii_digit)?;
         } else {
             self.integer()?;
-            if self.eat(b'.') && (!json5 || matches!(self.peek(), Some(b'0'..=b'9'))) {
+            if self.eat(b'.') && (!S::JSON5 || matches!(self.peek(), Some(b'0'..=b'9'))) {
                 self.digits(u8::is_ascii_digit)?;
             }
         }
@@ -421,12 +468,12 @@ impl<'a> Parser<'a> {
                 // Indentation often contains long runs of spaces.
                 Some(b' ') => while self.eat(b' ') {},
                 Some(b'\r' | b'\n' | b'\t') => self.pos += 1,
-                Some(b'/') if self.dialect != Dialect::Json => {
+                Some(b'/') if S::ALLOW_COMMENTS => {
                     if !self.comment()? {
                         return Ok(());
                     }
                 }
-                Some(0x0b | 0x0c | 0x80..=0xff) if self.dialect == Dialect::Json5 => {
+                Some(0x0b | 0x0c | 0x80..=0xff) if S::JSON5 => {
                     match self.input[self.pos..].chars().next() {
                         Some(ch) if json5::is_whitespace(ch) => self.pos += ch.len_utf8(),
                         _ => return Ok(()),
@@ -440,8 +487,8 @@ impl<'a> Parser<'a> {
     fn comment(&mut self) -> Result<bool, Error> {
         let rest = &self.input[self.pos..];
         if rest.starts_with("//") {
-            self.pos += if self.dialect == Dialect::Json5 {
-                rest.find(|ch| self.dialect.is_line_terminator(ch))
+            self.pos += if S::JSON5 {
+                rest.find(S::is_line_terminator)
             } else {
                 memchr::memchr2(b'\n', b'\r', rest.as_bytes())
             }
