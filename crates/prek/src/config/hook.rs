@@ -9,7 +9,7 @@ use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize};
 use strum::EnumCount;
 
-use super::file_rule::{FileRule, FileRules, deserialize_match_any};
+use super::file_rule::{MatchAny, deserialize_match_any};
 use super::pattern::FilePattern;
 use super::priority::{Priority, deserialize_groups};
 use super::validate_minimum_version;
@@ -480,14 +480,22 @@ impl Display for LanguageVersion {
 pub(crate) struct HookOptions {
     /// Not documented in the official docs.
     pub alias: Option<String>,
-    #[cfg_attr(feature = "schemars", serde(flatten))]
-    pub file_rules: FileRules,
+    /// The pattern of files to run on.
+    pub files: Option<FilePattern>,
     /// Exclude paths from all matching rules.
     /// Default is `$^`, which matches nothing.
     pub exclude: Option<FilePattern>,
     /// Include deleted paths when selecting staged changes or a commit range.
     /// Default is false.
     pub include_deleted: Option<bool>,
+    /// List of file types to run on (AND).
+    /// Default is `[file]`, which matches all files.
+    pub types: Option<TagSet>,
+    /// List of file types to run on (OR).
+    /// Default is `[]`.
+    pub types_or: Option<TagSet>,
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    pub match_any: Option<MatchAny>,
     /// List of file types to exclude.
     /// Default is `[]`.
     pub exclude_types: Option<TagSet>,
@@ -546,11 +554,14 @@ impl HookOptions {
             };
         }
 
-        self.file_rules.update(&other.file_rules);
         update_if_some!(
             alias,
+            files,
             exclude,
             include_deleted,
+            types,
+            types_or,
+            match_any,
             exclude_types,
             additional_dependencies,
             args,
@@ -600,9 +611,9 @@ struct HookWire {
     #[serde(default, deserialize_with = "deserialize_groups")]
     groups: Option<Vec<String>>,
     alias: Option<String>,
-    files: Option<Box<FilePattern>>,
+    files: Option<FilePattern>,
     #[serde(default, deserialize_with = "deserialize_match_any")]
-    match_any: Option<FileRules>,
+    match_any: Option<MatchAny>,
     exclude: Option<FilePattern>,
     include_deleted: Option<bool>,
     types: Option<TagSet>,
@@ -629,23 +640,19 @@ struct HookWire {
 
 impl HookWire {
     fn take_options(&mut self) -> Result<HookOptions, &'static str> {
-        let rule = FileRule {
-            files: self.files.take(),
-            types: self.types.take(),
-            types_or: self.types_or.take(),
-        };
-        let file_rules = match self.match_any.take() {
-            None => FileRules::Single(rule),
-            Some(rules) if rule.is_empty() => rules,
-            Some(_) => {
-                return Err("`match_any` cannot be combined with `files`, `types`, or `types_or`");
-            }
-        };
+        if self.match_any.is_some()
+            && (self.files.is_some() || self.types.is_some() || self.types_or.is_some())
+        {
+            return Err("`match_any` cannot be combined with `files`, `types`, or `types_or`");
+        }
         Ok(HookOptions {
             alias: self.alias.take(),
-            file_rules,
+            files: self.files.take(),
             exclude: self.exclude.take(),
             include_deleted: self.include_deleted.take(),
+            types: self.types.take(),
+            types_or: self.types_or.take(),
+            match_any: self.match_any.take(),
             exclude_types: self.exclude_types.take(),
             additional_dependencies: self.additional_dependencies.take(),
             args: self.args.take(),
@@ -670,6 +677,7 @@ impl HookWire {
 #[serde(try_from = "RemoteHook", rename_all = "snake_case")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(!try_from))]
+#[cfg_attr(feature = "schemars", schemars(extend("not" = {"required": ["match_any"]})))]
 pub(crate) struct ManifestHook {
     /// The id of the hook.
     pub id: String,
@@ -687,9 +695,9 @@ impl TryFrom<RemoteHook> for ManifestHook {
     type Error = serde::de::value::Error;
 
     fn try_from(hook: RemoteHook) -> std::result::Result<Self, Self::Error> {
-        if matches!(hook.options.file_rules, FileRules::Extend(_)) {
+        if hook.options.match_any.is_some() {
             return Err(Self::Error::custom(
-                "`default` in `match_any` is not available for hook manifests",
+                "`match_any` is only supported in project configuration",
             ));
         }
         Ok(Self {
@@ -755,6 +763,10 @@ pub(crate) struct RemoteHook {
     #[cfg_attr(feature = "schemars", schemars(inner(regex(pattern = r"^[^@\s]\S*$"))))]
     pub groups: Option<Vec<String>>,
     #[cfg_attr(feature = "schemars", serde(flatten))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(schema_with = "crate::schema::project_hook_options")
+    )]
     pub options: HookOptions,
 }
 
@@ -803,6 +815,10 @@ pub(crate) struct LocalHook {
     #[cfg_attr(feature = "schemars", schemars(inner(regex(pattern = r"^[^@\s]\S*$"))))]
     pub groups: Option<Vec<String>>,
     #[cfg_attr(feature = "schemars", serde(flatten))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(schema_with = "crate::schema::project_hook_options")
+    )]
     pub options: HookOptions,
 }
 
@@ -810,7 +826,12 @@ impl TryFrom<RemoteHook> for LocalHook {
     type Error = serde::de::value::Error;
 
     fn try_from(hook: RemoteHook) -> std::result::Result<Self, Self::Error> {
-        if matches!(hook.options.file_rules, FileRules::Extend(_)) {
+        if hook
+            .options
+            .match_any
+            .as_ref()
+            .is_some_and(|rules| rules.include_default)
+        {
             return Err(Self::Error::custom(
                 "`default` in `match_any` is not available for local hooks",
             ));
@@ -998,6 +1019,9 @@ mod tests {
             "match_any: null",
             "match_any: []",
             "match_any: [{}]",
+            "match_any: [{types: [perl]}, {types_or: []}]",
+            "match_any: [{types: []}]",
+            "match_any: [{types: [], types_or: []}]",
             "match_any: [{files: src, exclude: generated}]",
             "match_any: [{types: [python]}]\nfiles: src",
             "match_any: [{files: src}]\ntypes: []",
@@ -1011,12 +1035,18 @@ mod tests {
         }
     }
 
-    /// Only a project overriding an existing hook can refer to its default rules.
+    /// A project can supply its own rules. Only a hook with an upstream definition
+    /// can extend that definition, and the manifest itself must use flat fields.
     #[test]
-    fn match_any_default_requires_a_hook_to_extend() {
-        let yaml = "id: lint\nname: lint\nentry: lint\nlanguage: system\nmatch_any: [default]";
-        assert!(serde_saphyr::from_str::<LocalHook>(yaml).is_err());
-        assert!(serde_saphyr::from_str::<ManifestHook>(yaml).is_err());
+    fn match_any_is_project_only() {
+        let hook = "id: lint\nname: lint\nentry: lint\nlanguage: system";
+        let rules = format!("{hook}\nmatch_any: [{{types: [], types_or: [symlink, python]}}]");
+        assert!(serde_saphyr::from_str::<LocalHook>(&rules).is_ok());
+        assert!(serde_saphyr::from_str::<ManifestHook>(&rules).is_err());
+
+        let extend = format!("{hook}\nmatch_any: [default]");
+        assert!(serde_saphyr::from_str::<LocalHook>(&extend).is_err());
+        assert!(serde_saphyr::from_str::<ManifestHook>(&extend).is_err());
     }
 
     fn parse_language_version(yaml: &str) -> LanguageVersion {

@@ -1,5 +1,5 @@
 use crate::config::{
-    BuiltinHook, BuiltinRepo, FilePattern, FileRule, FileRules, LocalHook, LocalRepo, MetaHook,
+    BuiltinHook, BuiltinRepo, FilePattern, FileRule, HookOptions, LocalHook, LocalRepo, MetaHook,
     MetaRepo, PassFilenames, RemoteHook, RemoteRepo, Repo, Stage, Stages, StringOrList,
 };
 use std::borrow::Cow;
@@ -169,30 +169,24 @@ impl schemars::JsonSchema for FilePattern {
     }
 }
 
-impl schemars::JsonSchema for FileRules {
-    fn schema_name() -> Cow<'static, str> {
-        Cow::Borrowed("FileRules")
-    }
+pub(crate) fn project_hook_options(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    use schemars::JsonSchema;
 
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        // The same fields are optional on a hook and form a closed, non-empty
-        // object inside `match_any`.
-        let mut schema = FileRule::json_schema(generator);
-        schema.remove("minProperties");
-        schema.remove("additionalProperties");
-        schema.remove("description");
-        schema.ensure_object()["properties"]["match_any"] = serde_json::json!({
-            "description": "Match any of these rules. All conditions inside a rule must match.",
-            "type": "array",
-            "minItems": 1,
-            "items": generator.subschema_for::<FileRule>(),
-        });
-        schema.insert("not".into(), serde_json::json!({
+    let mut schema = HookOptions::json_schema(generator);
+    schema.ensure_object()["properties"]["match_any"] = serde_json::json!({
+        "description": "Match any of these rules. All conditions inside a rule must match.",
+        "type": "array",
+        "minItems": 1,
+        "items": generator.subschema_for::<FileRule>(),
+    });
+    schema.insert(
+        "not".into(),
+        serde_json::json!({
             "required": ["match_any"],
             "anyOf": [{"required": ["files"]}, {"required": ["types"]}, {"required": ["types_or"]}],
-        }));
-        schema
-    }
+        }),
+    );
+    schema
 }
 
 /// Remote and predefined hooks can refer to their original matching rules.

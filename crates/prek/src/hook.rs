@@ -568,7 +568,10 @@ impl Hook {
 
         let HookOptions {
             alias,
-            mut file_rules,
+            files,
+            types,
+            types_or,
+            match_any,
             exclude,
             include_deleted,
             exclude_types,
@@ -589,7 +592,7 @@ impl Hook {
             _unused_keys: _,
         } = options;
 
-        file_rules.apply_defaults();
+        let file_rules = FileRules::new(files, types, types_or, match_any);
 
         let language_request = LanguageRequest::from_config(language, language_version.as_ref())
             .map_err(|error| hook_error(&id, error))?;
@@ -1030,7 +1033,7 @@ impl InstallInfo {
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::Arc;
 
     use anyhow::Result;
@@ -1040,8 +1043,8 @@ mod tests {
     use serde_json::json;
 
     use crate::config::{
-        Config, FileRules, HookOptions, Language, LanguageVersion, ManifestHook, PassFilenames,
-        Priority, RemoteHook, Shell, Stage, Stages,
+        Config, HookOptions, Language, LanguageVersion, ManifestHook, PassFilenames, Priority,
+        RemoteHook, Shell, Stage, Stages,
     };
     use crate::hook::HookSpec;
     use crate::languages::version::LanguageRequest;
@@ -1051,30 +1054,6 @@ mod tests {
         Hook, HookEnvRequirementRef, INSTALL_INFO_SCHEMA_VERSION, InstallInfo, Repo,
         RepoIdentityRef,
     };
-
-    /// A project can move all of a manifest's rules to another directory without
-    /// losing the type constraints of either rule.
-    #[test]
-    fn override_files_on_grouped_manifest() -> Result<()> {
-        let manifest = serde_saphyr::from_str(indoc::indoc! {"
-            id: lint
-            name: Lint
-            entry: lint
-            language: system
-            match_any:
-              - files: ^src/
-                types: [json]
-              - files: ^docs/
-                types: [yaml]
-        "})?;
-        let config = serde_saphyr::from_str("id: lint\nfiles: ^data/")?;
-        let rules = HookSpec::from_remote(manifest, &config).options.file_rules;
-        assert!(rules.matches(Path::new("data/a.json"), &tags::TAG_SET_JSON));
-        assert!(rules.matches(Path::new("data/b.yaml"), &tags::TAG_SET_YAML));
-        assert!(!rules.matches(Path::new("data/c.txt"), &tags::TAG_SET_TEXT));
-        assert!(!rules.matches(Path::new("src/a.json"), &tags::TAG_SET_JSON));
-        Ok(())
-    }
 
     #[test]
     fn hook_from_spec_fills_and_merges_attributes() -> Result<()> {
@@ -1133,7 +1112,7 @@ mod tests {
             options: HookOptions {
                 alias: Some("alias-1".to_string()),
                 include_deleted: Some(true),
-                file_rules: FileRules::types(tags::TAG_SET_TEXT),
+                types: Some(tags::TAG_SET_TEXT),
                 args: Some(vec!["--flag".to_string()]),
                 env: Some(override_env),
                 always_run: Some(true),
@@ -1210,7 +1189,7 @@ mod tests {
                             "text",
                         ],
                     ),
-                    types_or: None,
+                    types_or: [],
                 },
             ),
             exclude: None,

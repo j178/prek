@@ -79,14 +79,14 @@ impl MetaHook {
             MetaHooks::CheckHooksApply => (
                 "Check hooks apply",
                 HookOptions {
-                    file_rules: FileRules::files(config_file_glob),
+                    files: Some(config_file_glob),
                     ..Default::default()
                 },
             ),
             MetaHooks::CheckUselessExcludes => (
                 "Check useless excludes",
                 HookOptions {
-                    file_rules: FileRules::files(config_file_glob),
+                    files: Some(config_file_glob),
                     ..Default::default()
                 },
             ),
@@ -138,7 +138,7 @@ pub(crate) async fn check_hooks_apply(
             .init_hooks(&store.write_lock().await?)
             .await
             .context("Failed to init hooks")?;
-        let hooks = project_hooks
+        let mut unmatched = project_hooks
             .iter()
             .filter(|hook| {
                 if hook.always_run || hook.language == Language::Fail {
@@ -153,40 +153,25 @@ pub(crate) async fn check_hooks_apply(
                 )
             })
             .collect::<Vec<_>>();
-        if hooks.is_empty() {
+        let Some(&first) = unmatched.first() else {
             continue;
-        }
+        };
 
-        let mut matches = vec![false; hooks.len()];
-        let mut remaining = matches.len();
-
-        ProjectFiles::visit_for_project(input.iter(), hooks[0].project(), None, None, |file| {
-            for (matched, hook) in matches.iter_mut().zip(&hooks) {
-                if *matched {
-                    continue;
-                }
-                if file.matches(hook, &tag_cache) {
-                    *matched = true;
-                    remaining -= 1;
-                }
-            }
-
-            if remaining == 0 {
+        ProjectFiles::visit_for_project(input.iter(), first.project(), None, None, |file| {
+            unmatched.retain(|hook| !file.matches(hook, &tag_cache));
+            if unmatched.is_empty() {
                 return ControlFlow::Break(());
             }
-
             ControlFlow::Continue(())
         });
 
-        for (project_hook, matches) in hooks.iter().zip(matches) {
-            if !matches {
-                code = 1;
-                writeln!(
-                    &mut output,
-                    "{} does not apply to this repository",
-                    project_hook.id
-                )?;
-            }
+        for project_hook in unmatched {
+            code = 1;
+            writeln!(
+                &mut output,
+                "{} does not apply to this repository",
+                project_hook.id
+            )?;
         }
     }
 
@@ -243,12 +228,28 @@ pub(crate) async fn check_useless_excludes(hook: &Hook, filenames: &[&Path]) -> 
             )?;
         }
 
-        let mut unmatched = config
-            .repos
-            .iter()
-            .flat_map(crate::config::Repo::hooks)
-            .filter_map(|hook| Some((hook.id, hook.options, hook.options.exclude.as_ref()?)))
-            .collect::<Vec<_>>();
+        let mut unmatched = Vec::new();
+        for repo in &config.repos {
+            for hook in repo.hooks() {
+                let opts = hook.options;
+                let Some(exclude) = &opts.exclude else {
+                    continue;
+                };
+                // A remote manifest may select directories or symlinks. Without fetching
+                // it, only the project's explicit type constraints are known.
+                let types = match repo {
+                    crate::config::Repo::Remote(_) => Some(opts.types.unwrap_or_default()),
+                    _ => opts.types,
+                };
+                let rules = FileRules::new(
+                    opts.files.clone(),
+                    types,
+                    opts.types_or,
+                    opts.match_any.clone(),
+                );
+                unmatched.push((hook.id, exclude, opts.exclude_types.as_ref(), rules));
+            }
+        }
         if unmatched.is_empty() {
             continue;
         }
@@ -257,19 +258,11 @@ pub(crate) async fn check_useless_excludes(hook: &Hook, filenames: &[&Path]) -> 
             let Some(tags) = file.tags(&tag_cache) else {
                 return ControlFlow::Continue(());
             };
-            unmatched.retain(|(_, opts, exclude)| {
-                if !exclude.is_match(file.hook_path())
-                    || opts
-                        .exclude_types
-                        .as_ref()
-                        .is_some_and(|exclude| !exclude.is_disjoint(tags))
-                {
-                    return true;
-                }
-                // This check never fetches remote manifests, so an inherited
-                // rule could match any path that passes the known exclusions.
-                !matches!(opts.file_rules, FileRules::Extend(_))
-                    && !opts.file_rules.matches(file.hook_path(), tags)
+            unmatched.retain(|(_, exclude, exclude_types, rules)| {
+                let excluded = exclude.is_match(file.hook_path())
+                    && exclude_types.is_none_or(|types| types.is_disjoint(tags))
+                    && rules.matches(file.hook_path(), tags);
+                !excluded
             });
 
             if unmatched.is_empty() {
@@ -279,7 +272,7 @@ pub(crate) async fn check_useless_excludes(hook: &Hook, filenames: &[&Path]) -> 
             ControlFlow::Continue(())
         });
 
-        for (hook_id, _, exclude) in unmatched {
+        for (hook_id, exclude, _, _) in unmatched {
             code = 1;
             writeln!(
                 &mut output,
@@ -310,23 +303,20 @@ mod tests {
 
     #[test]
     fn meta_hook_patterns_cover_config_files() {
-        let tags = &prek_identify::tags::TAG_SET_FILE;
-        for id in ["check-hooks-apply", "check-useless-excludes"] {
-            let hook = MetaHook::from_id(id).expect("known meta hook");
-            let rules = &hook.options.file_rules;
-            for path in [PRE_COMMIT_CONFIG_YAML, PRE_COMMIT_CONFIG_YML, PREK_TOML] {
-                assert!(rules.matches(Path::new(path), tags));
-            }
-            assert!(!rules.matches(Path::new("any.rs"), tags));
-        }
+        let apply = MetaHook::from_id("check-hooks-apply").expect("known meta hook");
+        let apply_files = apply.options.files.as_ref().expect("files should be set");
+        assert!(apply_files.is_match(Path::new(PRE_COMMIT_CONFIG_YAML)));
+        assert!(apply_files.is_match(Path::new(PRE_COMMIT_CONFIG_YML)));
+        assert!(apply_files.is_match(Path::new(PREK_TOML)));
+
+        let useless = MetaHook::from_id("check-useless-excludes").expect("known meta hook");
+        let useless_files = useless.options.files.as_ref().expect("files should be set");
+        assert!(useless_files.is_match(Path::new(PRE_COMMIT_CONFIG_YAML)));
+        assert!(useless_files.is_match(Path::new(PRE_COMMIT_CONFIG_YML)));
+        assert!(useless_files.is_match(Path::new(PREK_TOML)));
 
         let identity = MetaHook::from_id("identity").expect("known meta hook");
-        assert!(
-            identity
-                .options
-                .file_rules
-                .matches(Path::new("any.rs"), tags)
-        );
+        assert!(identity.options.files.is_none());
         assert_eq!(identity.options.verbose, Some(true));
     }
 }

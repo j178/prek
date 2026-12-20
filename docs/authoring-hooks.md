@@ -44,7 +44,6 @@ each manifest hook:
 | `exclude` | No | No | regex string or glob map | Exclude matching files. |
 | `types` | No | No | list of strings | Require all listed file type tags. |
 | `types_or` | No | No | list of strings | Require at least one listed file type tag. |
-| [`match_any`](reference/configuration.md#match_any) | No | Yes | list of rules | Select files matching any rule. |
 | `exclude_types` | No | No | list of strings | Exclude files with any listed file type tag. |
 | `additional_dependencies` | No | No | list of strings | Extra dependencies installed into managed hook environments. |
 | `args` | No | No | list of strings | Extra arguments appended to `entry` before filenames. |
@@ -81,10 +80,9 @@ manifest semantics. For the upstream reference, see:
     extension. Use the regex string form when a manifest must also work with
     upstream `pre-commit`.
 
-    A manifest can define `match_any` with rules containing `files`, `types`,
-    and `types_or`. Only a project can use `"default"` to extend those rules.
-    If the project overrides a single field such as `files` outside `match_any`,
-    that field replaces the corresponding value in every manifest rule.
+    Define the hook's default selection with `files`, `types`, and `types_or`.
+    Projects can extend or replace it with [`match_any`](reference/configuration.md#match_any).
+    Hook manifests cannot declare `match_any`.
 
     The `language_version` options map with `request` and `preference` fields is
     a `prek` extension. Use the string form when a manifest must also work with

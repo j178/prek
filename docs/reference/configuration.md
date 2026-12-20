@@ -1210,12 +1210,13 @@ stored with a `.fixture` extension. Remove `"default"` to check only the fixture
               - files: '^data/.*\.fixture$'
     ```
 
-- Each rule must specify at least one of [`files`](#hook-files-exclude),
-  [`types`, or `types_or`](#hook-types). All conditions in a rule must match.
+- Each rule must specify [`files`](#hook-files-exclude) or at least one tag in
+  [`types` or `types_or`](#hook-types). All conditions in a rule must match.
   The usual `types: [file]` default applies **inside** each rule. It never adds
   a separate rule.
-- `match_any` must be non-empty. It replaces the hook's selection unless you
-  include `"default"`. Local hooks and hook manifests have no rules to inherit.
+- `match_any` is available only in project configuration and must be non-empty.
+  It replaces the hook's selection unless you include `"default"`. Local hooks
+  have no rule to inherit and cannot use `"default"`.
   Keep `files`, `types`, and `types_or` inside the list when using `match_any`.
 - Global filters still apply first. Hook-level `exclude` and `exclude_types`
   apply to every rule, including inherited rules. They keep their original
