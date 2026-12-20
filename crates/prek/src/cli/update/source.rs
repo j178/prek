@@ -210,8 +210,7 @@ pub(super) async fn evaluate_repo_source<'a>(
     bleeding_edge: bool,
     store: &Store,
 ) -> Result<Vec<RepoUpdate<'a>>> {
-    let scratch = tempfile::tempdir()?;
-    let repo = UpdateRepository::new(scratch.path(), repo_source.source);
+    let repo = UpdateRepository::new(repo_source.source)?;
     let revisions = repo_source.targets.iter().map(|target| target.current_rev);
     let (tag_timestamps, _lock) = match repo.refresh(store, revisions).await {
         Ok(ready) => ready,

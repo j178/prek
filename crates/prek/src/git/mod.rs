@@ -24,7 +24,7 @@ pub(crate) use files::{
     stage_patch, staged_added_files, staged_diff, staged_files, worktree_patch, worktree_status,
     worktree_status_sync, write_tree,
 };
-pub(crate) use remote::{TerminalPrompt, clone_repo, is_auth_error, update_submodules};
+pub(crate) use remote::{TempRepo, TerminalPrompt, clone_repo, is_auth_error};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -236,7 +236,7 @@ pub(crate) fn git_cmd() -> Result<Cmd, Error> {
 }
 
 /// Discover the repository from `dir` even when a hook exported its own Git directory.
-fn git_cmd_at(dir: &Path) -> Result<Cmd, Error> {
+pub(crate) fn git_cmd_at(dir: &Path) -> Result<Cmd, Error> {
     let mut cmd = git_cmd()?;
     cmd.sanitize_git_repo_env().current_dir(dir);
     Ok(cmd)
@@ -458,9 +458,11 @@ pub(crate) async fn rev_exists(rev: &str) -> Result<bool, Error> {
 
 /// Resolve a revision to its full commit ID, peeling annotated tags.
 pub(crate) async fn resolve_commit(repo: &Path, rev: &str) -> Result<String, Error> {
-    let output = git_cmd()?
-        .current_dir(repo)
-        .sanitize_git_repo_env()
+    resolve_commit_with(git_cmd_at(repo)?, rev).await
+}
+
+async fn resolve_commit_with(mut cmd: Cmd, rev: &str) -> Result<String, Error> {
+    let output = cmd
         .args(["rev-parse", "--verify", "--end-of-options"])
         .arg(format!("{rev}^{{commit}}"))
         .output()
