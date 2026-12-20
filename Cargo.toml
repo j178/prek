@@ -15,6 +15,7 @@ license = "MIT"
 prek-consts = { path = "crates/prek-consts", version = "0.6.1" }
 prek-identify = { path = "crates/prek-identify", version = "0.6.1" }
 prek-ignore = { path = "crates/prek-ignore", version = "0.6.1" }
+prek-json = { path = "crates/prek-json", version = "0.6.1" }
 prek-update = { path = "crates/prek-update", version = "0.6.1" }
 
 aho-corasick = { version = "1.1.4" }
@@ -47,7 +48,6 @@ indicatif = { version = "0.18.0" }
 indoc = { version = "2.0.5" }
 itertools = { version = "0.15.0" }
 json5 = { version = "1.3.0" }
-jsonc-parser = { version = "0.34.0", features = ["serde"] }
 libc = { version = "0.2.182" }
 memchr = { version = "2.7.5" }
 owo-colors = { version = "4.1.0" }
@@ -68,8 +68,7 @@ self-replace = { version = "1.5.0" }
 semver = { version = "1.0.24", features = ["serde"] }
 serde = { version = "1.0.210", features = ["derive"] }
 serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize", "serialize"] }
-serde_json = { version = "1.0.132", features = ["arbitrary_precision", "preserve_order", "unbounded_depth"] }
-serde_stacker = { version = "0.1.12" }
+serde_json = { version = "1.0.132", features = ["arbitrary_precision", "preserve_order"] }
 shlex = { version = "2.0.0" }
 simdutf8 = { version = "0.1.5" }
 ssl-certs = { version = "0.2.0" }

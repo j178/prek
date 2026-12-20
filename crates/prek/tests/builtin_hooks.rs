@@ -1345,7 +1345,7 @@ fn check_json_hook() {
         .init_git();
 
     // First run: hooks should fail
-    cmd_snapshot!(context, context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -1354,12 +1354,12 @@ fn check_json_hook() {
     - description: Checks JSON files for parseable syntax
     - exit code: 1
 
-      duplicate.json: Failed to json decode (duplicate key `a` at line 1 column 12)
+      duplicate.json: Failed to json decode (duplicate key `a` at line 1 column 10)
       empty.json: Failed to json decode (EOF while parsing a value at line 1 column 0)
-      invalid.json: Failed to json decode (trailing comma at line 1 column 9)
+      invalid.json: Failed to json decode (trailing comma at line 1 column 8)
 
     ----- stderr -----
-    "#);
+    ");
 
     // Fix the files
     context.write_file("invalid.json", r#"{"a": 1}"#);
@@ -1921,7 +1921,7 @@ fn builtin_hooks_workspace_mode() {
         .init_git();
 
     // First run: expect failures and auto-fixes where applicable.
-    cmd_snapshot!(context, context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -1967,9 +1967,9 @@ fn builtin_hooks_workspace_mode() {
       - description: Checks JSON files for parseable syntax
       - exit code: 1
 
-        duplicate.json: Failed to json decode (duplicate key `a` at line 1 column 12)
+        duplicate.json: Failed to json decode (duplicate key `a` at line 1 column 10)
         empty.json: Failed to json decode (EOF while parsing a value at line 1 column 0)
-        invalid.json: Failed to json decode (trailing comma at line 1 column 9)
+        invalid.json: Failed to json decode (trailing comma at line 1 column 8)
       mixed line ending......................................................Failed
       - hook id: mixed-line-ending
       - description: Replaces or checks mixed line endings
@@ -2011,7 +2011,7 @@ fn builtin_hooks_workspace_mode() {
         app/trailing_ws.txt
 
     ----- stderr -----
-    "#);
+    ");
 
     // Manually fix the files that can't be auto-fixed.
     context.write_file("app/invalid.yaml", "a:\n  b: c\n");
@@ -4158,7 +4158,7 @@ fn check_jsonc() {
         .init_git();
 
     // First run: hooks should fail
-    cmd_snapshot!(context, context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -4167,10 +4167,10 @@ fn check_jsonc() {
     - description: Checks JSONC files for parseable syntax
     - exit code: 1
 
-      invalid_missing_comma.jsonc: Failed to jsonc decode (Expected comma on line 2 column 19)
+      invalid_missing_comma.jsonc: Failed to jsonc decode (expected `,` or `}` at line 3 column 5)
 
     ----- stderr -----
-    "#);
+    ");
 
     // Fix the files
     context.write_file(
@@ -4216,7 +4216,7 @@ fn check_jsonc_trailing_commas() {
         )
         .init_git();
 
-    cmd_snapshot!(context, context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -4225,10 +4225,10 @@ fn check_jsonc_trailing_commas() {
     - description: Checks JSONC files for parseable syntax
     - exit code: 1
 
-      trailing_comma.jsonc: Failed to jsonc decode (Trailing commas are not allowed on line 3 column 19)
+      trailing_comma.jsonc: Failed to jsonc decode (trailing comma at line 3 column 19)
 
     ----- stderr -----
-    "#);
+    ");
 
     context.write_config(indoc::indoc! {r"
         repos:

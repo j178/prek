@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use anyhow::Result;
+use prek_json::Dialect;
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Deserializer};
 
@@ -42,11 +43,7 @@ fn check_file(file_path: &Path, display_path: &Path, cache: &FileReadCache) -> R
 
     // Python's binary-mode JSON loader accepts a leading UTF-8 BOM.
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let mut deserializer = serde_json::Deserializer::from_str(content);
-    deserializer.disable_recursion_limit();
-    let stacker = serde_stacker::Deserializer::new(&mut deserializer);
-
-    match JsonDuplicateKeyChecker::deserialize(stacker).and_then(|_| deserializer.end()) {
+    match prek_json::check(content, Dialect::Json) {
         Ok(()) => Ok(HookOutput::unchanged(0, Vec::new())),
         Err(e) => {
             let error_message =
