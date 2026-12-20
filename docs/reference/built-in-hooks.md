@@ -293,7 +293,7 @@ Prevents the addition of new Git submodules.
 
 ### `check-json`
 
-Attempts to load all JSON files to verify syntax. Empty files are rejected.
+Checks that each UTF-8 file contains one JSON value. Empty files are rejected.
 
 **Supported arguments**
 
@@ -302,7 +302,9 @@ Attempts to load all JSON files to verify syntax. Empty files are rejected.
 **Caveats / differences**
 
 - This implementation rejects **duplicate object keys** (errors with `duplicate key ...`).
-- The parser disables the default recursion limit and uses a stack-friendly drop strategy for deeply nested JSON.
+- A leading UTF-8 byte order mark is accepted.
+- Deeply nested arrays and objects are checked without recursion.
+- Numbers are checked for valid JSON syntax regardless of their size or precision.
 
 ---
 
@@ -322,7 +324,9 @@ Attempts to load all JSON5 files to verify syntax.
 
 ### `check-jsonc`
 
-Checks `.jsonc` files for parseable syntax.
+Checks `.jsonc` files using the same JSON syntax rules as `check-json`, with support
+for `//` and `/* ... */` comments. Empty files and files containing only whitespace
+or comments are accepted.
 
 To check JSONC stored in `.json` files, such as `tsconfig.json`, override the default
 file-type filter:

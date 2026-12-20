@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use clap::Parser;
+use prek_json::Dialect;
 
 use crate::hook::Hook;
-use crate::hooks::check_json::JsonDuplicateKeyChecker;
 use crate::hooks::{FileReadCache, HookOutput, parse_hook_args, run_blocking_file_checks};
 
 #[derive(Parser)]
@@ -42,24 +42,13 @@ fn check_file(
 ) -> anyhow::Result<HookOutput> {
     let content = cache.read(file_path)?;
     let content = content.as_str(file_path)?;
-    if content.is_empty() {
-        return Ok(HookOutput::unchanged(0, Vec::new()));
-    }
-
-    let options = jsonc_parser::ParseOptions {
-        allow_comments: true,
-        allow_loose_object_property_names: false,
-        allow_trailing_commas,
-        allow_missing_commas: false,
-        allow_single_quoted_strings: false,
-        allow_hexadecimal_numbers: false,
-        allow_unary_plus_numbers: false,
-        allow_bare_decimal_point_numbers: false,
-        allow_non_finite_numbers: false,
-        allow_extended_string_escapes: false,
-    };
-    match jsonc_parser::parse_to_serde_value::<JsonDuplicateKeyChecker>(content, &options) {
-        Ok(_) => Ok(HookOutput::unchanged(0, Vec::new())),
+    match prek_json::check(
+        content,
+        Dialect::Jsonc {
+            allow_trailing_commas,
+        },
+    ) {
+        Ok(()) => Ok(HookOutput::unchanged(0, Vec::new())),
         Err(e) => {
             let error_message =
                 format!("{}: Failed to jsonc decode ({e})\n", display_path.display());
