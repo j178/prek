@@ -906,8 +906,9 @@ How `prek` should run the hook (and whether it should create a managed environme
 
 Common values include `system`, `python`, `node`, `php`, `rust`, `golang`, `ruby`, and `docker`.
 
-For remote [Rust](language-support.md#rust) hooks, you can select a Cargo package by setting
-`language: {rust: {package: lint-cli}}` in the hook manifest or project configuration.
+[Rust](language-support.md#rust) hooks can request toolchain components with
+`language: {rust: {components: [clippy]}}`. Remote Rust hooks can also select a Cargo package
+with `language.rust.package`.
 Use a plain language name in files shared with `pre-commit`, which cannot parse the object form.
 
 When the project and manifest select the same language, the project overrides only the options

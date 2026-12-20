@@ -14,7 +14,9 @@ Ok(
                             id: "hook-1",
                             name: "hook 1",
                             entry: "echo hello world",
-                            language: System,
+                            language: Name(
+                                System,
+                            ),
                             priority: None,
                             stage_fixed: false,
                             groups: None,
@@ -53,7 +55,9 @@ Ok(
                             id: "hook-2",
                             name: "hook 2",
                             entry: "echo hello world",
-                            language: System,
+                            language: Name(
+                                System,
+                            ),
                             priority: None,
                             stage_fixed: false,
                             groups: None,
@@ -92,7 +96,9 @@ Ok(
                             id: "hook-3",
                             name: "hook 3",
                             entry: "echo hello world",
-                            language: System,
+                            language: Name(
+                                System,
+                            ),
                             priority: None,
                             stage_fixed: false,
                             groups: None,

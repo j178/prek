@@ -20,7 +20,7 @@ pub(crate) use hook::{
     BuiltinHook, HookOptions, HookType, LanguageVersion, LocalHook, Manifest, ManifestHook,
     MetaHook, PassFilenames, RemoteHook, Shell, Stage, Stages, ToolchainPreference,
 };
-pub(crate) use language::{Language, LanguageOptions, LanguageSpec};
+pub(crate) use language::{Language, LanguageSpec};
 pub(crate) use pattern::{FilePattern, GlobPatterns};
 pub(crate) use priority::{Priority, PriorityAlias, validate_group_name};
 pub(crate) use project_toml::{has_project_config, parse_project_toml, read_config_for_hash};
@@ -1115,20 +1115,26 @@ mod tests {
         "};
         let err = serde_saphyr::from_str::<Manifest>(yaml).unwrap_err();
         insta::assert_snapshot!(err, @"
-        error: line 6 column 7: unknown field `packages`, expected `package`
+        error: line 6 column 7: unknown field `packages`, expected `package` or `components`
          --> <input>:6:7
           |
         4 |   language:
         5 |     rust:
         6 |       packages: lint-cli
-          |       ^ unknown field `packages`, expected `package`
+          |       ^ unknown field `packages`, expected `package` or `components`
         ");
     }
 
-    /// A language object must select one language and use a valid package name.
+    /// Select one backend, and reject invalid values before invoking its installer.
     #[test]
     fn invalid_language_options() {
-        for language in ["{rust: {}, python: {}}", "{rust: {package: ''}}"] {
+        for language in [
+            "{rust: {}, python: {}}",
+            "{rust: {package: ''}}",
+            "{rust: {components: ['--help']}}",
+            "{rust: {components: ['clippy,rustfmt']}}",
+            "{rust: {components: [true]}}",
+        ] {
             assert!(
                 serde_saphyr::from_str::<LanguageSpec>(language).is_err(),
                 "{language}"
@@ -1148,7 +1154,7 @@ mod tests {
                   rust: {options}
             "})
         };
-        assert_eq!(local("{}")?.language, Language::Rust);
+        assert_eq!(local("{}")?.language, Language::Rust.into());
         assert!(local("{package: lint-cli}").is_err());
         Ok(())
     }

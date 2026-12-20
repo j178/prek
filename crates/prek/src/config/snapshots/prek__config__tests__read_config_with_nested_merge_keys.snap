@@ -13,7 +13,9 @@ Config {
                         id: "test-yaml",
                         name: "Test YAML compatibility",
                         entry: "prek --help",
-                        language: System,
+                        language: Name(
+                            System,
+                        ),
                         priority: None,
                         stage_fixed: false,
                         groups: None,

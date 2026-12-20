@@ -116,15 +116,20 @@ impl Rustup {
         &self,
         rustup_home: &Path,
         toolchain: &str,
+        components: &[String],
     ) -> Result<PathBuf> {
-        let output = Cmd::new(&self.bin)
-            .env(EnvVars::RUSTUP_HOME, rustup_home)
+        let mut cmd = Cmd::new(&self.bin);
+        cmd.env(EnvVars::RUSTUP_HOME, rustup_home)
             .env(EnvVars::RUSTUP_AUTO_INSTALL, "0")
             .arg("toolchain")
             .arg("install")
             .arg("--no-self-update")
             .arg("--profile")
-            .arg(rustup_profile(&EnvVars).as_ref())
+            .arg(rustup_profile(&EnvVars).as_ref());
+        for component in components {
+            cmd.arg("--component").arg(component);
+        }
+        let output = cmd
             .arg(toolchain)
             .check(true)
             .output()
@@ -146,6 +151,31 @@ impl Rustup {
             })?;
 
         Ok(rustup_home.join("toolchains").join(installed_name))
+    }
+
+    /// Add components without updating a previously selected compiler or changing the user's rustup home.
+    pub(super) async fn add_components(
+        &self,
+        rustup_home: &Path,
+        rustc: &Path,
+        components: &[&str],
+    ) -> Result<()> {
+        let toolchain = rustc
+            .strip_prefix(rustup_home.join("toolchains"))?
+            .iter()
+            .next()
+            .context("Missing managed Rust toolchain name")?;
+        Cmd::new(&self.bin)
+            .env(EnvVars::RUSTUP_HOME, rustup_home)
+            .env(EnvVars::RUSTUP_AUTO_INSTALL, "0")
+            .args(["component", "add", "--toolchain"])
+            .arg(toolchain)
+            .args(components)
+            .check(true)
+            .output()
+            .await
+            .with_context(|| format!("Failed to add Rust components: {}", components.join(", ")))?;
+        Ok(())
     }
 
     /// List toolchain directories in the current rustup home.
