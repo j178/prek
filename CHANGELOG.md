@@ -1,5 +1,746 @@
 # Changelog
 
+## 0.6.1
+
+Released on 2026-12-07.
+
+### Highlights
+
+On Git 2.54 or later, prek registers new hooks directly in Git config. The `--scope` option controls where a hook runs. ([#3126](https://github.com/j178/prek/pull/3126))
+
+- `prek install --scope worktree` installs a hook for one checkout. This is the default in a linked worktree, so a plain `prek install` there preserves the shared repository hook. Running `prek uninstall` in that worktree removes the override. ([#3127](https://github.com/j178/prek/pull/3127))
+- `prek install --scope repo` shares a hook across the repository's worktrees. This is the default in the main checkout. ([#3127](https://github.com/j178/prek/pull/3127))
+- `prek install --scope global` installs hooks across all your repositories. The default event is `pre-commit`. Add `--hook-type pre-push` to run checks before a push. The global hook uses each repository's configuration and skips repositories without one. Pass `--config <path>` to use one configuration everywhere. ([#3128](https://github.com/j178/prek/pull/3128))
+
+For a given event, the most specific prek registration takes precedence. Run `git hook list --show-scope pre-commit` to see which hooks apply in your checkout. ([#3128](https://github.com/j178/prek/pull/3128))
+
+### Enhancements
+
+- Register new repository hooks in Git config on Git 2.54 or later so they can run alongside custom hook scripts. Reinstalling an existing prek or pre-commit shim updates it in place ([#3126](https://github.com/j178/prek/pull/3126))
+- Install shared hooks from a linked worktree with `prek install --scope repo`, including on Git versions before 2.54. The main checkout uses this scope by default ([#3127](https://github.com/j178/prek/pull/3127))
+- Opt out of prek's global `pre-commit` hook in one repository with `git config --local hook.prek-managed-pre-commit.enabled false` ([#3128](https://github.com/j178/prek/pull/3128), [#3129](https://github.com/j178/prek/pull/3129))
+- Run the prebuilt Windows x64 and ARM64 binaries without a separate installation of the Visual C++ runtime ([#3121](https://github.com/j178/prek/pull/3121))
+- Check whether pinned hook commits are still reachable during `prek update` on Git versions before 2.45 ([#3138](https://github.com/j178/prek/pull/3138))
+
+### Performance
+
+- Avoid sorting all available versions when choosing a managed toolchain for a hook ([#3125](https://github.com/j178/prek/pull/3125))
+
+### Bug fixes
+
+- Report unreachable commit pins with `prek update --check` and `prek update --exit-code` even when the pin has no `# frozen:` comment ([#3135](https://github.com/j178/prek/pull/3135))
+- Repair stale `# frozen:` comments for SHA-256 commit pins with `prek update --freeze` ([#3137](https://github.com/j178/prek/pull/3137))
+- Skip Node.js prereleases unless the hook explicitly requests one, including when reusing a cached toolchain or hook environment ([#3123](https://github.com/j178/prek/pull/3123))
+- Keep Haskell hook executables runnable when their cached environment is restored on another machine ([#3122](https://github.com/j178/prek/pull/3122))
+
+### Documentation
+
+- Clarify how to set up a new repository or migrate an existing pre-commit configuration with the `prek` agent skill ([#3134](https://github.com/j178/prek/pull/3134), [#3136](https://github.com/j178/prek/pull/3136))
+
+### Other changes
+
+- Prefer the hybrid post-quantum key exchange `X25519MLKEM768` for HTTPS downloads made by prek (rustls 0.23.48) ([#3120](https://github.com/j178/prek/pull/3120))
+
+### Contributors
+
+- @shaanmajid
+- @j178
+
+## 0.6.0
+
+Released on 2026-12-01.
+
+### Breaking changes
+
+Most users can upgrade to 0.6 without changing their configuration or scripts.
+The two CLI changes below align prek's exit codes with `pre-commit`.
+
+- If you pass hook names and `--hook-stage` to `prek run`, it now exits with status `1` when none of those hooks matches the requested stage. To run every hook configured for a stage, omit the hook names. ([#3105](https://github.com/j178/prek/pull/3105))
+- `prek update` and `prek autoupdate` now validate every `--repo` argument before updating any revisions. A single unknown repository makes the command exit with status `1`. Use the `repo` value as written in your config. ([#3106](https://github.com/j178/prek/pull/3106))
+- When `SSL_CERT_FILE` or `SSL_CERT_DIR` is non-empty, prek's HTTP client (`reqwest`) trusts only the CA certificates loaded from those paths, even if it finds none. If you used these variables to add a private CA, include the public roots you need in the same trust bundle. To use the system trust store, unset both variables and set `PREK_SYSTEM_CERTS=true`. `PREK_NATIVE_TLS` remains a deprecated alias. ([#2964](https://github.com/j178/prek/pull/2964))
+
+### Highlights
+
+#### Faster repeat checks with `prek update`
+
+`prek update` now reuses Git objects from earlier checks while still looking for
+new upstream tags. In our GitHub benchmark, repeat runs of `prek update --check`
+took **62–74% less time** with a warm cache. Median time fell from 2.20 s to 0.84 s
+for `pre-commit/pre-commit-hooks` and from 3.04 s to 0.80 s for `crate-ci/typos`. ([#3080](https://github.com/j178/prek/pull/3080))
+
+#### Configure hooks in `pyproject.toml` or `Cargo.toml`
+
+Keep your hooks in the manifest you already use. Put the same settings you would
+use in `prek.toml` under `[tool.prek]` in `pyproject.toml`, or under
+`[package.metadata.prek]` or `[workspace.metadata.prek]` in `Cargo.toml`.
+A standalone hook configuration in the same directory still takes precedence. ([#3093](https://github.com/j178/prek/pull/3093))
+
+#### Include formatter fixes in the same commit
+
+Set `stage_fixed = true` on a formatter to let the installed Git `pre-commit`
+hook include verified fixes to matching staged files in the same commit. This
+saves a second round of `git add` and `git commit`. Manual `prek run` invocations
+still leave fixes in the working tree for review. ([#3085](https://github.com/j178/prek/pull/3085))
+
+```toml
+# pyproject.toml
+[[tool.prek.repos]]
+repo = "builtin"
+hooks = [{ id = "end-of-file-fixer", stage_fixed = true }]
+```
+
+### Enhancements
+
+- Allow pre-commit hooks to stage verified fixes ([#3085](https://github.com/j178/prek/pull/3085))
+- Load hook configuration from pyproject.toml and Cargo.toml ([#3093](https://github.com/j178/prek/pull/3093))
+- Restore prebuilt packages for RISC-V Linux ([#3087](https://github.com/j178/prek/pull/3087))
+- Skip the full history walk for new pre-push refs ([#3035](https://github.com/j178/prek/pull/3035))
+- Support `{config_dir}` in hook entries and arguments ([#3089](https://github.com/j178/prek/pull/3089))
+
+### Performance
+
+- Extract toolchain archives with synchronous tar and ZIP readers ([#3094](https://github.com/j178/prek/pull/3094))
+- Keep small packs when fetching hook repositories ([#3076](https://github.com/j178/prek/pull/3076))
+- Read pre-push diff bases from git rev-list ([#3090](https://github.com/j178/prek/pull/3090))
+- Reuse Git objects across hook update checks ([#3080](https://github.com/j178/prek/pull/3080))
+- Reuse cached Git objects when fetching another hook revision ([#3078](https://github.com/j178/prek/pull/3078))
+- Reuse installed hook environments across try-repo runs ([#3082](https://github.com/j178/prek/pull/3082))
+- Reuse the installed hook manifest during update checks ([#3083](https://github.com/j178/prek/pull/3083))
+- Skip tag discovery when fetching hook repositories ([#3075](https://github.com/j178/prek/pull/3075))
+
+### Contributors
+
+- @j178
+- @eshattow
+- @patrick-immometrica
+
+## 0.5.12
+
+Released on 2026-11-26.
+
+### Enhancements
+
+- Explain empty final diffs after hook changes ([#3057](https://github.com/j178/prek/pull/3057))
+- Replace pre-commit shims during installation ([#3054](https://github.com/j178/prek/pull/3054))
+
+### Performance
+
+- Skip unnecessary content reads during file identification ([#3049](https://github.com/j178/prek/pull/3049))
+
+### Bug fixes
+
+- Fix post-merge squash status environment variable ([#3053](https://github.com/j178/prek/pull/3053))
+- Protect running hooks from cache cleanup ([#3068](https://github.com/j178/prek/pull/3068))
+- Skip binary and BOM-marked UTF-16/32 files in text fixers ([#3058](https://github.com/j178/prek/pull/3058))
+- Select Haskell package executables explicitly ([#3067](https://github.com/j178/prek/pull/3067))
+- Skip unreleased `mise` versions ([#3071](https://github.com/j178/prek/pull/3071))
+
+### Documentation
+
+- Add sponsor recognition to README and website ([#3051](https://github.com/j178/prek/pull/3051))
+
+### Contributors
+
+- @tianhaogutum
+- @j178
+- @YvanY0
+- @flying-sheep
+
+## 0.5.11
+
+Released on 2026-11-16.
+
+### Enhancements
+
+- Add `prek install --hook-command` to customize how Git hooks launch prek ([#3002](https://github.com/j178/prek/pull/3002))
+- Bundle the `py.typed` marker in wheels ([#3011](https://github.com/j178/prek/pull/3011))
+- Match installer glibc requirements to release builds ([#3024](https://github.com/j178/prek/pull/3024))
+- Stream completed hook groups without progress output ([#3004](https://github.com/j178/prek/pull/3004))
+- Support NUL-separated file lists with `--files0-from` ([#3013](https://github.com/j178/prek/pull/3013))
+
+### Performance
+
+- Infer hook effects to skip unnecessary Git diffs ([#3014](https://github.com/j178/prek/pull/3014))
+- Automatically group read-only hooks ([#3020](https://github.com/j178/prek/pull/3020))
+- Cache file contents across read-only builtin hooks ([#3021](https://github.com/j178/prek/pull/3021))
+
+### Bug fixes
+
+- Preserve number precision in `pretty-format-json` ([#3033](https://github.com/j178/prek/pull/3033))
+- Quote installed hook arguments for the shell ([#3034](https://github.com/j178/prek/pull/3034))
+
+### Contributors
+
+- @j178
+- @patrick-immometrica
+- @MaicoTimmerman
+- @tisonkun
+
+## 0.5.10
+
+Released on 2026-11-04.
+
+### Enhancements
+
+- Add a builtin `replace-pattern` hook ([#2981](https://github.com/j178/prek/pull/2981))
+
+### Bug fixes
+
+- Avoid downloading Node prereleases by default ([#2995](https://github.com/j178/prek/pull/2995))
+- Keep file checks out of rayon's recursive frames ([#2999](https://github.com/j178/prek/pull/2999))
+- Skip Node releases without a compatible archive ([#2996](https://github.com/j178/prek/pull/2996))
+
+### Documentation
+
+- Add equivalent prek.toml examples throughout the documentation ([#2979](https://github.com/j178/prek/pull/2979))
+
+### Contributors
+
+- @connorbrinton
+- @j178
+
+## 0.5.9
+
+Released on 2026-10-30.
+
+### Enhancements
+
+- Add `normalize-indentation` builtin hook ([#2967](https://github.com/j178/prek/pull/2967))
+- Allow overriding the uv install version ([#2923](https://github.com/j178/prek/pull/2923))
+- Embed dependency metadata in release binaries ([#2976](https://github.com/j178/prek/pull/2976))
+- Select musl Bun builds when glibc is unavailable ([#2972](https://github.com/j178/prek/pull/2972))
+
+### Performance
+
+- Improve workspace discovery performance ([#2936](https://github.com/j178/prek/pull/2936))
+
+### Bug fixes
+
+- Preserve clean-filtered files during stashing ([#2915](https://github.com/j178/prek/pull/2915))
+
+### Contributors
+
+- @j178
+- @tchernobog
+
+## 0.5.7
+
+Released on 2026-10-21.
+
+### Enhancements
+
+- Support system Rust toolchains without rustup ([#2887](https://github.com/j178/prek/pull/2887))
+
+### Performance
+
+- Use blocking file checks for CPU-heavy builtin hooks ([#2910](https://github.com/j178/prek/pull/2910))
+
+### Other changes
+
+- Update CA root crates and uv for the eMudhra intermediate CA compromise ([#2919](https://github.com/j178/prek/pull/2919))
+
+### Contributors
+
+- @shaanmajid
+- @j178
+
+## 0.5.6
+
+Released on 2026-10-19.
+
+### Enhancements
+
+- Add builtin hook `check-commit-trailers` ([#2885](https://github.com/j178/prek/pull/2885))
+- Add builtin hook `check-signed-commit` ([#2725](https://github.com/j178/prek/pull/2725))
+
+### Performance
+
+- Enable PGO for native release builds ([#2890](https://github.com/j178/prek/pull/2890))
+- Reduce hook process launches with balanced batches ([#2907](https://github.com/j178/prek/pull/2907))
+- Resolve hook commands before batching ([#2840](https://github.com/j178/prek/pull/2840))
+
+### Bug fixes
+
+- Accept UTF-8 BOM in `check-json` ([#2879](https://github.com/j178/prek/pull/2879))
+- Preserve unquoted dotted revisions in `prek update` ([#2853](https://github.com/j178/prek/pull/2853))
+
+### Documentation
+
+- Document standalone installer options ([#2859](https://github.com/j178/prek/pull/2859))
+- Update benchmarks for prek 0.5.5 ([#2786](https://github.com/j178/prek/pull/2786))
+
+### Other changes
+
+- Enable ICF for release builds ([#2891](https://github.com/j178/prek/pull/2891))
+- Update uv to 0.13.0 ([#2856](https://github.com/j178/prek/pull/2856))
+
+### Contributors
+
+- @ebuildy
+- @j178
+- @shaanmajid
+
+## 0.5.5
+
+Released on 2026-10-05.
+
+### Enhancements
+
+- Add Nushell completion generation ([#2785](https://github.com/j178/prek/pull/2785))
+- Add `ppc64le` wheel and binary builds ([#2809](https://github.com/j178/prek/pull/2809))
+
+### Performance
+
+- Avoid JSON imports when querying Python interpreters ([#2790](https://github.com/j178/prek/pull/2790))
+- Avoid duplicate diffs after hooks rewrite files ([#2815](https://github.com/j178/prek/pull/2815))
+- Batch file reads in shebang checks ([#2793](https://github.com/j178/prek/pull/2793))
+- Check cached hook environments concurrently ([#2797](https://github.com/j178/prek/pull/2797))
+- Overlap Git discovery with worktree status checks ([#2821](https://github.com/j178/prek/pull/2821))
+- Query staged additions only for case conflicts ([#2802](https://github.com/j178/prek/pull/2802))
+- Reduce worker overhead in XML and pygrep checks ([#2789](https://github.com/j178/prek/pull/2789))
+- Reuse Git worktree state during hook startup ([#2787](https://github.com/j178/prek/pull/2787))
+- Reuse intent-to-add paths when saving unstaged changes ([#2788](https://github.com/j178/prek/pull/2788))
+- Run Git queries concurrently for case-conflict checks ([#2792](https://github.com/j178/prek/pull/2792))
+- Share Bun and Deno version queries across environments ([#2795](https://github.com/j178/prek/pull/2795))
+- Share Lua runtime probes across hook environments ([#2796](https://github.com/j178/prek/pull/2796))
+- Share Ruby version queries across hook environments ([#2794](https://github.com/j178/prek/pull/2794))
+- Share mise version queries across hook environments ([#2798](https://github.com/j178/prek/pull/2798))
+- Skip site initialization in Python interpreter probes ([#2822](https://github.com/j178/prek/pull/2822))
+- Skip untracked files in destroyed symlink checks ([#2799](https://github.com/j178/prek/pull/2799))
+- Skip unused file input for always-run hooks ([#2813](https://github.com/j178/prek/pull/2813))
+
+### Bug fixes
+
+- Preserve staged and unstaged changes on conflicted stash restore ([#2803](https://github.com/j178/prek/pull/2803))
+- Default missing `core.fileMode` in shebang checks ([#2832](https://github.com/j178/prek/pull/2832))
+- Match protected branch patterns from the start ([#2829](https://github.com/j178/prek/pull/2829))
+- Normalize explicit paths in shebang index checks ([#2831](https://github.com/j178/prek/pull/2831))
+- Preserve empty `trailing-whitespace` character sets ([#2830](https://github.com/j178/prek/pull/2830))
+- Reject empty files in `check-json` ([#2826](https://github.com/j178/prek/pull/2826))
+- Reject trailing data in `check-json` ([#2828](https://github.com/j178/prek/pull/2828))
+- Round up file sizes in `check-added-large-files` ([#2827](https://github.com/j178/prek/pull/2827))
+
+### Documentation
+
+- Redesign the prek badge and refresh logo details ([#2818](https://github.com/j178/prek/pull/2818))
+
+### Contributors
+
+- @imphil
+- @j178
+
+## 0.5.4
+
+Released on 2026-09-28.
+
+### Highlights
+
+#### Faster builtin hooks
+
+In our end-to-end benchmark, prek is about 38% faster than 0.5.3, with some builtin
+hooks up to 273% faster (`check-yaml`: 273%, `check-json`: 80%,
+`check-merge-conflict`: 71%).
+
+### Enhancements
+
+- Add `include_deleted` to allow hooks to include deleted files ([#2733](https://github.com/j178/prek/pull/2733))
+- Add `--check` and simplify `end-of-file-fixer` ([#2764](https://github.com/j178/prek/pull/2764))
+- Add `--check` to `file-contents-sorter` ([#2765](https://github.com/j178/prek/pull/2765))
+- Add `--check` to `requirements-txt-fixer` ([#2766](https://github.com/j178/prek/pull/2766))
+- Add `--check` to `trailing-whitespace` ([#2763](https://github.com/j178/prek/pull/2763))
+- Expose and document `prek util generate-shell-completion` ([#2727](https://github.com/j178/prek/pull/2727))
+- Support `hide_status` in project and user configuration ([#2760](https://github.com/j178/prek/pull/2760))
+- Support look-around regex in builtin pattern hooks ([#2732](https://github.com/j178/prek/pull/2732))
+
+### Performance
+
+- Cache the resolved Git executable on macOS ([#2726](https://github.com/j178/prek/pull/2726))
+- Combine and cache Git repository path queries ([#2724](https://github.com/j178/prek/pull/2724))
+- Optimize common builtin hook execution ([#2768](https://github.com/j178/prek/pull/2768))
+- Optimize scanning in `mixed-line-ending` and `trailing-whitespace` ([#2769](https://github.com/j178/prek/pull/2769))
+- Scan `check-merge-conflict` files in fixed-size blocks ([#2781](https://github.com/j178/prek/pull/2781))
+- Use SIMD UTF-8 validation in `check-json`, `check-toml`, and `check-yaml` ([#2770](https://github.com/j178/prek/pull/2770))
+
+### Bug fixes
+
+- Retry transient rename failures on Windows ([#2756](https://github.com/j178/prek/pull/2756))
+- Use PATH to resolve prek in completion scripts ([#2719](https://github.com/j178/prek/pull/2719))
+
+### Documentation
+
+- Clarify the flow and scope of usage guides ([#2710](https://github.com/j178/prek/pull/2710))
+- Reorganize usage guides and reference documentation ([#2709](https://github.com/j178/prek/pull/2709))
+
+### Other changes
+
+- Sync latest identify tags ([#2762](https://github.com/j178/prek/pull/2762))
+
+### Contributors
+
+- @github-actions
+- @j178
+
+## 0.5.3
+
+Released on 2026-09-13.
+
+### Enhancements
+
+- Add PEP 740 attestations for PyPI releases ([#2705](https://github.com/j178/prek/pull/2705))
+- Add a `check-jsonc` builtin hook ([#2682](https://github.com/j178/prek/pull/2682))
+- Allow disabling automatic uv installation ([#2702](https://github.com/j178/prek/pull/2702))
+
+### Bug fixes
+
+- Fix Julia additional dependency specifiers ([#2703](https://github.com/j178/prek/pull/2703))
+- Update `granit-parser` to fix YAML flow indentation ([#2707](https://github.com/j178/prek/pull/2707))
+
+### Contributors
+
+- @clbarnes
+- @j178
+- @tisonkun
+
+## 0.5.2
+
+Released on 2026-09-03.
+
+### Enhancements
+
+- Allow unknown tags by default in `check-yaml` ([#2678](https://github.com/j178/prek/pull/2678))
+
+### Contributors
+
+- @j178
+
+## 0.5.1
+
+Released on 2026-09-01.
+
+### Enhancements
+
+- Add `--hide-status <passed|failed|skipped>` for hook reports ([#2644](https://github.com/j178/prek/pull/2644))
+- Add `prek init` for repository setup ([#2636](https://github.com/j178/prek/pull/2636))
+- Apply hook `env` during environment creation ([#2650](https://github.com/j178/prek/pull/2650))
+- Disable error snippets in `check-yaml` diagnostics ([#2664](https://github.com/j178/prek/pull/2664))
+- Show hooks excluded by skip selectors ([#2645](https://github.com/j178/prek/pull/2645))
+- Support Pixi for Conda environments ([#2667](https://github.com/j178/prek/pull/2667))
+- Support `cargo-binstall` for Rust CLI dependencies ([#2658](https://github.com/j178/prek/pull/2658))
+- Warn about unused keys in user settings ([#2665](https://github.com/j178/prek/pull/2665))
+
+### Bug fixes
+
+- Reject unsupported YAML tags in check-yaml ([#2656](https://github.com/j178/prek/pull/2656))
+
+### Documentation
+
+- Clarify local hook documentation ([#2640](https://github.com/j178/prek/pull/2640))
+- Clarify pre-commit command compatibility ([#2635](https://github.com/j178/prek/pull/2635))
+- Document automatic PR fixes with autofix.ci ([#2643](https://github.com/j178/prek/pull/2643))
+- Document check-yaml unsafe support ([#2632](https://github.com/j178/prek/pull/2632))
+- Improve setup and workflow documentation ([#2637](https://github.com/j178/prek/pull/2637))
+
+### Other changes
+
+- Drop low-usage release targets ([#2651](https://github.com/j178/prek/pull/2651))
+- Generate a prek manifest JSON schema ([#2648](https://github.com/j178/prek/pull/2648))
+
+### Contributors
+
+- @j178
+
+## 0.5.0
+
+Released on 2026-08-27.
+
+### Highlights
+
+#### Choose where hook toolchains come from
+
+`language_version` now accepts a source `preference` alongside the version
+`request`, letting you control where prek looks for a compatible toolchain when
+it creates a hook environment. Use `managed` (the default) or `system` to choose
+which source prek tries first while still allowing fallback and downloads. Use
+`only-managed` or `only-system` to require one source.
+
+For example, this local Ruff hook requires a Python 3.12 toolchain managed by
+prek:
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff
+        language: python
+        entry: ruff check
+        additional_dependencies: [ruff]
+        language_version:
+          request: "3.12"
+          preference: only-managed
+```
+
+With `only-managed`, prek reuses a compatible toolchain from its managed store
+or downloads one when needed. It never falls back to Python from `PATH`, an OS
+package manager, or a version manager, so toolchain selection does not depend on
+the developer or CI machine's external environment.
+
+Existing scalar values such as `language_version: "3.12"` continue to work. See
+[toolchain management and `language_version`](https://prek.j178.dev/0.5.0/languages/#toolchain-management-and-language_version)
+for the full source-selection behavior. ([#2613](https://github.com/j178/prek/pull/2613))
+
+### Breaking changes
+
+The breaking changes in this release are mostly small cleanups, and most users should not be affected.
+
+- Group names can no longer start with `@`. This prefix is now reserved for special group selectors such as the new `@ungrouped` selector. ([#2617](https://github.com/j178/prek/pull/2617))
+- `PREK_MAX_CONCURRENCY` has been removed. Use `PREK_CONCURRENT_HOOKS` and `PREK_CONCURRENT_BATCHES` to control hook and per-hook batch concurrency separately. ([#2620](https://github.com/j178/prek/pull/2620))
+- The top-level `prek init-template-dir` command has been removed. Use `prek util init-template-dir`, or `prek init-templatedir` for drop-in compatibility with `pre-commit`. ([#2623](https://github.com/j178/prek/pull/2623))
+- `prek auto-update` has been removed. Use `prek update`, or `prek autoupdate` for drop-in compatibility with `pre-commit`. ([#2619](https://github.com/j178/prek/pull/2619))
+
+### Enhancements
+
+- Add configurable toolchain source preferences ([#2613](https://github.com/j178/prek/pull/2613))
+- Allow explicit `language: python` to opt out of fast-path hooks ([#2608](https://github.com/j178/prek/pull/2608))
+- Group `run` and `update` options in CLI help ([#2629](https://github.com/j178/prek/pull/2629))
+- Preserve terminal theme contrast for status labels ([#2592](https://github.com/j178/prek/pull/2592))
+- Add `@ungrouped` group selector ([#2617](https://github.com/j178/prek/pull/2617))
+- Retry uv installation with static musl binary ([#2600](https://github.com/j178/prek/pull/2600))
+- Support `{hook_repo}` placeholder in hook `entry` ([#2602](https://github.com/j178/prek/pull/2602))
+
+### Bug fixes
+
+- Expose the git work tree to hooks running outside the git root ([#2579](https://github.com/j178/prek/pull/2579))
+- Isolate local hook environment installation ([#2615](https://github.com/j178/prek/pull/2615))
+- Preserve hook config deserialization error locations ([#2573](https://github.com/j178/prek/pull/2573))
+- Resolve hook log files from their config directory ([#2580](https://github.com/j178/prek/pull/2580))
+- Track explicit config paths as absolute paths ([#2574](https://github.com/j178/prek/pull/2574))
+
+### Documentation
+
+- Document prek run architecture ([#2630](https://github.com/j178/prek/pull/2630))
+- Publish versioned documentation ([#2626](https://github.com/j178/prek/pull/2626))
+
+### Contributors
+
+- @jeromeheissler
+- @gurgeous
+- @j178
+
+## 0.4.14
+
+Released on 2026-08-17.
+
+### Enhancements
+
+- Support check-yaml unsafe mode ([#2546](https://github.com/j178/prek/pull/2546))
+
+### Performance
+
+- Reuse allocations in common filters ([#2548](https://github.com/j178/prek/pull/2548))
+
+### Bug fixes
+
+- Accept non-finite floats in check-yaml ([#2545](https://github.com/j178/prek/pull/2545))
+- Allow comment-heavy YAML in check-yaml ([#2554](https://github.com/j178/prek/pull/2554))
+- Sanitize captured terminal output before replay ([#2552](https://github.com/j178/prek/pull/2552))
+
+### Contributors
+
+- @j178
+
+## 0.4.13
+
+Released on 2026-08-10.
+
+### Highlights
+
+#### Manage hook tools with mise
+
+The new `language: mise` support lets hooks install tools using
+[`mise`](https://mise.jdx.dev/) in an isolated environment:
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: golangci-lint
+        name: golangci-lint
+        language: mise
+        additional_dependencies: ["aqua:golangci/golangci-lint@2"]
+        entry: golangci-lint run --fast-only ./...
+        pass_filenames: false
+```
+
+#### Run commands in hook environments
+
+The new `prek exec` subcommand can run an explicit command in a configured
+hook's prepared environment. For example, the hook above makes its managed
+binary available to this command:
+
+```console
+$ prek exec golangci-lint -- golangci-lint --version
+```
+
+### Enhancements
+
+- Add `mise` language support ([#2540](https://github.com/j178/prek/pull/2540))
+- Add `deny-filename-pattern` and `require-filename-pattern` hooks ([#2488](https://github.com/j178/prek/pull/2488))
+- Add `prek exec` for running commands in a hook environment ([#2478](https://github.com/j178/prek/pull/2478))
+- Add `yaml-language-server:` comment to YAML sample config ([#2486](https://github.com/j178/prek/pull/2486))
+- Make `prek cache size` output terminal-aware ([#2508](https://github.com/j178/prek/pull/2508))
+- Match file regexes against path bytes ([#2541](https://github.com/j178/prek/pull/2541))
+- Show hook aliases in run output ([#2497](https://github.com/j178/prek/pull/2497))
+- Show hook descriptions in run output ([#2490](https://github.com/j178/prek/pull/2490))
+
+### Performance
+
+- Avoid env cache scans for skipped hooks ([#2502](https://github.com/j178/prek/pull/2502))
+- Cache Node version queries ([#2500](https://github.com/j178/prek/pull/2500))
+
+### Bug fixes
+
+- Fix Node hook installation with npm 11 ([#2487](https://github.com/j178/prek/pull/2487))
+- Isolate dependency installs from inherited Git repository state ([#2506](https://github.com/j178/prek/pull/2506))
+
+### Documentation
+
+- Document combined group filtering ([#2495](https://github.com/j178/prek/pull/2495))
+- Explain what prek does in README ([#2507](https://github.com/j178/prek/pull/2507))
+- Refresh "Why prek" highlights ([#2474](https://github.com/j178/prek/pull/2474))
+
+### Contributors
+
+- @will-wright-eng
+- @Repiteo
+- @j178
+
+## 0.4.12
+
+Released on 2026-08-03.
+
+### Enhancements
+
+- Add `--require-group` for hook group intersections ([#2472](https://github.com/j178/prek/pull/2472))
+- Align fast-path and builtin pre-commit hooks ([#2433](https://github.com/j178/prek/pull/2433))
+- Do not shuffle file list for verbose output ([#2431](https://github.com/j178/prek/pull/2431))
+- Improve top-level command descriptions ([#2429](https://github.com/j178/prek/pull/2429))
+- Install `uv` from Astral CDN and drop source racing ([#2455](https://github.com/j178/prek/pull/2455))
+- Make `prek install --force` bypass external hooks paths ([#2437](https://github.com/j178/prek/pull/2437))
+- Show builtin hook flags in verbose list output ([#2427](https://github.com/j178/prek/pull/2427))
+- Verify uv release archive checksums ([#2456](https://github.com/j178/prek/pull/2456))
+
+### Performance
+
+- Precompute file tags in parallel ([#2440](https://github.com/j178/prek/pull/2440))
+- Skip diffs after known hook modifications ([#2447](https://github.com/j178/prek/pull/2447))
+- Skip worktree diffs for read-only languages ([#2432](https://github.com/j178/prek/pull/2432))
+- Track builtin hook file changes directly ([#2404](https://github.com/j178/prek/pull/2404))
+
+### Bug fixes
+
+- Use full object IDs in diff snapshots ([#2448](https://github.com/j178/prek/pull/2448))
+
+### Documentation
+
+- Add a multi-repository configuration example ([#2434](https://github.com/j178/prek/pull/2434))
+- Rewrite benchmark documentation ([#2469](https://github.com/j178/prek/pull/2469))
+
+### Contributors
+
+- @j178
+- @BitWeaverDev
+- @allanlewis
+
+## 0.4.11
+
+Released on 2026-07-25.
+
+### Highlights
+
+- This release adds two new builtin hooks, `deny-pattern` and `require-pattern`,
+  as native alternatives for `pygrep` use cases. `deny-pattern` fails when a
+  configured pattern is found, while `require-pattern` ensures every selected
+  file contains a match. By matching natively without spawning a Python
+  subprocess, they run over 4x faster than `pygrep` in benchmarks. Note that
+  they use
+  [Rust `regex` syntax](https://docs.rs/regex/latest/regex/#syntax), which does
+  not support look-around features such as negative lookbehind.
+
+- `prek run` now supports `--glob <PATTERN>` to run hooks on tracked files
+  matching a glob. It can be repeated or combined with `--files` and
+  `--directory`.
+
+- Hook priorities now support reusable aliases:
+
+    ```toml
+    [priorities]
+    checks = 10
+
+    [[repos]]
+    repo = "builtin"
+    hooks = [
+      { id = "check-json", priority = "checks" },
+      { id = "check-yaml", priority = "checks" },
+    ]
+    ```
+
+    This makes parallel scheduling easier to read and maintain.
+
+### Enhancements
+
+- Add `deny-pattern` and `require-pattern` builtin hooks ([#2359](https://github.com/j178/prek/pull/2359))
+- Support `--glob` patterns in `prek run` ([#2381](https://github.com/j178/prek/pull/2381))
+- Support reusable aliases for hook priorities ([#2331](https://github.com/j178/prek/pull/2331))
+- Implement `requirements-txt-fixer` as a builtin hook ([#2390](https://github.com/j178/prek/pull/2390))
+- Improve user-facing warnings and errors ([#2380](https://github.com/j178/prek/pull/2380))
+- Install Node hooks through git url ([#2394](https://github.com/j178/prek/pull/2394))
+
+### Performance
+
+- Reduce blocking-pool overhead in file hooks ([#2384](https://github.com/j178/prek/pull/2384))
+- Speed up mixed-line-ending scans with memchr2 ([#2391](https://github.com/j178/prek/pull/2391))
+
+### Bug fixes
+
+- Honor filenames in builtin hook entry and args ([#2389](https://github.com/j178/prek/pull/2389))
+- Match identify tags across filename parts ([#2399](https://github.com/j178/prek/pull/2399))
+- Preserve hook output order with a shared pipe ([#2385](https://github.com/j178/prek/pull/2385))
+- Preserve system download policy when applying metadata ([#2395](https://github.com/j178/prek/pull/2395))
+
+### Contributors
+
+- @j178
+- @chrisoro
+
+## 0.4.10
+
+Released on 2026-07-16.
+
+### Enhancements
+
+- Add PHP language support ([#2314](https://github.com/j178/prek/pull/2314))
+- Add freeze option to update settings ([#2323](https://github.com/j178/prek/pull/2323))
+- Add tag filters to update configuration ([#2354](https://github.com/j178/prek/pull/2354))
+- Identify 'mts' and 'cts' as TypeScript files ([#2209](https://github.com/j178/prek/pull/2209))
+- Publish Alpine Docker images ([#2352](https://github.com/j178/prek/pull/2352))
+- Support builtin and meta in try-repo ([#2350](https://github.com/j178/prek/pull/2350))
+
+### Bug fixes
+
+- Fix Python discovery order ([#2348](https://github.com/j178/prek/pull/2348))
+- Fix Windows progress rendering ([#2328](https://github.com/j178/prek/pull/2328))
+- Preserve configured repo values for updates ([#2324](https://github.com/j178/prek/pull/2324))
+- Scope synthetic `GIT_WORK_TREE` to git commands ([#2356](https://github.com/j178/prek/pull/2356))
+
+### Documentation
+
+- Expand common workflows guide ([#2351](https://github.com/j178/prek/pull/2351))
+
+### Contributors
+
+- @j178
+
 ## 0.4.9
 
 Released on 2026-07-11.
@@ -1147,7 +1888,7 @@ In this release:
 - Added a `prek cache size` subcommand so you can quickly see how much cache space prek is using. Thanks @MatthewMckee4!
 - Nested workspaces are easier to reason about: set `orphan: true` on a project to isolate it from parents so its files are processed only once.
 
-Want to show your project runs on prek? Add our README badge to your docs or repo homepage: [![prek](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/j178/prek/master/docs/assets/badge-v0.json)](https://github.com/j178/prek)
+Want to show your project runs on prek? Add our README badge to your docs or repo homepage: [![prek](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/j178/prek/main/docs/assets/badge-v0.json)](https://github.com/j178/prek)
 
 ### Enhancements
 
@@ -1217,7 +1958,7 @@ In this release, prek adds a new special repo type `repo: builtin` that lets you
 It basically gives you another way to use the existing built‑in fast path for pre‑commit‑hooks, but without needing to point to an external repo.
 Since prek doesn’t have to clone anything or set up a virtual environment, `repo: builtin` hooks work even in air‑gapped environments.
 
-For more details, see: https://prek.j178.dev/builtin/
+For more details, see: https://prek.j178.dev/built-in-hooks/
 
 ### Enhancements
 
@@ -1641,7 +2382,7 @@ This is a huge milestone release that introduces **Workspace Mode** — first‑
 It auto‑discovers nested projects, runs hooks in project scope, and provides flexible selectors to target specific projects and hooks.
 This makes `prek` a powerful tool for managing pre-commit hooks in complex repository structures.
 
-For more details, see [Workspace Mode](https://prek.j178.dev/workspace/). If you encounter any issues, please report them at [Issues](https://github.com/j178/prek/issues).
+For more details, see [Workspace Mode](https://prek.j178.dev/monorepos/). If you encounter any issues, please report them at [Issues](https://github.com/j178/prek/issues).
 
 **Note**: If you ran `prek install` in a repo before, you gonna need to run `prek install` again to replace the old git hook scripts for the workspace mode to work.
 
@@ -1750,7 +2491,7 @@ This is a huge milestone release that introduces **Workspace Mode** — first‑
 
 **Note**: If you ran `prek install` in a repo before, you gonna need to run `prek install` again to replace the old git hook scripts for the workspace mode to work.
 
-For more details, see [Workspace Mode](https://prek.j178.dev/workspace/). If you encounter any issues, please report them at [Issues](https://github.com/j178/prek/issues).
+For more details, see [Workspace Mode](https://prek.j178.dev/monorepos/). If you encounter any issues, please report them at [Issues](https://github.com/j178/prek/issues).
 
 Special thanks to @potiuk for all the help and feedback in designing and testing this feature!
 

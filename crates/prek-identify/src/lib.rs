@@ -242,6 +242,48 @@ pub enum Error {
 
 /// Identify tags for a file at the given path.
 pub fn tags_from_path(path: &Path) -> Result<TagSet, Error> {
+    tags_from_path_with(path, TagQuery::ALL)
+}
+
+/// The content checks needed to answer a set of type filters.
+///
+/// The default query uses only metadata and filename tags.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TagQuery {
+    shebang: bool,
+    text: bool,
+}
+
+impl TagQuery {
+    /// Request complete identification, including shebang and text/binary tags.
+    pub const ALL: Self = Self {
+        shebang: true,
+        text: true,
+    };
+
+    /// Request enough information to match filters referring to these tags.
+    pub fn from_tags(required: &TagSet) -> Self {
+        Self {
+            shebang: !required.is_disjoint(&tags::TAG_SET_INTERPRETER),
+            text: !required.is_disjoint(&tags::TAG_SET_TEXT_OR_BINARY),
+        }
+    }
+
+    /// Combine the information needed by two queries.
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            shebang: self.shebang || other.shebang,
+            text: self.text || other.text,
+        }
+    }
+}
+
+/// Identify the tags requested by `query`.
+///
+/// Requested tags have the same membership as in [`tags_from_path`]. The result may also include
+/// other tags discovered along the way. File metadata is always checked, even for an empty query.
+pub fn tags_from_path_with(path: &Path, query: TagQuery) -> Result<TagSet, Error> {
     let metadata = fs_err::symlink_metadata(path)?;
     if metadata.is_dir() {
         return Ok(tags::TAG_SET_DIRECTORY);
@@ -281,14 +323,14 @@ pub fn tags_from_path(path: &Path) -> Result<TagSet, Error> {
 
     let filename_tags = tags_from_filename(path);
     tags |= &filename_tags;
-    if executable {
+    if query.shebang && executable {
         if let Ok(shebang) = parse_shebang(path) {
             let interpreter_tags = tags_from_interpreter(shebang[0].as_str());
             tags |= &interpreter_tags;
         }
     }
 
-    if tags.is_disjoint(&tags::TAG_SET_TEXT_OR_BINARY) {
+    if query.text && tags.is_disjoint(&tags::TAG_SET_TEXT_OR_BINARY) {
         if is_text_file(path) {
             tags.insert(tags::TAG_TEXT);
         } else {
@@ -299,7 +341,10 @@ pub fn tags_from_path(path: &Path) -> Result<TagSet, Error> {
     Ok(tags)
 }
 
-fn tags_from_filename(filename: &Path) -> TagSet {
+/// Identify tags from a filename and its extension without accessing the filesystem.
+///
+/// This does not identify the file kind, executable permissions, shebang, or content.
+pub fn tags_from_filename(filename: &Path) -> TagSet {
     let extension_tags = tags_from_extension(filename);
     let Some(filename) = filename.file_name().and_then(|name| name.to_str()) else {
         return extension_tags;
@@ -315,12 +360,17 @@ fn tags_from_filename(filename: &Path) -> TagSet {
         return result;
     }
 
-    // Allow e.g. "Dockerfile.xenial" to match "Dockerfile", but only when
-    // the real extension is unknown.
+    for (name, tags) in tags::CASE_INSENSITIVE_NAMES {
+        if filename.eq_ignore_ascii_case(name) {
+            return *tags;
+        }
+    }
+
+    // Allow e.g. ".pylintrc" and "xenial.Dockerfile" to match their
+    // registered name parts, but only when the real extension is unknown.
     filename
         .split('.')
-        .next()
-        .and_then(|name| tags::NAMES.get(name))
+        .find_map(|name| tags::NAMES.get(name))
         .copied()
         .unwrap_or_default()
 }
@@ -370,6 +420,8 @@ fn tags_from_interpreter(interpreter: &str) -> TagSet {
 pub enum ShebangError {
     #[error("No shebang found")]
     NoShebang,
+    #[error("Shebang line is too long")]
+    TooLong,
     #[error("Shebang contains non-printable characters")]
     NonPrintableChars,
     #[error("Failed to parse shebang")]
@@ -437,13 +489,21 @@ fn parse_nix_shebang<R: BufRead>(reader: &mut R, mut cmd: Vec<String>) -> Vec<St
     cmd
 }
 
+const MAX_SHEBANG_LINE_LEN: usize = 1024;
+
 pub fn parse_shebang(path: &Path) -> Result<Vec<String>, ShebangError> {
     let file = fs_err::File::open(path)?;
     let mut reader = std::io::BufReader::new(file);
     let mut line = String::new();
-    reader.read_line(&mut line)?;
+    let len = reader
+        .by_ref()
+        .take(MAX_SHEBANG_LINE_LEN as u64)
+        .read_line(&mut line)?;
     if !line.starts_with("#!") {
         return Err(ShebangError::NoShebang);
+    }
+    if len == MAX_SHEBANG_LINE_LEN {
+        return Err(ShebangError::TooLong);
     }
 
     // Require only printable ASCII
@@ -597,7 +657,7 @@ mod tests {
         assert_tagset(&tags, &["toml", "text"]);
 
         let tags = super::tags_from_filename(Path::new("Pipfile.lock"));
-        assert_tagset(&tags, &["json", "text"]);
+        assert_tagset(&tags, &["json", "pipfile-lock", "text"]);
 
         let tags = super::tags_from_filename(Path::new("file.pdf"));
         assert_tagset(&tags, &["pdf", "binary"]);
@@ -618,6 +678,55 @@ mod tests {
         assert_tagset(&tags, &["text", "tiltfile"]);
     }
 
+    /// Just matches whole filenames regardless of case, including hidden files, and uses
+    /// the `.just` extension for modules.
+    #[test]
+    fn tags_from_justfiles() {
+        for name in ["JuStFiLe", "tools/.JUSTFILE", "tools/build.just"] {
+            let tags = super::tags_from_filename(Path::new(name));
+            assert_tagset(&tags, &["just", "text"]);
+        }
+
+        for name in ["justfile.bak", "other.justfile"] {
+            assert!(super::tags_from_filename(Path::new(name)).is_empty());
+        }
+    }
+
+    /// Requested tags must agree with full identification even when names and contents disagree.
+    #[test]
+    fn tag_queries_match_full_identification() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        for (name, content) in [
+            ("plain", "plain text\n"),
+            ("binary", "\0binary\n"),
+            ("tool", "#!/usr/bin/env python3\nprint('hello')\n"),
+            ("script.txt", "#!/bin/sh\n\0\n"),
+            ("script.json", "#!/usr/bin/env python3\n{}\n"),
+        ] {
+            let path = dir.path().join(name);
+            fs_err::write(&path, content)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+            }
+
+            let full = super::tags_from_path(&path)?;
+            for tag in tags::ALL_TAGS {
+                let required = TagSet::from_tags([tag]);
+                let query = super::TagQuery::from_tags(&required);
+                let partial = super::tags_from_path_with(&path, query)?;
+                assert_eq!(
+                    required.is_subset(&partial),
+                    required.is_subset(&full),
+                    "{tag} for {}",
+                    path.display(),
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn tags_from_filename_prefers_known_extension_over_name_prefix() {
         let tags = super::tags_from_filename(Path::new("makefile.png"));
@@ -630,6 +739,20 @@ mod tests {
         let tags = super::tags_from_filename(Path::new("Dockerfile.xenial"));
 
         assert_tagset(&tags, &["dockerfile", "text"]);
+    }
+
+    #[test]
+    fn tags_from_filename_falls_back_to_later_name_part_for_unknown_extension() {
+        let tags = super::tags_from_filename(Path::new("xenial.Dockerfile"));
+
+        assert_tagset(&tags, &["dockerfile", "text"]);
+    }
+
+    #[test]
+    fn tags_from_filename_falls_back_to_name_after_leading_dot() {
+        let tags = super::tags_from_filename(Path::new(".pylintrc"));
+
+        assert_tagset(&tags, &["ini", "pylintrc", "text"]);
     }
 
     #[test]

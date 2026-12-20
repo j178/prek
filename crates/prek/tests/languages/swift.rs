@@ -1,20 +1,10 @@
-use assert_fs::fixture::{FileWriteStr, PathChild, PathCreateDir};
-use prek_consts::PRE_COMMIT_HOOKS_YAML;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
-
-use crate::common::{TestContext, cmd_snapshot, git_cmd};
+use crate::common::{TestEnv, cmd_snapshot};
 
 /// Test that a local Swift hook with a system command works.
 #[test]
 fn local_hook_system_command() {
-    if !EnvVars.is_set(EnvVars::CI) {
-        return;
-    }
-
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
@@ -25,11 +15,10 @@ fn local_hook_system_command() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "#});
+    "#})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -46,13 +35,8 @@ fn local_hook_system_command() {
 /// Test that `language_version` is rejected for Swift.
 #[test]
 fn language_version_rejected() {
-    if !EnvVars.is_set(EnvVars::CI) {
-        return;
-    }
-
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -63,11 +47,10 @@ fn language_version_rejected() {
                 language_version: '6.0'
                 always_run: true
                 pass_filenames: false
-    "});
+    "})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 2
     ----- stdout -----
@@ -82,14 +65,8 @@ fn language_version_rejected() {
 /// Test that health check works after install.
 #[test]
 fn health_check() {
-    if !EnvVars.is_set(EnvVars::CI) {
-        return;
-    }
-
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
@@ -100,12 +77,11 @@ fn health_check() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "#});
-
-    context.git_add(".");
+    "#})
+        .init_git();
 
     // First run - installs
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -119,7 +95,7 @@ fn health_check() {
     ");
 
     // Second run - health check
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -135,68 +111,52 @@ fn health_check() {
 
 /// Test that a Swift Package.swift is built and the executable is available.
 #[test]
-fn local_package_build() -> anyhow::Result<()> {
-    if !EnvVars.is_set(EnvVars::CI) {
-        return Ok(());
-    }
-
-    let swift_hook = TestContext::new();
-    swift_hook.init_project();
-
-    // Create a minimal Swift package
-    swift_hook
-        .work_dir()
-        .child("Package.swift")
-        .write_str(indoc::indoc! {r#"
-        // swift-tools-version:6.0
-        import PackageDescription
-
-        let package = Package(
-            name: "prek-swift-test",
-            targets: [
-                .executableTarget(name: "prek-swift-test", path: "Sources")
-            ]
+fn local_package_build() {
+    let context = TestEnv::new().init_git();
+    let hook_repo = context
+        .create_hook_repo(
+            "swift-hook",
+            indoc::indoc! {r"
+                - id: swift-package-test
+                  name: swift-package-test
+                  entry: prek-swift-test
+                  language: swift
+            "},
         )
-    "#})?;
-    swift_hook.work_dir().child("Sources").create_dir_all()?;
-    swift_hook
-        .work_dir()
-        .child("Sources/main.swift")
-        .write_str(indoc::indoc! {r#"
-        print("Hello from Swift package!")
-    "#})?;
-    swift_hook
-        .work_dir()
-        .child(PRE_COMMIT_HOOKS_YAML)
-        .write_str(indoc::indoc! {r"
-        - id: swift-package-test
-          name: swift-package-test
-          entry: prek-swift-test
-          language: swift
-    "})?;
-    swift_hook.git_add(".");
-    swift_hook.git_commit("Initial commit");
-    git_cmd(swift_hook.work_dir())
-        .args(["tag", "v1.0", "-m", "v1.0"])
-        .output()?;
+        .with_file(
+            "Package.swift",
+            indoc::indoc! {r#"
+                // swift-tools-version:6.0
+                import PackageDescription
 
-    let context = TestContext::new();
-    context.init_project();
-
-    let hook_url = swift_hook.work_dir().to_str().unwrap();
-    context.write_pre_commit_config(&indoc::formatdoc! {r"
+                let package = Package(
+                    name: "prek-swift-test",
+                    targets: [
+                        .executableTarget(name: "prek-swift-test", path: "Sources")
+                    ]
+                )
+            "#},
+        )
+        .with_file(
+            "Sources/main.swift",
+            indoc::indoc! {r#"
+                print("Hello from Swift package!")
+            "#},
+        )
+        .build();
+    context.write_config(indoc::formatdoc! {r"
         repos:
-          - repo: {hook_url}
-            rev: v1.0
+          - repo: {hook_repo}
+            rev: v1.0.0
             hooks:
               - id: swift-package-test
                 verbose: true
                 always_run: true
                 pass_filenames: false
-    ", hook_url = hook_url});
-    context.git_add(".");
+    "});
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -208,6 +168,4 @@ fn local_package_build() -> anyhow::Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }

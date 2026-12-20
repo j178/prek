@@ -11,6 +11,19 @@ This page documents the configuration keys that `prek` understands.
 
 This file stores user-level `prek` settings and does not define project hooks.
 
+### Global `hide_status`
+
+Default hook report filtering for `prek run`, installed Git hooks, and `prek try-repo`:
+
+```toml
+hide_status = ["passed", "skipped"]
+```
+
+The default is an empty list, which shows all reports. CLI options override project
+[`hide_status`](#hide_status), which overrides this user-level default. Each source
+replaces the entire list. Set `hide_status = []` in a project to show all reports,
+or use `--no-hide-status` for a single run.
+
 ### Global `update`
 
 User-level defaults for [`prek update`](cli.md#prek-update):
@@ -43,9 +56,9 @@ The cooldown age is computed from the tag creation timestamp for annotated tags,
 
     If the current `rev` is newer than the latest cooldown-eligible tag, [`prek update`](cli.md#prek-update) keeps the current `rev` instead of downgrading it.
 
-!!! note "Compatibility alias"
+## Extension keys (`x-`)
 
-    The legacy `auto_update` key is still accepted as an alias for `update`.
+Any key starting with `x-` (a lowercase `x` followed by a hyphen) is silently ignored by `prek` at any level of the configuration. This supports custom metadata without triggering unexpected key warnings.
 
 ## Top-level keys
 
@@ -61,6 +74,24 @@ Each entry is one of:
 - `repo: builtin` for `prek`'s built-in fast hooks
 
 See [Repo entries](#repo-entries).
+
+### `priorities`
+
+!!! note "prek-only"
+
+    Priority aliases are a `prek` extension and do not exist in upstream `pre-commit`.
+
+An optional mapping that declares configuration-local aliases for non-negative integer priorities.
+A hook can use one of these aliases in its [`priority`](#priority) field instead of repeating the
+integer.
+
+- Type: mapping from string to non-negative integer
+- Default: empty mapping
+- Scope: the current project configuration only
+- Aliases: non-empty, case-sensitive strings without whitespace
+
+Different aliases may map to the same integer. Unused declarations are allowed. Referencing an
+alias that is not declared in the current configuration is an error.
 
 <a id="top-level-files"></a>
 
@@ -229,9 +260,38 @@ Stop the run after the first failing hook.
 
 This is a global default; individual hooks can also set `fail_fast`.
 
+### `hide_status`
+
+!!! note "prek-only"
+
+    Hook report filtering is a prek extension.
+
+Hide hook reports with the specified final statuses, including their output.
+
+- Type: list of `"passed"`, `"failed"`, or `"skipped"`
+- Default: the [user-level setting](#global-hide_status), or an empty list
+
+=== "prek.toml"
+
+    ```toml
+    hide_status = ["passed", "skipped"]
+    ```
+
+=== ".pre-commit-config.yaml"
+
+    ```yaml
+    hide_status: [passed, skipped]
+    ```
+
+`--hide-status` replaces the configured list. Use `hide_status = []` or
+`--no-hide-status` to show all reports.
+
+In workspace mode, this setting applies only to the current project.
+Filtering does not change hook execution or exit codes.
+
 ### `default_language_version`
 
-Map a language name to the default [`language_version`](#language_version) used by hooks of that language.
+Map a language name to the default [`language_version`](#language_version) used by hooks of that language. Each value can be a request string or an options map.
 
 - Type: map
 - Default: none (hooks fall back to `language_version: default`)
@@ -242,7 +302,7 @@ Example:
 
     ```toml
     default_language_version.python = "3.12"
-    default_language_version.node = "20"
+    default_language_version.node = { request = "20", preference = "only-managed" }
     ```
 
 === ".pre-commit-config.yaml"
@@ -250,10 +310,15 @@ Example:
     ```yaml
     default_language_version:
       python: "3.12"
-      node: "20"
+      node:
+        request: "20"
+        preference: only-managed
     ```
 
 `prek` treats [`language_version`](#language_version) as a version request (often a semver-like selector) and may install toolchains automatically. See [Difference from pre-commit](../diff.md).
+
+Defaults are applied field by field. For example, a hook can override only the
+`request` while retaining the default `preference` for its language.
 
 ### `default_stages`
 
@@ -286,7 +351,7 @@ See [Supported Git Hook Stages](#supported-git-hook-stages) for what each value 
 
     `default_env` is a `prek` extension and may not be recognized by upstream `pre-commit`.
 
-Runtime environment variables to apply to every hook in this config.
+Environment variables to apply when `prek` creates hook environments and runs hooks in this config.
 If a hook sets the same variable in [`env`](#prek-only-env), the hook-level value wins.
 
 - Type: map of string to string
@@ -384,10 +449,6 @@ CLI filters have the highest precedence. `--include-tag` and `--exclude-tag` rep
 
 In workspace mode, `update` is scoped to the project config file that defines it and is not inherited by nested projects. Sub-projects use their own `update`, then the user-level global config, then built-in defaults. Repositories shared by multiple projects are fetched once but evaluated with each project's cooldown, freeze, and tag-filter settings.
 
-!!! note "Compatibility alias"
-
-    The legacy `auto_update` key is still accepted as an alias for `update`.
-
 ### `minimum_prek_version`
 
 <a id="prek-only-minimum-prek-version-config"></a>
@@ -456,7 +517,7 @@ Example:
           - id: ruff
     ```
 
-See [Workspace Mode - File Processing Behavior](../workspace.md#file-processing-behavior) for details.
+See [Orphan projects](workspace.md#orphan-projects) for details.
 
 ## Repo entries
 
@@ -488,8 +549,9 @@ In most configs this is a git URL.
 
 The revision to use for the remote repository.
 
-Use a tag or commit SHA for repeatable results.
-If you use a moving target (like a branch name), runs may change over time.
+Use a full commit SHA when an immutable Git pin is required. Version tags are
+readable and conventional for releases, but a repository maintainer can move a
+tag. Branch names are moving targets, so runs may change over time.
 
 #### `hooks`
 
@@ -522,7 +584,7 @@ Example:
 
 Notes:
 
-- For reproducibility, prefer immutable pins (tags or commit SHAs).
+- For reproducibility, prefer a versioned release tag or an immutable commit SHA.
 - [`prek update`](cli.md#prek-update) can help update [`rev`](#rev) values.
 
 ### `repo: local`
@@ -641,7 +703,8 @@ Example:
           - id: check-yaml
     ```
 
-For the list of available built-in hooks and the “automatic fast path” behavior, see [Built-in Fast Hooks](../builtin.md).
+For available hooks and their arguments, see [Built-in Hooks](built-in-hooks.md). For setup
+examples and automatic fast-path behavior, see [Built-in Hooks](../built-in-hooks.md).
 
 ## Hook entries
 
@@ -700,6 +763,21 @@ Stages with no repository file input do not have candidate filenames for
 | `pre-rebase` | Before a rebase starts. | No repository file input. |
 | `prepare-commit-msg` | Before the commit message editor opens or before the commit message is finalized. | Git's commit message file, not repository file paths. |
 
+### Pre-push
+
+!!! warning "Only the first ref is checked, using the current working tree"
+
+    When a push updates multiple branches or tags, `prek` runs hooks only for the
+    first ref with commits to check. Later refs are not checked.
+
+    `prek` does not check out that ref or verify that it matches the current
+    checkout. Hooks that read files may therefore check the wrong contents or
+    miss files that are absent from the working tree, even for a single-ref push.
+
+    For file checks on a specific commit, use a clean checkout of that commit.
+    Hooks that inspect Git objects using the supplied refs, such as commit
+    signature checks, can run correctly regardless of the current checkout.
+
 ## Common hook options
 
 These keys can appear on hooks (remote/local/builtin/meta), subject to the restrictions above.
@@ -735,6 +813,10 @@ The command line to execute for the hook.
 - Required for `repo: local` hooks.
 - Optional override for remote hooks.
 - Not allowed for `repo: meta` and `repo: builtin`.
+
+The repository type, language, and optional `shell` setting determine how this
+value is interpreted. See [Hook entry resolution](../internals.md#hook-entry-resolution)
+for the command, path, and working-directory rules.
 
 If [`pass_filenames`](#pass_filenames) is `true`, `prek` appends matching filenames to this command when running.
 
@@ -824,7 +906,7 @@ How `prek` should run the hook (and whether it should create a managed environme
 
 Common values include `system`, `python`, `node`, `php`, `rust`, `golang`, `ruby`, and `docker`.
 
-See [Language Support](../languages.md) for per-language behavior, supported values, and [`language_version`](#language_version) details.
+See [Language Support](language-support.md) for per-language behavior, supported values, and [`language_version`](#language_version) details.
 
 !!! note "Language name aliases"
 
@@ -841,7 +923,9 @@ If set, you can run the hook via either [`prek run <id>`](cli.md#prek-run) or [`
 
 ### `args`
 
-Extra arguments appended to the hook’s `entry`.
+Extra arguments appended to the hook’s `entry`. prek expands `{config_dir}` and
+`{hook_repo}` in each configured argument for all hooks.
+See [Hook path placeholders](../internals.md#hook-path-placeholders).
 
 - Type: list of strings
 
@@ -869,27 +953,33 @@ Example:
 
     `env` is a `prek` extension and may not be recognized by upstream `pre-commit`.
 
-Extra runtime environment variables for the hook process.
+Extra environment variables for hook environment creation and the hook process.
 
 - Type: map of string to string
 
 Values override the existing process environment (including variables such as `PATH`).
-They are applied when the hook runs, not when `prek` installs or prepares the hook environment.
+They are applied to commands that create the hook environment and when the hook runs.
 
-!!! note "Runtime only"
+!!! note "Creation time"
 
-    `env` cannot be used to control hook installation or environment preparation.
-    Keeping it runtime-only means the installed hook environment does not depend on
-    ambient variables from the invoking shell. If those variables affected
-    installation, changing one of them would imply that `prek` may need to
-    recreate the hook environment.
+    When a matching hook environment already exists, `prek` reuses it without applying
+    these variables to installation again. Changing `env` does not recreate or select a
+    different environment. The new values affect installation the next time the environment
+    is created for another reason. If multiple hooks share an environment, only the `env` of
+    the hook that creates it affects installation.
+
+Language backends may override or remove variables they manage to preserve hook environment
+isolation.
+This applies to subprocesses started by a backend. `env` is not treated as configuration for
+download logic implemented directly inside `prek`.
 
 For remote hooks, `env` may also be set by the hook author in
 `.pre-commit-hooks.yaml`. Values from the project configuration are merged with
 manifest values and override duplicate keys.
 Values set directly on a hook override matching [`default_env`](#default_env) values.
 
-For `docker` / `docker_image` hooks, these variables are passed into the container rather than being applied to the container runtime command.
+When running `docker` / `docker_image` hooks, these variables are passed into the container rather
+than being applied to the container runtime command.
 
 Example:
 
@@ -1062,6 +1152,74 @@ If you need to match a path pattern that doesn’t align with a hook’s default
             files: \.(yaml|yml|myext)$
     ```
 
+### `include_deleted`
+
+!!! note "prek-only"
+
+    `include_deleted` is a `prek` extension.
+
+Include deleted paths when running hooks on staged changes or a commit range.
+
+- Type: boolean
+- Default: `false`
+
+Deleted paths pass through the same global and hook-level `files` / `exclude`
+filters as existing files.
+
+!!! note "Type tags for deleted files"
+
+    Type tags are inferred from the filename and Git's recorded file mode.
+    For example, a deleted regular `.rs` file still matches `types: [rust]`,
+    and a deleted symbolic link matches `types: [symlink]`.
+
+    Tags that require reading the deleted file, such as a language identified
+    only by its shebang, are unavailable. Unavailable tags neither satisfy
+    `types` / `types_or` nor match `exclude_types`.
+
+This is useful for project-wide checks that can fail after a file is deleted:
+
+=== "prek.toml"
+
+    ```toml
+    [[repos]]
+    repo = "local"
+    hooks = [
+      {
+        id = "cargo-clippy",
+        name = "cargo clippy",
+        language = "system",
+        entry = "cargo clippy --all-targets --all-features -- -D warnings",
+        types = ["rust"],
+        include_deleted = true,
+        pass_filenames = false,
+      },
+    ]
+    ```
+
+=== ".pre-commit-config.yaml"
+
+    ```yaml
+    repos:
+      - repo: local
+        hooks:
+          - id: cargo-clippy
+            name: cargo clippy
+            language: system
+            entry: cargo clippy --all-targets --all-features -- -D warnings
+            types: [rust]
+            include_deleted: true
+            pass_filenames: false
+    ```
+
+When [`pass_filenames`](#pass_filenames) is enabled, matching deleted paths are
+also passed to the hook. The hook must be able to handle paths that no longer
+exist. Renames include the old path as a deletion as well as the new path.
+
+`--all-files`, `--files`, `--directory`, and `--glob` retain their usual file
+selection and do not add deleted paths. Stages without file input, such as
+`post-merge`, still require [`always_run: true`](#always_run).
+Deleted-file matching during merge conflict resolution is not yet supported.
+
 ### `always_run`
 
 Run the hook even when no files match.
@@ -1125,8 +1283,16 @@ Tag a hook with user-defined run groups.
 - Type: list of strings
 - Default: `[]`
 
-Groups are arbitrary labels used by [`prek run --group <group>`](cli.md#prek-run--group) and [`prek run --no-group <group>`](cli.md#prek-run--no-group).
-Group names cannot be empty or contain whitespace.
+Groups are arbitrary labels used by [`prek run --group <group>`](cli.md#prek-run--group),
+[`prek run --require-group <group>`](cli.md#prek-run--require-group), and
+[`prek run --no-group <group>`](cli.md#prek-run--no-group).
+Group names cannot be empty, contain whitespace, or start with `@`. Names that
+start with `@` are reserved for special selectors:
+
+- `@ungrouped` matches hooks whose effective `groups` list is empty.
+
+This selector works with `--group`, `--require-group`, and `--no-group`. It is a
+virtual membership and cannot be added to a hook's `groups` list.
 
 `groups` is a project configuration field. If it appears in a remote
 `.pre-commit-hooks.yaml` manifest, `prek` ignores it.
@@ -1181,6 +1347,18 @@ Run only the `ci` group:
 prek run --all-files --group ci
 ```
 
+Run the `ci` group together with ungrouped hooks:
+
+```bash
+prek run --all-files --group ci --group @ungrouped
+```
+
+Run only hooks belonging to both `lint` and `ci`:
+
+```bash
+prek run --all-files --require-group lint --require-group ci
+```
+
 Run everything except formatters:
 
 ```bash
@@ -1189,13 +1367,32 @@ prek run --all-files --no-group format
 
 If a hook matches both `--group` and `--no-group`, `--no-group` wins.
 
-When `--group` or `--no-group` is used without `--stage`, group filtering is
-not constrained by hook stage. `prek run` collects normal file input for the
-manual command and runs every matching hook that can use that input. Hooks
-configured only for `commit-msg` and/or `prepare-commit-msg` require Git's
-message file argument, so they are ignored unless run in the corresponding
-hook stage. If every matching hook is ignored this way, `prek run` warns and
-fails.
+Repeated `--group` values use union semantics, while repeated
+`--require-group` values use intersection semantics. When combined, a hook must
+match at least one `--group`, every `--require-group`, and no `--no-group`.
+
+For example, consider these hook groups:
+
+| Hook | Groups |
+| -- | -- |
+| `ty` | `lint-only`, `fast`, `local` |
+| `ruff-format` | `format`, `fast`, `local` |
+| `mypy` | `lint-only`, `slow`, `ci` |
+| `black` | `format`, `slow`, `ci` |
+
+```bash
+prek run --all-files --require-group fast --group format --group lint-only
+```
+
+This represents `fast AND (format OR lint-only)`, so it selects exactly `ty`
+and `ruff-format`. Reordering the options does not change the selection.
+
+When any group selector is used without `--stage`, group filtering is not
+constrained by hook stage. `prek run` collects normal file input for the manual
+command and runs every matching hook that can use that input. Hooks configured
+only for `commit-msg` and/or `prepare-commit-msg` require Git's message file
+argument, so they are ignored unless run in the corresponding hook stage. If
+every matching hook is ignored this way, `prek run` warns and fails.
 
 ### `require_serial`
 
@@ -1206,6 +1403,39 @@ Force a hook to run without parallel batches (one in-flight process for that hoo
 
 This is useful for tools that use global caches/locks or otherwise can’t handle concurrent execution.
 
+### `stage_fixed`
+
+Set `stage_fixed = true` on a formatter to include its fixes in the current
+commit without running `git add` and `git commit` again. It defaults to
+`false` and is only read from the project's hook configuration.
+
+!!! note "prek-only"
+
+    Upstream `pre-commit` does not support `stage_fixed`.
+
+```toml
+[[repos]]
+repo = "builtin"
+hooks = [{ id = "end-of-file-fixer", stage_fixed = true }]
+```
+
+If the hook makes eligible changes and exits nonzero, prek runs it once more.
+The second run must pass without further edits. Builtins that can confirm a fix
+skip this second run; those that need verification check without writing again.
+If a later hook fails, the commit stops but the accepted fixes stay staged.
+
+Only the installed Git `pre-commit` hook can stage fixes. Manual runs, commits
+completing an in-progress merge, and commits with a temporary index (such as
+`git commit --only -- path` or `git commit -a`) keep the usual review behavior.
+Partially staged files are supported: prek sets aside your unstaged edits and
+restores them afterward. If restoration conflicts, it reverts the fixes and
+stops the commit.
+
+Each opted-in hook runs alone within its project and can stage fixes only to
+its matching staged files. Projects at the same depth can still run in parallel.
+If the project has tracked unstaged edits when the hook starts, for example
+from an earlier hook, its fixes stay in the worktree for review.
+
 ### `priority`
 
 <a id="prek-only-priority"></a>
@@ -1214,22 +1444,36 @@ This is useful for tools that use global caches/locks or otherwise can’t handl
 
     `priority` controls `prek`'s scheduler and does not exist in upstream `pre-commit`.
 
-Each hook can set an explicit `priority` (a non-negative integer) that controls when it runs and with which hooks it may execute in parallel.
+Each hook can set an explicit `priority` that controls when it runs and with which hooks it may
+execute in parallel. The value may be either a non-negative integer or a [priority
+alias](#priorities) declared by the current configuration.
 
 Scope:
 
 - `priority` is evaluated **within a single configuration file** and is compared across **all hooks in that file**, even if they appear under different `repos:` entries.
 - `priority` does **not** coordinate across different config files. In workspace mode, each project’s config file is scheduled independently.
+- Numeric priorities and aliases can be mixed. Aliases resolve to their declared integer before scheduling.
 
 Hooks run in ascending priority order: **lower `priority` values run earlier**. Hooks that share the same `priority` value run concurrently, subject to `PREK_CONCURRENT_HOOKS`.
+During a commit, a hook that can [stage its fixes](#stage_fixed) runs alone
+within its project even if other hooks share its priority. Other hooks in that
+group can still run together before or after it.
 
-When `priority` is omitted, `prek` assigns an implicit value based on hook order to preserve sequential behavior.
+When `priority` is omitted, `prek` assigns an implicit value based on hook order.
+
+As an internal optimization, prek may automatically run read-only hooks in parallel,
+but this behavior is not guaranteed and must not be relied on.
 
 Example:
 
 === "prek.toml"
 
     ```toml
+    [priorities]
+    format = 0
+    checks = 10
+    tests = 20
+
     [[repos]]
     repo = "local"
     hooks = [
@@ -1239,7 +1483,7 @@ Example:
         language = "system",
         entry = "python3 -m ruff format",
         always_run = true,
-        priority = 0,
+        priority = "format",
       },
       {
         id = "lint",
@@ -1247,7 +1491,7 @@ Example:
         language = "system",
         entry = "python3 -m ruff check",
         always_run = true,
-        priority = 10,
+        priority = "checks",
       },
       {
         id = "tests",
@@ -1255,7 +1499,7 @@ Example:
         language = "system",
         entry = "just test",
         always_run = true,
-        priority = 20,
+        priority = "tests",
       },
     ]
     ```
@@ -1263,6 +1507,11 @@ Example:
 === ".pre-commit-config.yaml"
 
     ```yaml
+    priorities:
+      format: 0
+      checks: 10
+      tests: 20
+
     repos:
       - repo: local
         hooks:
@@ -1271,38 +1520,42 @@ Example:
             language: system
             entry: python3 -m ruff format
             always_run: true
-            priority: 0
+            priority: format
 
           - id: lint
             name: Lint
             language: system
             entry: python3 -m ruff check
             always_run: true
-            priority: 10
+            priority: checks
 
           - id: tests
             name: Tests
             language: system
             entry: just test
             always_run: true
-            priority: 20
+            priority: tests
     ```
 
 !!! danger "Parallel hooks modifying files"
 
-    If two hooks run in the same priority group and both mutate the same files (or depend on shared state), results are undefined.
+    If two hooks run concurrently and both mutate the same files (or depend on shared state), results are undefined.
     Use separate priorities to avoid overlap.
 
 !!! note "Hooks modifying files without a non-zero exit code"
 
-    If a hook modifies files without emitting a non-zero exit code (e.g. `ruff format`), the priority group as a whole will fail.
-    It is not possible for prek to attribute the failure to a specific hook in the group which modified files.
-    Use separate priorities for clearer failure attribution.
+    By default, a hook that modifies files (e.g. `ruff format`) fails even if it exits zero. If several hooks ran together, prek reports the modification for the whole group because it cannot tell which hook wrote the files.
+    Use separate priorities for clearer failure attribution, or enable [`stage_fixed`](#stage_fixed) on a formatter to accept its fixes during a commit.
 
 !!! note "`require_serial` is different"
 
     [`require_serial`](#require_serial) set to `true` prevents concurrent batches of the *same hook*.
     It does not prevent other hooks from running alongside it; use a unique `priority` if you need exclusivity.
+
+!!! note "Priority aliases are not hook groups"
+
+    Priority aliases control scheduling. [`groups`](#groups) select which hooks run and have no
+    ordering or concurrency meaning.
 
 ### `fail_fast`
 
@@ -1311,7 +1564,7 @@ Hook-level fail-fast behavior.
 - Type: boolean
 - Default: `false`
 
-If `true`, a failure in this hook stops the run immediately.
+If `true`, a failure in this hook stops the run.
 
 ### `verbose`
 
@@ -1323,20 +1576,22 @@ Print hook output even when the hook succeeds.
 ### `log_file`
 
 Write hook output to a file when the hook fails (and also when `verbose: true`).
+Relative paths are resolved from the directory containing the configuration file.
 
 - Type: string path
 
 ### `description`
 
-Free-form description shown in listings / metadata.
+Free-form description shown in listings / metadata. Its first line is also included in failure and
+verbose run details.
 
 - Type: string
 
 ### `language_version`
 
-Choose the language/toolchain version request for this hook.
+Choose the language/toolchain version request and source preference for this hook.
 
-- Type: string
+- Type: string or map
 - Default: `default`
 
 If not set, `prek` may use [`default_language_version`](#default_language_version) for the hook’s language.
@@ -1348,14 +1603,32 @@ If not set, `prek` may use [`default_language_version`](#default_language_versio
     Special values:
 
     - `default`: use the language’s default resolution logic.
-    - `system`: require a system-installed toolchain (no downloads).
+    - `system`: do not download a new toolchain. A compatible toolchain already managed by prek may still be reused, and project metadata can further constrain the required version.
+
+    The map form accepts these fields:
+
+    - `request`: the same version request accepted by the string form. It defaults to `default`.
+    - `preference`: controls which toolchain sources prek searches and in what order. It defaults to `managed`.
+
+    `preference` accepts:
+
+    - `only-managed`: use an existing prek-managed toolchain, or download one.
+    - `managed`: prefer an existing prek-managed toolchain, then search outside prek's managed store, then download one.
+    - `system`: prefer a toolchain outside prek's managed store, then try an existing prek-managed toolchain, then download one.
+    - `only-system`: only search outside prek's managed store and never download a toolchain.
+
+    A “system” toolchain is any toolchain discovered outside prek's managed store,
+    including one installed by an operating-system package manager or version manager.
+
+    The preference affects toolchain selection when a hook environment must be
+    created. It does not affect reuse of an existing compatible hook environment.
 
     Language-specific behavior:
 
     - Python: passed to the Python resolver (for example `python3` or `python3.12`). May trigger toolchain download.
     - Node: passed to the Node resolver (for example `20`, `18.19.0`). May trigger toolchain download.
     - Go: uses Go version strings such as `1.22.1` (downloaded if missing).
-    - Rust: supports rustup toolchains such as `stable`, `beta`, `nightly`, or versioned toolchains.
+    - Rust: supports `stable`, `beta`, `nightly`, or version constraints for both system and rustup toolchains.
     - Other languages: parsed as a semver request and matched against the installed toolchain version.
 
     Examples:
@@ -1365,7 +1638,7 @@ If not set, `prek` may use [`default_language_version`](#default_language_versio
         ```toml
         hooks = [
           { id = "ruff", language = "python", language_version = "3.12" },
-          { id = "eslint", language = "node", language_version = "20" },
+          { id = "eslint", language = "node", language_version = { request = "20", preference = "only-managed" } },
           { id = "cargo-fmt", language = "rust", language_version = "stable" },
           { id = "my-tool", language = "system", language_version = "system" },
         ]
@@ -1381,7 +1654,9 @@ If not set, `prek` may use [`default_language_version`](#default_language_versio
 
           - id: eslint
             language: node
-            language_version: "20"
+            language_version:
+              request: "20"
+              preference: only-managed
 
           - id: cargo-fmt
             language: rust

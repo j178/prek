@@ -5,20 +5,21 @@ use std::str::FromStr;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
-use itertools::Itertools;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use serde::Deserialize;
 use target_lexicon::{Architecture, HOST, OperatingSystem};
 use tracing::{debug, trace, warn};
 
-use crate::archive;
 use crate::checksum::Sha256Digest;
 use crate::fs::LockedFile;
 use crate::git;
-use crate::http::{REQWEST_CLIENT, download_artifact};
+use crate::http::{download_artifact, reqwest_client};
 use crate::languages::golang::GoRequest;
 use crate::languages::golang::golang::bin_dir;
 use crate::languages::golang::version::GoVersion;
+use crate::languages::version::{
+    ToolchainPolicy, ToolchainSource, find_system_executables, installed_version_dirs,
+};
 use crate::process::Cmd;
 use crate::store::Store;
 
@@ -37,7 +38,7 @@ impl Display for GoResult {
 
 /// Override the Go binary name for testing.
 static GO_BINARY_NAME: LazyLock<String> = LazyLock::new(|| {
-    if let Ok(name) = EnvVars.var(EnvVars::PREK_INTERNAL__GO_BINARY_NAME) {
+    if let Ok(name) = EnvVars::PREK_INTERNAL__GO_BINARY_NAME.str() {
         name
     } else {
         "go".to_string()
@@ -119,24 +120,25 @@ impl GoInstaller {
         &self,
         store: &Store,
         request: &GoRequest,
-        allows_download: bool,
+        policy: ToolchainPolicy,
     ) -> Result<GoResult> {
         fs_err::tokio::create_dir_all(&self.root).await?;
 
         let _lock = LockedFile::acquire(self.root.join(".lock"), "go").await?;
 
-        if let Ok(go) = self.find_installed(request) {
-            trace!(%go, "Found installed go");
-            return Ok(go);
+        for &source in policy.search_order() {
+            let result = match source {
+                ToolchainSource::Managed => self.find_installed(request).ok(),
+                ToolchainSource::System => self.find_system_go(request).await?,
+            };
+            if let Some(result) = result {
+                trace!(%result, ?source, "Found go");
+                return Ok(result);
+            }
         }
 
-        if let Some(go) = self.find_system_go(request).await? {
-            trace!(%go, "Using system go");
-            return Ok(go);
-        }
-
-        if !allows_download {
-            anyhow::bail!("No suitable system Go version found and downloads are disabled");
+        if !policy.allows_download() {
+            anyhow::bail!("No suitable Go version found for toolchain policy: {policy}");
         }
 
         let resolved_version = self
@@ -149,37 +151,18 @@ impl GoInstaller {
     }
 
     fn find_installed(&self, request: &GoRequest) -> Result<GoResult> {
-        let mut installed = fs_err::read_dir(&self.root)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| match entry {
-                Ok(entry) => Some(entry),
-                Err(e) => {
-                    warn!(?e, "Failed to read entry");
-                    None
-                }
-            })
-            .filter(|entry| entry.file_type().is_ok_and(|f| f.is_dir()))
-            .filter_map(|entry| {
-                let dir_name = entry.file_name();
-                let version = GoVersion::from_str(&dir_name.to_string_lossy()).ok()?;
-                Some((version, entry.path()))
-            })
-            .sorted_unstable_by(|(a, _), (b, _)| a.cmp(b))
-            .rev();
-
-        installed
-            .find_map(|(version, path)| {
-                if request.matches(&version) {
-                    trace!(%version, "Found matching installed go");
-                    Some(GoResult::from_dir(&path, version))
-                } else {
+        let (version, path) = installed_version_dirs::<GoVersion>(&self.root)
+            .filter(|(version, _)| {
+                let matches = request.matches(version);
+                if !matches {
                     trace!(%version, "Installed go does not match request");
-                    None
                 }
+                matches
             })
-            .context("No installed go version matches the request")
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .context("No installed go version matches the request")?;
+        trace!(%version, "Found matching installed go");
+        Ok(GoResult::from_dir(&path, version))
     }
 
     async fn resolve_version(&self, req: &GoRequest) -> Result<GoVersion> {
@@ -198,8 +181,8 @@ impl GoInstaller {
                 let tag = tag.strip_prefix("refs/tags/go")?;
                 GoVersion::from_str(tag).ok()
             })
-            .sorted_unstable_by(|a, b| b.cmp(a))
-            .find(|version| req.matches(version))
+            .filter(|version| req.matches(version))
+            .max_by(|a, b| a.cmp(b))
             .with_context(|| format!("Version `{req}` not found on remote"))?;
         Ok(version)
     }
@@ -238,24 +221,23 @@ impl GoInstaller {
         })
         .await
         .context("Failed to download go")?;
-        let extracted = archive::extract_archive(download.path())
-            .await
-            .context("Failed to extract go")?;
+
+        let extracted = download.extract().await.context("Failed to extract go")?;
+
         if target.exists() {
             debug!(target = %target.display(), "Removing existing go");
             fs_err::tokio::remove_dir_all(&target).await?;
         }
 
-        debug!(?extracted, target = %target.display(), "Moving go to target");
-        // TODO: retry on Windows
-        fs_err::tokio::rename(&extracted, &target).await?;
+        debug!(extracted = ?extracted.path(), target = %target.display(), "Moving go to target");
+        crate::fs::rename_with_retry(extracted.path(), &target).await?;
 
         Ok(GoResult::from_dir(&target, version.clone()))
     }
 
     async fn fetch_checksum(version: &str, filename: &str) -> Result<Option<Sha256Digest>> {
         let url = "https://go.dev/dl/?mode=json&include=all";
-        let response = REQWEST_CLIENT
+        let response = reqwest_client()?
             .get(url)
             .send()
             .await
@@ -274,7 +256,7 @@ impl GoInstaller {
     }
 
     async fn find_system_go(&self, go_request: &GoRequest) -> Result<Option<GoResult>> {
-        let go_paths = match which::which_all(&*GO_BINARY_NAME) {
+        let go_paths = match find_system_executables(&*GO_BINARY_NAME, &self.root) {
             Ok(paths) => paths,
             Err(e) => {
                 debug!("No go executables found in PATH: {}", e);

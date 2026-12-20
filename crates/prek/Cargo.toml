@@ -14,9 +14,11 @@ license = { workspace = true }
 default = ["docker"]
 # Adds self-update functionality. This feature is only enabled for prek built binarys
 # and should be left unselected when building prek for package managers.
-self-update = ["dep:axoupdater"]
+self-update = ["dep:prek-update"]
 # Enable the profiler for benchmarking
 profiler = ["dep:pprof", "pprof/flamegraph"]
+# Enable tests that depend on the CI environment
+ci = []
 # Enable docker related tests in integration tests
 docker = []
 # Enable generation of JSON schema
@@ -25,44 +27,43 @@ schemars = ["dep:schemars", "prek-identify/schemars"]
 [dependencies]
 prek-consts = { workspace = true }
 prek-identify = { workspace = true, features = ["serde"] }
+prek-ignore = { workspace = true }
+prek-json = { workspace = true }
+prek-update = { workspace = true, optional = true }
 
 aho-corasick = { workspace = true }
 annotate-snippets = { workspace = true }
 anstream = { workspace = true }
+anstyle-parse = { workspace = true }
 anstyle-query = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-async-compression = { workspace = true }
-async_zip = { workspace = true }
-axoupdater = { workspace = true, optional = true }
 bstr = { workspace = true }
-cargo_metadata = { workspace = true }
 clap = { workspace = true }
 clap_complete = { workspace = true }
+clap_complete_nushell = { workspace = true }
 console = { workspace = true }
 ctrlc = { workspace = true }
 dunce = { workspace = true }
 etcetera = { workspace = true }
 fancy-regex = { workspace = true }
 fastrand = { workspace = true }
+flate2 = { workspace = true }
 fs-err = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 http = { workspace = true }
-ignore = { workspace = true }
 indicatif = { workspace = true }
 indoc = { workspace = true }
 itertools = { workspace = true }
-json5 = { workspace = true }
 globset = { workspace = true }
-# Enable static linking for liblzma
-# This is required for the `xz` feature in `async-compression`
-liblzma = { workspace = true }
-mea = { workspace = true }
+granit-parser = { workspace = true }
+asyncband = { workspace = true }
 memchr = { workspace = true }
 owo-colors = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true }
+rayon = { workspace = true }
 aws-lc-rs = { workspace = true }
 rustc-hash = { workspace = true }
 same-file = { workspace = true }
@@ -71,30 +72,30 @@ seahash = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_stacker = { workspace = true }
 serde-saphyr = { workspace = true }
 shlex = { workspace = true }
-similar = { workspace = true }
+simdutf8 = { workspace = true }
+ssl-certs = { workspace = true }
 strum = { workspace = true }
+tar = { workspace = true }
 target-lexicon = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
-tokio-tar = { workspace = true }
 tokio-util = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 unicode-width = { workspace = true }
+url = { workspace = true }
 walkdir = { workspace = true }
 webpki-root-certs = { workspace = true }
 which = { workspace = true }
 xml = { workspace = true }
+zip = { workspace = true }
 
 [target."cfg(unix)".dependencies]
-prek-pty = { workspace = true }
-
 libc = { workspace = true }
 pprof = { workspace = true, optional = true }
 rustix = { workspace = true }
@@ -126,9 +127,6 @@ pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.zip"
 [package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
 pkg-fmt = "zip"
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.zip"
-
-[package.metadata.cargo-shear]
-ignored = ["liblzma"]
 
 [lints]
 workspace = true

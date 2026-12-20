@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::fmt::Write;
 use std::fmt::{Display, Formatter};
 use std::ops::AddAssign;
@@ -16,11 +15,9 @@ use crate::cli::ExitStatus;
 use crate::cli::cache_size::{dir_size_bytes, human_readable_bytes};
 use crate::cli::run::InstallCache;
 use crate::config::{self, Error as ConfigError, Repo as ConfigRepo, load_config};
-use crate::hook::{
-    HOOK_MARKER, HookEnvRequirement, HookSpec, InstallInfo, Repo as HookRepo, RepoIdentityRef,
-};
+use crate::hook::{HookEnvRequirement, HookSpec, InstallInfo, Repo as HookRepo};
 use crate::printer::Printer;
-use crate::store::{CacheBucket, REPO_MARKER, Store, ToolBucket};
+use crate::store::{CacheBucket, ExclusiveStore, RepoMarker, Store, StoreWriteGuard, ToolBucket};
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 enum RemovalKind {
@@ -143,18 +140,39 @@ impl AddAssign<&Removal> for RemovalSummary {
     }
 }
 
+pub(crate) enum GcMode<'a> {
+    DryRun(StoreWriteGuard<'a>),
+    Remove(ExclusiveStore),
+}
+
+impl GcMode<'_> {
+    pub(crate) fn store(&self) -> &Store {
+        match self {
+            Self::DryRun(store) => store,
+            Self::Remove(store) => store,
+        }
+    }
+}
+
 pub(crate) async fn cache_gc(
-    store: &Store,
-    dry_run: bool,
+    mode: GcMode<'_>,
     verbose: bool,
     printer: Printer,
 ) -> Result<ExitStatus> {
-    let _lock = store.lock_async().await?;
-
+    let store = mode.store();
     let tracked_configs = store.tracked_configs()?;
+    let dry_run = matches!(mode, GcMode::DryRun(_));
+    // `prek update` saves Git history in `updates/` without registering the
+    // project's config. Clean up that history even when `tracked_configs` is empty.
+    let update_caches = sweep_dir_by_name(
+        RemovalKind::CacheEntries,
+        &store.updates_dir(),
+        &FxHashSet::default(),
+        dry_run,
+        verbose,
+    )?;
     if tracked_configs.is_empty() {
-        writeln!(printer.stdout(), "{}", "Nothing to clean".bold())?;
-        return Ok(ExitStatus::Success);
+        return report_removals(&[&update_caches], dry_run, verbose, printer);
     }
 
     let mut kept_configs: FxHashSet<&Path> = FxHashSet::default();
@@ -196,14 +214,7 @@ pub(crate) async fn cache_gc(
         // We do this via config parsing (no clone), so GC won't keep repos for missing configs.
         for repo in &config.repos {
             if let ConfigRepo::Remote(remote) = repo {
-                let key = store
-                    .repo_path(remote)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .map(str::to_string);
-                if let Some(key) = key {
-                    used_repo_keys.insert(key);
-                }
+                used_repo_keys.insert(Store::repo_key(remote.source(), &remote.rev));
             }
         }
     }
@@ -237,9 +248,11 @@ pub(crate) async fn cache_gc(
     }
 
     // Update tracking file to drop configs that no longer exist.
-    if !dry_run && kept_configs.len() != tracked_configs.len() {
+    if let GcMode::Remove(exclusive) = &mode
+        && kept_configs.len() != tracked_configs.len()
+    {
         let kept_configs = kept_configs.into_iter().map(Path::to_path_buf).collect();
-        store.update_tracked_configs(&kept_configs)?;
+        exclusive.update_tracked_configs(&kept_configs)?;
     }
 
     // Sweep repos/<hash>
@@ -280,7 +293,7 @@ pub(crate) async fn cache_gc(
     // Sweep cache/<bucket>
     let cache_root = store.cache_dir();
     let used_cache_names: FxHashSet<String> = used_cache.iter().map(ToString::to_string).collect();
-    let removed_cache = sweep_dir_by_name(
+    let mut removed_cache = sweep_dir_by_name(
         RemovalKind::CacheEntries,
         &cache_root,
         &used_cache_names,
@@ -288,20 +301,38 @@ pub(crate) async fn cache_gc(
         verbose,
     )?;
 
-    // Seep scratch/, as it is only temporary data.
+    removed_cache += update_caches;
+
     if !dry_run {
         let _ = fs_err::remove_dir_all(store.scratch_path());
     }
     // Keep recent recovery patches, but clear out stale ones that are unlikely to be useful.
     let removed_patches = sweep_stale_patch_files(&store.patches_dir(), dry_run, verbose)?;
 
-    let mut removed = RemovalSummary::default();
-    removed += &removed_repos;
-    removed += &removed_hooks;
-    removed += &removed_tools;
-    removed += &removed_cache;
-    removed += &removed_patches;
+    report_removals(
+        &[
+            &removed_repos,
+            &removed_hooks,
+            &removed_tools,
+            &removed_cache,
+            &removed_patches,
+        ],
+        dry_run,
+        verbose,
+        printer,
+    )
+}
 
+fn report_removals(
+    removals: &[&Removal],
+    dry_run: bool,
+    verbose: bool,
+    printer: Printer,
+) -> Result<ExitStatus> {
+    let mut removed = RemovalSummary::default();
+    for &removal in removals {
+        removed += removal;
+    }
     let removed_total_bytes = removed.total_bytes();
     let (removed_bytes, removed_unit) = human_readable_bytes(removed_total_bytes);
 
@@ -317,11 +348,9 @@ pub(crate) async fn cache_gc(
         )?;
 
         if verbose {
-            print_removed_details(printer, verb, &removed_repos)?;
-            print_removed_details(printer, verb, &removed_hooks)?;
-            print_removed_details(printer, verb, &removed_tools)?;
-            print_removed_details(printer, verb, &removed_cache)?;
-            print_removed_details(printer, verb, &removed_patches)?;
+            for removal in removals {
+                print_removed_details(printer, verb, removal)?;
+            }
         }
     }
 
@@ -367,16 +396,12 @@ fn hook_env_requirements_from_config(
     for repo_config in &config.repos {
         match repo_config {
             ConfigRepo::Remote(repo_config) => {
-                let repo_path = store.repo_path(repo_config);
+                let repo_path = store.repo_path(repo_config.source(), &repo_config.rev);
                 if !repo_path.is_dir() {
                     continue;
                 }
 
-                let repo = match HookRepo::remote(
-                    repo_config.source().to_string(),
-                    repo_config.rev.clone(),
-                    repo_path,
-                ) {
+                let repo = match HookRepo::remote(repo_config.key(), repo_path) {
                     Ok(repo) => repo,
                     Err(err) => {
                         warn!(repo = %repo_config.repo(), %err, "Failed to load repo manifest, skipping");
@@ -384,21 +409,16 @@ fn hook_env_requirements_from_config(
                     }
                 };
 
-                let remote_repo = RepoIdentityRef::new(repo_config.source(), &repo_config.rev);
-
                 for hook_config in &repo_config.hooks {
-                    let Some(manifest_hook) = repo.get_hook(&hook_config.id) else {
+                    let Some(hook_spec) = repo.hook_spec(hook_config) else {
                         continue;
                     };
 
-                    let mut hook_spec = manifest_hook.clone();
-                    hook_spec.apply_remote_hook_overrides(hook_config);
-
-                    match HookEnvRequirement::from_hook_spec(config, hook_spec, Some(remote_repo)) {
+                    match HookEnvRequirement::from_hook_spec(config, hook_spec, repo.identity()) {
                         Ok(Some(requirement)) => requirements.push(requirement),
                         Ok(None) => {}
                         Err(err) => {
-                            warn!(hook = %hook_config.id, repo = %remote_repo, %err, "Failed to compute hook environment requirement, skipping");
+                            warn!(hook = %hook_config.id, %repo, %err, "Failed to compute hook environment requirement, skipping");
                         }
                     }
                 }
@@ -586,20 +606,21 @@ fn sweep_dir_by_name(
         let entry_bytes = dir_size_bytes(&path);
 
         let item = if collect_names {
-            let repo_marker = (kind == RemovalKind::Repos)
-                .then(|| read_repo_marker(&path))
-                .flatten();
-            let hook_marker = (kind == RemovalKind::HookEnvs)
-                .then(|| read_hook_marker(&path))
-                .flatten();
-
             let mut item = RemovalItem::new(name.to_string(), path.to_string_lossy().into_owned());
-
-            if let Some(label) = label_for_entry(kind, repo_marker.as_ref(), hook_marker.as_ref()) {
-                item.label = label;
+            match kind {
+                RemovalKind::Repos => {
+                    if let Some(repo) = RepoMarker::read(&path) {
+                        item.label = format!("{}@{}", repo.repo, repo.rev);
+                    }
+                }
+                RemovalKind::HookEnvs => {
+                    if let Some(info) = InstallInfo::read(&path) {
+                        item.label = format!("{} env", info.language.as_ref());
+                        item.lines = hook_detail_lines(&info);
+                    }
+                }
+                _ => {}
             }
-
-            item.lines = detail_lines_for_entry(kind, repo_marker.as_ref(), hook_marker.as_ref());
             Some(item)
         } else {
             None
@@ -707,71 +728,29 @@ fn sweep_stale_patch_files(root: &Path, dry_run: bool, collect_names: bool) -> R
     Ok(removal)
 }
 
-fn label_for_entry(
-    kind: RemovalKind,
-    repo_marker: Option<&RepoMarker>,
-    hook_marker: Option<&InstallInfo>,
-) -> Option<String> {
-    match kind {
-        RemovalKind::Repos => repo_marker.map(|repo| format!("{}@{}", repo.repo, repo.rev)),
-        RemovalKind::HookEnvs => hook_marker.map(|info| {
-            // Keep this short; more info goes in detail lines.
-            format!("{} env", info.language.as_ref())
-        }),
-        _ => None,
-    }
-}
-
-fn detail_lines_for_entry(
-    kind: RemovalKind,
-    _repo_marker: Option<&RepoMarker>,
-    hook_marker: Option<&InstallInfo>,
-) -> Vec<String> {
+fn hook_detail_lines(info: &InstallInfo) -> Vec<String> {
     const MAX_VALUE_CHARS: usize = 140;
 
-    match kind {
-        RemovalKind::Repos => vec![],
-        RemovalKind::HookEnvs if let Some(info) = hook_marker => {
-            let mut lines = Vec::new();
-            lines.push(format!(
-                "{}: {} ({})",
-                "language".dimmed().bold(),
-                info.language.as_ref(),
-                info.language_version
-            ));
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "{}: {} ({})",
+        "language".dimmed().bold(),
+        info.language.as_ref(),
+        info.language_version
+    ));
 
-            let (repo_dep, deps) = marker_repo_and_dependencies(info);
-            if let Some(repo_dep) = repo_dep {
-                lines.push(format!(
-                    "{}: {}",
-                    "repo".dimmed().bold(),
-                    truncate_end(&repo_dep, MAX_VALUE_CHARS)
-                ));
-            }
-            if !deps.is_empty() {
-                let deps_str = format_dependency_list(&deps, 6, MAX_VALUE_CHARS);
-                lines.push(format!("{}: {deps_str}", "deps".dimmed().bold()));
-            }
-            lines
-        }
-        _ => Vec::new(),
+    if let Some(repo) = info.repo() {
+        lines.push(format!(
+            "{}: {}",
+            "repo".dimmed().bold(),
+            truncate_end(&repo.to_string(), MAX_VALUE_CHARS)
+        ));
     }
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct RepoMarker {
-    repo: String,
-    rev: String,
-}
-
-fn read_repo_marker(root: &Path) -> Option<RepoMarker> {
-    let content = fs_err::read_to_string(root.join(REPO_MARKER)).ok()?;
-    serde_json::from_str(&content).ok()
-}
-
-fn read_hook_marker(root: &Path) -> Option<InstallInfo> {
-    let content = fs_err::read_to_string(root.join(HOOK_MARKER)).ok()?;
-    serde_json::from_str(&content).ok()
+    if !info.dependencies.is_empty() {
+        let deps_str = format_dependency_list(&info.dependencies, 6, MAX_VALUE_CHARS);
+        lines.push(format!("{}: {deps_str}", "deps".dimmed().bold()));
+    }
+    lines
 }
 
 fn truncate_end(s: &str, max_chars: usize) -> String {
@@ -784,42 +763,6 @@ fn truncate_end(s: &str, max_chars: usize) -> String {
         .collect::<String>();
     out.push('…');
     out
-}
-
-fn split_repo_dependency(deps: &[String]) -> (Option<String>, Vec<String>) {
-    // Legacy markers stored the remote repo identity as a `repo@rev` dependency.
-    // Prefer URL-like values to avoid accidentally treating PEP508 deps as repo identifiers.
-    let mut repo_dep: Option<String> = None;
-    let mut rest = Vec::new();
-
-    for dep in deps {
-        if repo_dep.is_none()
-            && dep.contains('@')
-            && (dep.contains("://")
-                || dep.starts_with('/')
-                || dep.starts_with("..")
-                || dep.starts_with('.'))
-        {
-            repo_dep = Some(dep.clone());
-        } else {
-            rest.push(dep.clone());
-        }
-    }
-
-    rest.sort_unstable();
-    (repo_dep, rest)
-}
-
-fn marker_repo_and_dependencies(info: &InstallInfo) -> (Option<String>, Cow<'_, [String]>) {
-    if info.schema_version() == 0 {
-        let (repo, dependencies) = split_repo_dependency(&info.dependencies);
-        (repo, Cow::Owned(dependencies))
-    } else {
-        (
-            info.repo().map(|repo| repo.to_string()),
-            Cow::Borrowed(&info.dependencies),
-        )
-    }
 }
 
 fn format_dependency_list(deps: &[String], max_items: usize, max_chars: usize) -> String {
@@ -857,58 +800,6 @@ mod tests {
         // 3 unicode scalar values.
         assert_eq!(truncate_end("ééé", 3), "ééé");
         assert_eq!(truncate_end("ééé", 2), "é…");
-    }
-
-    #[test]
-    fn split_repo_dependency_prefers_url_like_repo_at_rev() {
-        let deps = vec![
-            "requests==2.32.0".to_string(),
-            "black==24.1.0".to_string(),
-            "https://github.com/pre-commit/pre-commit-hooks@v1.0.0".to_string(),
-        ];
-
-        let (repo_dep, rest) = split_repo_dependency(&deps);
-
-        assert_eq!(
-            repo_dep.as_deref(),
-            Some("https://github.com/pre-commit/pre-commit-hooks@v1.0.0")
-        );
-        assert_eq!(rest, vec!["black==24.1.0", "requests==2.32.0"]);
-    }
-
-    #[test]
-    fn split_repo_dependency_returns_none_when_no_repo_like_dep() {
-        let deps = vec!["requests==2.32.0".to_string(), "black==24.1.0".to_string()];
-
-        let (repo_dep, rest) = split_repo_dependency(&deps);
-        assert!(repo_dep.is_none());
-        assert_eq!(rest, vec!["black==24.1.0", "requests==2.32.0"]);
-    }
-
-    #[test]
-    fn marker_repo_and_dependencies_uses_structured_repo() {
-        let info: InstallInfo = serde_json::from_value(serde_json::json!({
-            "schema_version": 1,
-            "language": "python",
-            "language_version": "3.12.0",
-            "repo": {
-                "url": "https://example.com/repo",
-                "rev": "v1.0.0",
-            },
-            "dependencies": ["https://example.com/dependency@v2.0.0"],
-            "env_path": "/tmp/hook-env",
-            "toolchain": "/usr/bin/python3",
-            "extra": {},
-        }))
-        .expect("deserialize install info");
-
-        let (repo, dependencies) = marker_repo_and_dependencies(&info);
-
-        assert_eq!(repo.as_deref(), Some("https://example.com/repo@v1.0.0"));
-        assert_eq!(
-            dependencies.as_ref(),
-            &["https://example.com/dependency@v2.0.0".to_string()]
-        );
     }
 
     #[test]

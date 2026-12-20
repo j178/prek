@@ -1,10 +1,10 @@
 [build-system]
-requires = ["maturin>=1.0,<2.0"]
+requires = ["maturin>=1.16.0,<2.0"]
 build-backend = "maturin"
 
 [project]
 name = "prek"
-version = "0.4.9"
+version = "0.6.1"
 description = "A fast Git hook manager written in Rust, designed as a drop-in alternative to pre-commit, reimagined."
 authors = [{ name = "j178", email = "hi@j178.dev" }]
 requires-python = ">=3.8"
@@ -23,17 +23,20 @@ classifiers = [
 
 [project.urls]
 Repository = "https://github.com/j178/prek"
-Changelog = "https://github.com/j178/prek/blob/master/CHANGELOG.md"
+Changelog = "https://github.com/j178/prek/blob/main/CHANGELOG.md"
 Releases = "https://github.com/j178/prek/releases"
 Homepage = "https://prek.j178.dev/"
 
 [dependency-groups]
 dev = ["rooster"]
-docs = ["llmstxt-standalone>=0.2.0", "zensical>=0.0.24"]
-docker = ["cargo-zigbuild>=0.19.8"]
+docs = [
+  "mike",
+  "zensical>=0.1.6",
+]
 
 [tool.uv.sources]
 rooster = { git = "https://github.com/j178/rooster", rev = "c1901e113611dbe4c2c30917a4d4d392e6d0c679" }
+mike = { git = "https://github.com/squidfunk/mike.git", rev = "2d4ad799442f4592db8ad53b179bfb33db8c69ac" }
 
 [tool.uv.dependency-groups]
 dev = { requires-python = ">=3.12" }
@@ -44,6 +47,7 @@ bindings = "bin"
 manifest-path = "crates/prek/Cargo.toml"
 strip = true
 python-source = "python"
+include = ["prek/py.typed"]
 
 [tool.rooster]
 version-format = "cargo"

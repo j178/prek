@@ -1,4 +1,3 @@
-#![warn(dead_code)]
 #![warn(clippy::missing_errors_doc)]
 #![warn(clippy::missing_panics_doc)]
 #![warn(clippy::must_use_candidate)]

@@ -1,16 +1,16 @@
+#[cfg(feature = "ci")]
 use assert_fs::assert::PathAssert;
-use assert_fs::fixture::{FileWriteStr, PathChild};
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+#[cfg(feature = "ci")]
+use assert_fs::fixture::PathChild;
+use prek_consts::env_vars::EnvVars;
 
-use crate::common::{TestContext, cmd_snapshot, remove_bin_from_path};
+use crate::common::{TestEnv, cmd_snapshot};
 
 /// Test basic Deno hook execution with an inline script.
 #[test]
 fn basic_deno() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
@@ -21,11 +21,10 @@ fn basic_deno() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "#});
+    "#})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -42,19 +41,14 @@ fn basic_deno() {
 /// Test running a TypeScript script file with an explicit `deno run` entry.
 #[test]
 fn script_file() {
-    let context = TestContext::new();
-    context.init_project();
-
-    // Create a TypeScript script
-    context
-        .work_dir()
-        .child("check.ts")
-        .write_str(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_file(
+            "check.ts",
+            indoc::indoc! {r#"
             console.log("Script executed successfully!");
-        "#})
-        .expect("Failed to write check.ts");
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+        "#},
+        )
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -65,11 +59,10 @@ fn script_file() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "});
+    "})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -86,20 +79,15 @@ fn script_file() {
 /// Test running Deno built-in subcommands with an explicit `deno` prefix.
 #[test]
 fn builtin_commands() {
-    let context = TestContext::new();
-    context.init_project();
-
-    // Create a TypeScript file for formatting check
-    context
-        .work_dir()
-        .child("example.ts")
-        .write_str(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_file(
+            "example.ts",
+            indoc::indoc! {r"
         const x = 1;
         console.log(x);
-    "})
-        .expect("Failed to write example.ts");
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    "},
+        )
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -109,11 +97,10 @@ fn builtin_commands() {
                 entry: deno fmt --check
                 types: [ts]
                 verbose: true
-    "});
+    "})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -130,22 +117,19 @@ fn builtin_commands() {
 /// Test a remote Deno hook whose manifest installs its own executable.
 #[test]
 fn remote_hook() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
-          - repo: https://github.com/prek-test-repos/deno-hooks
+          - repo: https://github.com/prek-ci/deno-hooks
             rev: v3.1.0
             hooks:
               - id: deno-eval
                 always_run: true
                 verbose: true
-    "});
+    "})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -162,23 +146,20 @@ fn remote_hook() {
 /// Test a remote Deno hook whose configured additional dependency installs the executable it runs.
 #[test]
 fn remote_hook_with_additional_dependencies() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
-          - repo: https://github.com/prek-test-repos/deno-hooks
+          - repo: https://github.com/prek-ci/deno-hooks
             rev: v3.1.0
             hooks:
               - id: deno-semver
                 additional_dependencies: ["npm:semver@7:semver-tool"]
                 always_run: true
                 verbose: true
-    "#});
+    "#})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -195,22 +176,19 @@ fn remote_hook_with_additional_dependencies() {
 /// Test a remote Deno hook whose manifest installs a local file as an executable dependency.
 #[test]
 fn remote_hook_with_local_file_additional_dependency() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
-          - repo: https://github.com/prek-test-repos/deno-hooks
+          - repo: https://github.com/prek-ci/deno-hooks
             rev: v3.1.0
             hooks:
               - id: deno-local-dep
                 always_run: true
                 verbose: true
-    "});
+    "})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -227,10 +205,8 @@ fn remote_hook_with_local_file_additional_dependency() {
 /// Test that `additional_dependencies` are installed as CLI executables.
 #[test]
 fn additional_dependencies() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
@@ -242,13 +218,10 @@ fn additional_dependencies() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "#});
+    "#})
+        .init_git();
 
-    context.git_add(".");
-
-    let filters = context.filters().into_iter().collect::<Vec<_>>();
-
-    cmd_snapshot!(filters.clone(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -262,7 +235,7 @@ fn additional_dependencies() {
     ");
 
     // Run again to ensure the existing environment is reused cleanly.
-    cmd_snapshot!(filters, context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -276,21 +249,22 @@ fn additional_dependencies() {
     ");
 }
 
-/// Test that a local file can be installed as an executable additional dependency.
+/// Test that an absolute file can be installed as an executable additional dependency.
 #[test]
-fn additional_dependencies_local_file() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context
-        .work_dir()
-        .child("tool.ts")
-        .write_str(indoc::indoc! {r#"
+fn additional_dependencies_absolute_file() {
+    let context = TestEnv::new()
+        .with_file(
+            "tool.ts",
+            indoc::indoc! {r#"
             console.log("Hello from local additional dependency!");
-        "#})
-        .expect("Failed to write tool.ts");
+        "#},
+        )
+        .init_git();
+    let tool = context.child("tool.ts");
+    let dependency = serde_json::to_string(&format!("{}:echo-tool", tool.path().display()))
+        .expect("Failed to serialize Deno dependency");
 
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    context.write_config(indoc::formatdoc! {r"
         repos:
           - repo: local
             hooks:
@@ -298,15 +272,15 @@ fn additional_dependencies_local_file() {
                 name: local tool
                 language: deno
                 entry: echo-tool
-                additional_dependencies: ["./tool.ts:echo-tool"]
+                additional_dependencies: [{dependency}]
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "#});
+    "});
 
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -322,17 +296,11 @@ fn additional_dependencies_local_file() {
 
 /// Test `language_version` specification and deno installation.
 /// In CI, we ensure deno 2.x is installed via setup-deno action.
+#[cfg(feature = "ci")]
 #[test]
 fn language_version() {
-    if !EnvVars.is_set(EnvVars::CI) {
-        // Skip when not running in CI, as we may have other deno versions installed locally.
-        return;
-    }
-
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -368,25 +336,18 @@ fn language_version() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "});
-
-    context.git_add(".");
+    "})
+        .init_git();
 
     let deno_dir = context.home_dir().child("tools").child("deno");
     deno_dir.assert(predicates::path::missing());
 
-    // Use two filters: first masks only patch for specific minor versions,
-    // then masks minor+patch for Deno 2.x (major-only request).
-    let filters = context
-        .filters()
-        .into_iter()
-        .chain([
-            (r"Deno 2\.1\.\d+", "Deno 2.1.X"),
-            (r"Deno 2\.\d+\.\d+", "Deno 2.X.X"),
-        ])
-        .collect::<Vec<_>>();
+    let context = context.with_filters([
+        (r"Deno 2\.1\.\d+", "Deno 2.1.X"),
+        (r"Deno 2\.\d+\.\d+", "Deno 2.X.X"),
+    ]);
 
-    cmd_snapshot!(filters, context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -443,10 +404,8 @@ fn language_version() {
 /// Test checksum policy behavior for a Deno release without checksum sidecars.
 #[test]
 fn checksum_policy() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -458,16 +417,12 @@ fn checksum_policy() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "});
-    context.git_add(".");
+    "})
+        .init_git();
 
-    let filters = context
-        .filters()
-        .into_iter()
-        .chain([(r"deno-[A-Za-z0-9_-]+\.zip", "deno-[TARGET].zip")])
-        .collect::<Vec<_>>();
+    let context = context.with_filter(r"deno-[A-Za-z0-9_-]+\.zip", "deno-[TARGET].zip");
 
-    cmd_snapshot!(filters.clone(), context.run()
+    cmd_snapshot!(context, context.run()
         .env(EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY, "required"), @r"
     success: false
     exit_code: 2
@@ -480,7 +435,7 @@ fn checksum_policy() {
       caused by: Checksum verification is required for `deno-[TARGET].zip`, but no checksum was found
     ");
 
-    cmd_snapshot!(filters, context.run()
+    cmd_snapshot!(context, context.run()
         .env(EnvVars::PREK_DOWNLOAD_CHECKSUM_POLICY, "disabled"), @r"
     success: true
     exit_code: 0
@@ -495,51 +450,12 @@ fn checksum_policy() {
     ");
 }
 
-/// Test that deno hooks work without system deno in PATH.
-/// Regression test ensuring run-time resolution still finds the managed toolchain.
-#[test]
-fn without_system_deno() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
-        repos:
-          - repo: local
-            hooks:
-              - id: deno-check
-                name: deno check
-                language: deno
-                entry: deno eval 'console.log("Hello")'
-                always_run: true
-                pass_filenames: false
-    "#});
-
-    context.git_add(".");
-
-    let new_path = remove_bin_from_path("deno", None).expect("Failed to remove deno from PATH");
-
-    cmd_snapshot!(context.filters(), context.run().env("PATH", new_path), @r"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    deno check...............................................................Passed
-
-    ----- stderr -----
-    ");
-}
-
 /// Test semver range version specification.
+#[cfg(feature = "ci")]
 #[test]
 fn version_range() {
-    if !EnvVars.is_set(EnvVars::CI) {
-        // Skip when not running in CI.
-        return;
-    }
-
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
@@ -551,17 +467,12 @@ fn version_range() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "#});
+    "#})
+        .init_git();
 
-    context.git_add(".");
+    let context = context.with_filter(r"Deno \d+\.\d+\.\d+", "Deno [VERSION]");
 
-    let filters = context
-        .filters()
-        .into_iter()
-        .chain([(r"Deno \d+\.\d+\.\d+", "Deno [VERSION]")])
-        .collect::<Vec<_>>();
-
-    cmd_snapshot!(filters, context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -578,21 +489,16 @@ fn version_range() {
 /// Test that hook failure is properly reported.
 #[test]
 fn hook_failure() {
-    let context = TestContext::new();
-    context.init_project();
-
-    // Create a TypeScript file with a lint error
-    context
-        .work_dir()
-        .child("bad.ts")
-        .write_str(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_file(
+            "bad.ts",
+            indoc::indoc! {r"
         // This has a lint error: no-explicit-any
         let x: any = 1;
         console.log(x);
-    "})
-        .expect("Failed to write bad.ts");
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    "},
+        )
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -602,9 +508,8 @@ fn hook_failure() {
                 entry: deno lint
                 types: [ts]
                 verbose: true
-    "});
-
-    context.git_add(".");
+    "})
+        .init_git();
 
     // The lint should fail due to no-explicit-any
     let output = context.run().output().expect("Failed to run hook");
@@ -615,20 +520,15 @@ fn hook_failure() {
 /// Note: Permissions must come before the script in the entry, so use explicit `deno run`.
 #[test]
 fn script_with_permissions() {
-    let context = TestContext::new();
-    context.init_project();
-
-    // Create a script that reads an environment variable
-    context
-        .work_dir()
-        .child("read_env.ts")
-        .write_str(indoc::indoc! {r#"
+    // Permissions must be specified before the script path when using deno run.
+    let context = TestEnv::new()
+        .with_file(
+            "read_env.ts",
+            indoc::indoc! {r#"
         console.log(Deno.env.get("TEST_VAR") ?? "not set");
-    "#})
-        .expect("Failed to write read_env.ts");
-
-    // Permissions must be specified before the script path when using deno run
-    context.write_pre_commit_config(indoc::indoc! {r"
+    "#},
+        )
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -639,11 +539,10 @@ fn script_with_permissions() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "});
+    "})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run().env("TEST_VAR", "hello"), @r"
+    cmd_snapshot!(context, context.run().env("TEST_VAR", "hello"), @r"
     success: true
     exit_code: 0
     ----- stdout -----

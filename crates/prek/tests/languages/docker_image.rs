@@ -1,23 +1,22 @@
 use anyhow::Result;
 use assert_cmd::Command;
-use assert_fs::fixture::{FileWriteStr, PathChild, PathCreateDir};
 use prek_consts::env_vars::EnvVars;
 use prek_consts::prepend_paths;
 
-use crate::common::{TestContext, cmd_snapshot, make_executable};
+use crate::common::{TestEnv, cmd_snapshot};
 
 #[test]
-fn docker_image() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    let cwd = context.work_dir();
+fn docker_image() {
     // Test suite from https://github.com/super-linter/super-linter/tree/main/test/linters/gitleaks/bad
-    cwd.child("gitleaks_bad_01.txt")
-        .write_str(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_file(
+            "gitleaks_bad_01.txt",
+            indoc::indoc! {r"
         aws_access_key_id = AROA47DSWDEZA3RQASWB
         aws_secret_access_key = wQwdsZDiWg4UA5ngO0OSI2TkM4kkYxF6d2S1aYWM
-    "})?;
+    "},
+        )
+        .init_git();
 
     // Use fully qualified image name for Podman/Docker compatibility
     Command::new("docker")
@@ -25,25 +24,21 @@ fn docker_image() -> Result<()> {
         .assert()
         .success();
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    // Gitleaks writes findings to stdout and its banner/status logs to stderr.
+    // Suppress the latter because Docker does not guarantee their relative order.
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
               - id: gitleaks-docker
                 name: Detect hardcoded secrets
                 language: docker_image
-                entry: docker.io/zricethezav/gitleaks:v8.21.2 git --pre-commit --redact --staged --verbose
+                entry: docker.io/zricethezav/gitleaks:v8.21.2 git --pre-commit --redact --staged --verbose --no-banner --log-level=error
                 pass_filenames: false
     "});
-    context.git_add(".");
+    context.git().add(".");
 
-    let filters = context
-        .filters()
-        .into_iter()
-        .chain([(r"\d\d?:\d\d(AM|PM)", "[TIME]")])
-        .collect::<Vec<_>>();
-
-    cmd_snapshot!(filters, context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -67,43 +62,25 @@ fn docker_image() -> Result<()> {
       Line:        2
       Fingerprint: gitleaks_bad_01.txt:generic-api-key:2
 
-
-          ○
-          │╲
-          │ ○
-          ○ ░
-          ░    gitleaks
-
-      [TIME] INF 1 commits scanned.
-      [TIME] INF scan completed in [TIME]
-      [TIME] WRN leaks found: 2
-
     ----- stderr -----
     "#);
-    Ok(())
 }
 
 /// Test that `docker_image` does not try to resolve entry in the host system PATH.
 #[test]
 fn docker_image_does_not_resolve_entry() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
+    let context = TestEnv::new()
+        .with_executable_file("bin/alpine", "#!/bin/sh\necho host\n")
+        .init_git();
 
-    let cwd = context.work_dir();
-    let bin_dir = cwd.child("bin");
-    bin_dir.create_dir_all()?;
-
-    let alpine_stub = bin_dir.child("alpine");
-    alpine_stub.write_str("#!/bin/sh\necho host\n")?;
-
-    make_executable(alpine_stub.path())?;
+    let bin_dir = context.child("bin");
 
     Command::new("docker")
         .args(["pull", "docker.io/library/alpine:latest"])
         .assert()
         .success();
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -115,12 +92,12 @@ fn docker_image_does_not_resolve_entry() -> Result<()> {
                 always_run: true
                 verbose: true
     "});
-    context.git_add(".");
+    context.git().add(".");
 
     let mut cmd = context.run();
     cmd.env(EnvVars::PATH, prepend_paths(&[bin_dir.path()])?);
 
-    cmd_snapshot!(context.filters(), cmd, @r"
+    cmd_snapshot!(context, cmd, @r"
     success: true
     exit_code: 0
     ----- stdout -----

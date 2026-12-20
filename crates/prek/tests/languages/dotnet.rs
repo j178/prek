@@ -1,19 +1,13 @@
-use assert_fs::fixture::{FileWriteStr, PathChild, PathCreateDir};
-use prek_consts::PRE_COMMIT_HOOKS_YAML;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+#[cfg(feature = "ci")]
+use assert_fs::fixture::PathChild;
 
-use crate::common::{TestContext, cmd_snapshot, git_cmd};
+use crate::common::{TestEnv, cmd_snapshot};
 
+#[cfg(feature = "ci")]
 #[test]
 fn language_version() {
-    if !EnvVars.is_set(EnvVars::CI) {
-        return;
-    }
-
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -55,17 +49,12 @@ fn language_version() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "});
+    "})
+        .init_git();
 
-    context.git_add(".");
+    let context = context.with_filter(r"\b(\d+\.\d+)\.\d+\b", "$1.X");
 
-    let filters: Vec<_> = context
-        .filters()
-        .into_iter()
-        .chain([(r"\b(\d+\.\d+)\.\d+\b", "$1.X")])
-        .collect();
-
-    cmd_snapshot!(filters, context.run(), @"
+    cmd_snapshot!(context, context.run(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -97,10 +86,8 @@ fn language_version() {
 /// Test invalid `language_version` format is rejected.
 #[test]
 fn invalid_language_version() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -112,11 +99,10 @@ fn invalid_language_version() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "});
+    "})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 2
     ----- stdout -----
@@ -128,18 +114,18 @@ fn invalid_language_version() {
     ");
 }
 
-/// Test that multiple different SDK versions can coexist in the tool store.
-/// `net10.0` is preinstalled in the CI, `net8.0` will be installed by the test.
+/// A managed .NET 8 SDK must coexist with the system SDK without downloading it.
+#[cfg(feature = "ci")]
 #[test]
 fn multiple_sdk_versions() -> anyhow::Result<()> {
-    if !EnvVars.is_set(EnvVars::CI) {
-        return Ok(());
-    }
+    let output = std::process::Command::new("dotnet")
+        .arg("--version")
+        .output()?;
+    anyhow::ensure!(output.status.success(), "Failed to query the system SDK");
+    let system_version = str::from_utf8(&output.stdout)?.trim();
 
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::formatdoc! {r"
         repos:
           - repo: local
             hooks:
@@ -147,28 +133,30 @@ fn multiple_sdk_versions() -> anyhow::Result<()> {
                 name: hook-8
                 language: dotnet
                 entry: dotnet --version
-                language_version: '8.0'
+                language_version:
+                  request: '8.0'
+                  preference: only-managed
                 always_run: true
                 pass_filenames: false
                 verbose: true
-              - id: hook-10
-                name: hook-10
+              - id: hook-system
+                name: hook-system
                 language: dotnet
                 entry: dotnet --version
-                language_version: '10.0'
+                language_version:
+                  request: '{system_version}'
+                  preference: only-system
                 always_run: true
                 pass_filenames: false
                 verbose: true
-    "});
-    context.git_add(".");
+    "})
+        .init_git();
 
-    let filters: Vec<_> = context
-        .filters()
-        .into_iter()
-        .chain([(r"\b(\d+\.\d+)\.\d+\b", "$1.X")])
-        .collect();
+    let context = context
+        .with_filter(regex::escape(system_version), "[SYSTEM_VERSION]")
+        .with_filter(r"\b(\d+\.\d+)\.\d+\b", "$1.X");
 
-    cmd_snapshot!(filters, context.run(), @"
+    cmd_snapshot!(context, context.run(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -177,52 +165,38 @@ fn multiple_sdk_versions() -> anyhow::Result<()> {
     - duration: [TIME]
 
       8.0.X
-    hook-10..................................................................Passed
-    - hook id: hook-10
+    hook-system..............................................................Passed
+    - hook id: hook-system
     - duration: [TIME]
 
-      10.0.X
+      [SYSTEM_VERSION]
 
     ----- stderr -----
     ");
 
-    // Verify only net8.0 SDK is installed in the tool store since net10.0 is preinstalled in the CI environment.
-    // Path structure: [HOME]/tools/dotnet/[VERSION]/...
     let dotnet_tool_root = context.home_dir().child("tools").child("dotnet");
 
-    let mut found_8 = false;
-    let mut found_10 = false;
+    let mut managed_versions = Vec::new();
 
-    for entry in fs_err::read_dir(dotnet_tool_root.path())?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('8') {
-            found_8 = true;
-        }
-        if name.starts_with("10") {
-            found_10 = true;
+    for entry in fs_err::read_dir(dotnet_tool_root.path())? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            let version = semver::Version::parse(&entry.file_name().to_string_lossy())?;
+            managed_versions.push(version.major);
         }
     }
 
-    assert!(found_8, "Managed dotnet 8.x should exist");
-    assert!(
-        !found_10,
-        "dotnet 10.x should not be installed by the test since it's preinstalled in CI"
-    );
+    assert_eq!(managed_versions, [8], "Only .NET 8 should be downloaded");
 
     Ok(())
 }
 
 /// Test installing a specific version of a dotnet tool.
+#[cfg(feature = "ci")]
 #[test]
 fn additional_dependencies_with_version() {
-    if !EnvVars.is_set(EnvVars::CI) {
-        return;
-    }
-
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
@@ -234,16 +208,12 @@ fn additional_dependencies_with_version() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "#});
-    context.git_add(".");
+    "#})
+        .init_git();
 
-    let filters: Vec<_> = context
-        .filters()
-        .into_iter()
-        .chain([(r"\b(4\.7\.1\+)[0-9a-f]+\b", "${1}[SHA]")])
-        .collect();
+    let context = context.with_filter(r"\b(4\.7\.1\+)[0-9a-f]+\b", "${1}[SHA]");
 
-    cmd_snapshot!(filters.clone(), context.run(), @"
+    cmd_snapshot!(context, context.run(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -258,7 +228,7 @@ fn additional_dependencies_with_version() {
     ");
 
     // Run again to verify the `check_health` logic.
-    cmd_snapshot!(filters, context.run(), @"
+    cmd_snapshot!(context, context.run(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -274,52 +244,38 @@ fn additional_dependencies_with_version() {
 }
 
 /// Test that additional dependencies in a remote repo are installed correctly.
+#[cfg(feature = "ci")]
 #[test]
-fn additional_dependencies_in_remote_repo() -> anyhow::Result<()> {
-    if !EnvVars.is_set(EnvVars::CI) {
-        return Ok(());
-    }
+fn additional_dependencies_in_remote_repo() {
+    let context = TestEnv::new().init_git();
+    let hook_repo = context
+        .create_hook_repo(
+            "dotnet-hook",
+            indoc::indoc! {r#"
+            - id: dotnet-outdated
+              name: dotnet-outdated
+              language: dotnet
+              entry: dotnet-outdated --version
+              additional_dependencies: ["dotnet-outdated-tool:4.7.1"]
+        "#},
+        )
+        .build();
 
-    let repo = TestContext::new();
-    repo.init_project();
-
-    let repo_path = repo.work_dir();
-    repo_path
-        .child(PRE_COMMIT_HOOKS_YAML)
-        .write_str(indoc::indoc! {r#"
-        - id: dotnet-outdated
-          name: dotnet-outdated
-          language: dotnet
-          entry: dotnet-outdated --version
-          additional_dependencies: ["dotnet-outdated-tool:4.7.1"]
-    "#})?;
-    repo.git_add(".");
-    repo.git_commit("Add manifest");
-    git_cmd(repo.work_dir())
-        .args(["tag", "v0.1.0", "-m", "v0.1.0"])
-        .output()?;
-
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config(&indoc::formatdoc! {r"
+    context.write_config(indoc::formatdoc! {r"
         repos:
           - repo: {}
-            rev: v0.1.0
+            rev: v1.0.0
             hooks:
               - id: dotnet-outdated
                 verbose: true
                 pass_filenames: false
-    ", repo_path.display()});
+    ", hook_repo});
 
-    context.git_add(".");
+    context.git().add(".");
 
-    let filters: Vec<_> = context
-        .filters()
-        .into_iter()
-        .chain([(r"\b(4\.7\.1\+)[0-9a-f]+\b", "${1}[SHA]")])
-        .collect();
+    let context = context.with_filter(r"\b(4\.7\.1\+)[0-9a-f]+\b", "${1}[SHA]");
 
-    cmd_snapshot!(filters, context.run(), @"
+    cmd_snapshot!(context, context.run(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -332,21 +288,14 @@ fn additional_dependencies_in_remote_repo() -> anyhow::Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 /// Ensure that stderr from hooks is captured and shown to the user.
+#[cfg(feature = "ci")]
 #[test]
-fn hook_stderr() -> anyhow::Result<()> {
-    if !EnvVars.is_set(EnvVars::CI) {
-        return Ok(());
-    }
-
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn hook_stderr() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -354,14 +303,10 @@ fn hook_stderr() -> anyhow::Result<()> {
                 name: local
                 language: dotnet
                 entry: dotnet run --project ./hook
-    "});
-
-    // Create a minimal console app that writes to stderr
-    context.work_dir().child("hook").create_dir_all()?;
-    context
-        .work_dir()
-        .child("hook/hook.csproj")
-        .write_str(indoc::indoc! {r#"
+    "})
+        .with_file(
+            "hook/hook.csproj",
+            indoc::indoc! {r#"
         <Project Sdk="Microsoft.NET.Sdk">
           <PropertyGroup>
             <OutputType>Exe</OutputType>
@@ -369,20 +314,20 @@ fn hook_stderr() -> anyhow::Result<()> {
             <ImplicitUsings>disable</ImplicitUsings>
           </PropertyGroup>
         </Project>
-    "#})?;
-    context
-        .work_dir()
-        .child("hook/Program.cs")
-        .write_str(indoc::indoc! {r#"
+    "#},
+        )
+        .with_file(
+            "hook/Program.cs",
+            indoc::indoc! {r#"
         using System;
         Console.Error.WriteLine("Error from hook");
         Console.Error.Flush();
         Environment.Exit(1);
-    "#})?;
+    "#},
+        )
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -394,6 +339,4 @@ fn hook_stderr() -> anyhow::Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }

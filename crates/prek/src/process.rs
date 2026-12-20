@@ -24,18 +24,41 @@
 // IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 // DEALINGS IN THE SOFTWARE.
 
-/// Adapt [axoprocess] to use [`tokio::process::Process`] instead of [`std::process::Command`].
-use std::ffi::OsStr;
+//! Adapts [axoprocess](https://docs.rs/axoprocess) command helpers to use
+//! [`tokio::process::Command`] instead of [`std::process::Command`].
+
+use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
+use std::future::Future;
+use std::io::PipeReader;
 use std::ops::Range;
 use std::path::Path;
 use std::process::Output;
-use std::process::{CommandArgs, CommandEnvs, ExitStatus, Stdio};
+use std::process::{CommandArgs, ExitStatus, Stdio};
 
 use owo_colors::OwoColorize;
 use thiserror::Error;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{enabled, trace};
+
+use crate::hooks::HookOutput;
+#[cfg(not(windows))]
+use crate::terminal::USE_COLOR;
+
+tokio::task_local! {
+    static COMMAND_ENV: Vec<(OsString, OsString)>;
+}
+
+/// Apply environment variables to commands created while `future` is running.
+///
+/// The scope is task-local so concurrent installs remain isolated. A spawned task does not inherit
+/// it, so callers must keep command creation in the scoped future.
+pub(crate) fn with_command_env<T>(
+    env: Vec<(OsString, OsString)>,
+    future: impl Future<Output = T>,
+) -> impl Future<Output = T> {
+    COMMAND_ENV.scope(env, future)
+}
 
 /// An error from executing a command.
 #[derive(Debug, Error)]
@@ -53,7 +76,7 @@ pub enum Error {
     Status { command: String, error: StatusError },
     #[cfg(not(windows))]
     #[error("Failed to open pty")]
-    Pty(#[from] prek_pty::Error),
+    Pty(#[source] std::io::Error),
     #[error("Failed to setup subprocess for pty")]
     PtySetup(#[from] std::io::Error),
 }
@@ -110,8 +133,21 @@ pub struct Cmd {
     check_status: bool,
 }
 
+/// Receives captured output as it is read from the child process.
 pub(crate) trait OutputSink {
     fn write_chunk(&mut self, chunk: &[u8]);
+}
+
+#[derive(Debug)]
+pub(crate) struct MergedOutput {
+    status: ExitStatus,
+    bytes: Vec<u8>,
+}
+
+impl From<MergedOutput> for HookOutput {
+    fn from(output: MergedOutput) -> Self {
+        Self::from_process(output.status.code(), output.bytes)
+    }
 }
 
 fn write_output_chunk(output: &mut Vec<u8>, sink: &mut impl OutputSink, chunk: &[u8]) {
@@ -119,11 +155,49 @@ fn write_output_chunk(output: &mut Vec<u8>, sink: &mut impl OutputSink, chunk: &
     sink.write_chunk(chunk);
 }
 
+struct AsyncPipeReader {
+    #[cfg(unix)]
+    inner: tokio::net::unix::pipe::Receiver,
+    #[cfg(windows)]
+    inner: tokio::fs::File,
+}
+
+impl AsyncPipeReader {
+    #[cfg(unix)]
+    fn new(reader: PipeReader) -> std::io::Result<Self> {
+        use std::os::fd::OwnedFd;
+
+        let inner = tokio::net::unix::pipe::Receiver::from_owned_fd(OwnedFd::from(reader))?;
+        Ok(Self { inner })
+    }
+
+    #[cfg(windows)]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "keep the constructor fallible on every platform"
+    )]
+    fn new(reader: PipeReader) -> std::io::Result<Self> {
+        use std::os::windows::io::OwnedHandle;
+
+        let file = std::fs::File::from(OwnedHandle::from(reader));
+        Ok(Self {
+            inner: tokio::fs::File::from_std(file),
+        })
+    }
+
+    async fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buffer).await
+    }
+}
+
 /// Constructors
 impl Cmd {
     /// Create a new command.
     pub fn new(command: impl AsRef<OsStr>) -> Self {
-        let inner = tokio::process::Command::new(command);
+        let mut inner = tokio::process::Command::new(command);
+        let _ = COMMAND_ENV.try_with(|env| {
+            inner.envs(env.iter().map(|(key, value)| (key, value)));
+        });
         Self {
             inner,
             hidden_arg_ranges: Vec::new(),
@@ -135,17 +209,6 @@ impl Cmd {
 
 /// Builder APIs
 impl Cmd {
-    /// Pipe stdout into stderr
-    ///
-    /// This is useful for cases where you want your program to livestream
-    /// the output of a command to give your user realtime feedback, but the command
-    /// randomly writes some things to stdout, and you don't want your own stdout tainted.
-    pub fn stdout_to_stderr(&mut self) -> &mut Self {
-        self.inner.stdout(std::io::stderr());
-
-        self
-    }
-
     /// Set whether `ExitStatus::success` should be checked after executions
     /// (except `spawn`, which doesn't yet have an exit status to check).
     ///
@@ -188,75 +251,87 @@ impl Cmd {
         self.maybe_check_output(output)
     }
 
-    /// Like [`Cmd::output`], but streams stdout and stderr chunks into `sink` as
-    /// they are read. The sink receives both pipes in arrival order; the returned
-    /// output keeps stdout and stderr separated.
+    /// Supply stdin and capture both output streams, draining them while the child reads.
+    pub(crate) async fn output_with_input(&mut self, input: &[u8]) -> Result<Output, Error> {
+        let mut child = self
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("stdin was configured as piped");
+
+        let write = async move { stdin.write_all(input).await };
+        let (output, written) = tokio::join!(child.wait_with_output(), write);
+        let output = output.map_err(|cause| self.exec_error(cause))?;
+        // A child that rejects the input may close its pipe early. Keep its diagnostic.
+        if output.status.success() {
+            written.map_err(|cause| self.exec_error(cause))?;
+        }
+        self.maybe_check_output(output)
+    }
+
+    /// Run the command to completion, blocking the current thread.
+    pub fn output_sync(&mut self) -> Result<Output, Error> {
+        self.log_command();
+        let output = self
+            .inner
+            .as_std_mut()
+            .output()
+            .map_err(|cause| self.exec_error(cause))?;
+        self.maybe_check_output(output)
+    }
+
+    /// Captures stdout and stderr through the same pipe and streams chunks into
+    /// `sink` as they are read.
     pub(crate) async fn output_with_sink<S: OutputSink>(
         &mut self,
         mut sink: S,
-    ) -> Result<Output, Error> {
+    ) -> Result<MergedOutput, Error> {
         self.log_command();
+        let (mut child, mut reader) = self.spawn_with_output()?;
+
+        let mut buffer = [0u8; 4096];
+        let mut bytes = Vec::new();
+        loop {
+            let n = reader
+                .read(&mut buffer)
+                .await
+                .map_err(|cause| self.exec_error(cause))?;
+            if n == 0 {
+                break;
+            }
+            write_output_chunk(&mut bytes, &mut sink, &buffer[..n]);
+        }
+
+        let status = child.wait().await.map_err(|cause| self.exec_error(cause))?;
+        self.maybe_check_captured_output(MergedOutput { status, bytes })
+    }
+
+    fn spawn_with_output(&mut self) -> Result<(tokio::process::Child, AsyncPipeReader), Error> {
+        let (reader, writer) = std::io::pipe().map_err(|cause| self.exec_error(cause))?;
+        let reader = AsyncPipeReader::new(reader).map_err(|cause| self.exec_error(cause))?;
+        let stdout = writer.try_clone().map_err(|cause| self.exec_error(cause))?;
+
         self.inner.stdin(Stdio::null());
+        self.inner.stdout(stdout);
+        self.inner.stderr(writer);
+
+        let child = self.inner.spawn();
+
+        // Command retains configured handles for reuse. Drop the parent's pipe
+        // writers so EOF depends only on the child process tree.
         self.inner.stdout(Stdio::piped());
         self.inner.stderr(Stdio::piped());
 
-        let mut child = self.inner.spawn().map_err(|cause| self.exec_error(cause))?;
-
-        let mut stdout = child
-            .stdout
-            .take()
-            .expect("child stdout must be piped before spawn");
-        let mut stderr = child
-            .stderr
-            .take()
-            .expect("child stderr must be piped before spawn");
-        let mut stdout_done = false;
-        let mut stderr_done = false;
-        let mut stdout_buffer = [0u8; 4096];
-        let mut stderr_buffer = [0u8; 4096];
-        let mut stdout_output = Vec::new();
-        let mut stderr_output = Vec::new();
-
-        while !stdout_done || !stderr_done {
-            tokio::select! {
-                result = stdout.read(&mut stdout_buffer), if !stdout_done => {
-                    match result {
-                        Ok(0) => stdout_done = true,
-                        Ok(n) => write_output_chunk(&mut stdout_output, &mut sink, &stdout_buffer[..n]),
-                        Err(cause) => {
-                            return Err(self.exec_error(cause));
-                        }
-                    }
-                }
-                result = stderr.read(&mut stderr_buffer), if !stderr_done => {
-                    match result {
-                        Ok(0) => stderr_done = true,
-                        Ok(n) => write_output_chunk(&mut stderr_output, &mut sink, &stderr_buffer[..n]),
-                        Err(cause) => {
-                            return Err(self.exec_error(cause));
-                        }
-                    }
-                }
-            }
-        }
-
-        // For regular pipes, EOF on both streams is the point where output capture is complete.
-        // Waiting earlier must not make us return before trailing pipe bytes are read.
-        let status = child.wait().await.map_err(|cause| self.exec_error(cause))?;
-        let output = Output {
-            status,
-            stdout: stdout_output,
-            stderr: stderr_output,
-        };
-
-        self.maybe_check_output(output)
+        let child = child.map_err(|cause| self.exec_error(cause))?;
+        Ok((child, reader))
     }
 
     #[cfg(windows)]
     pub(crate) async fn pty_output_with_sink<S: OutputSink>(
         &mut self,
         sink: S,
-    ) -> Result<Output, Error> {
+    ) -> Result<MergedOutput, Error> {
         self.output_with_sink(sink).await
     }
 
@@ -264,9 +339,9 @@ impl Cmd {
     pub(crate) async fn pty_output_with_sink<S: OutputSink>(
         &mut self,
         sink: S,
-    ) -> Result<Output, Error> {
+    ) -> Result<MergedOutput, Error> {
         // If color is not used, fallback to piped output.
-        if !*crate::run::USE_COLOR {
+        if !*USE_COLOR {
             return self.output_with_sink(sink).await;
         }
 
@@ -274,9 +349,9 @@ impl Cmd {
     }
 
     #[cfg(not(windows))]
-    async fn run_on_pty<S: OutputSink>(&mut self, mut sink: S) -> Result<Output, Error> {
-        let (mut pty, pts) = prek_pty::open()?;
-        let (_, stdout, stderr) = pts.setup_subprocess()?;
+    async fn run_on_pty<S: OutputSink>(&mut self, mut sink: S) -> Result<MergedOutput, Error> {
+        let (mut pty, pts) = crate::pty::open().map_err(Error::Pty)?;
+        let (stdout, stderr) = pts.into_stdio()?;
 
         self.inner.stdin(Stdio::null());
         self.inner.stdout(stdout);
@@ -297,20 +372,18 @@ impl Cmd {
         // We intentionally do not make the child a session leader/foreground process group here.
         // When we did, termenv detected it as foreground and ran OSC probes, which then hung.
 
+        // Command retains its slave handles until it is dropped. This keeps macOS
+        // from discarding unread output when the child exits.
         let mut child = self.spawn()?;
-        // The parent must not keep the slave side open; otherwise EOF no longer
-        // represents only the child-side descriptors closing.
-        drop(pts);
-
         let mut buffer = [0u8; 4096];
-        let mut output = Vec::new();
+        let mut bytes = Vec::new();
 
         let status = loop {
             tokio::select! {
                 read_result = pty.read(&mut buffer) => {
                     match read_result {
                         Ok(0) => break child.wait().await.map_err(|cause| self.exec_error(cause))?,
-                        Ok(n) => write_output_chunk(&mut output, &mut sink, &buffer[..n]),
+                        Ok(n) => write_output_chunk(&mut bytes, &mut sink, &buffer[..n]),
                         // Linux reports PTY master EOF as EIO after all slave handles close.
                         Err(err) if err.raw_os_error() == Some(libc::EIO) => {
                             break child.wait().await.map_err(|cause| self.exec_error(cause))?;
@@ -325,7 +398,7 @@ impl Cmd {
                     loop {
                         match pty.try_read(&mut buffer) {
                             Ok(0) => break,
-                            Ok(n) => write_output_chunk(&mut output, &mut sink, &buffer[..n]),
+                            Ok(n) => write_output_chunk(&mut bytes, &mut sink, &buffer[..n]),
                             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
                             // Linux reports PTY master EOF as EIO after all slave handles close.
                             Err(err) if err.raw_os_error() == Some(libc::EIO) => break,
@@ -337,17 +410,7 @@ impl Cmd {
             }
         };
 
-        child.stdin.take();
-        child.stdout.take();
-        child.stderr.take();
-
-        let output = Output {
-            status,
-            stdout: output,
-            stderr: Vec::new(),
-        };
-
-        self.maybe_check_output(output)
+        self.maybe_check_captured_output(MergedOutput { status, bytes })
     }
 
     /// Equivalent to [`std::process::Command::status`]
@@ -452,12 +515,6 @@ impl Cmd {
         self
     }
 
-    /// Forwards to [`std::process::Command::env_clear`].
-    pub fn env_clear(&mut self) -> &mut Self {
-        self.inner.env_clear();
-        self
-    }
-
     /// Forwards to [`std::process::Command::current_dir`].
     pub fn current_dir<P: AsRef<Path>>(&mut self, dir: P) -> &mut Self {
         self.inner.current_dir(dir);
@@ -492,22 +549,9 @@ impl Cmd {
         self.inner.as_std().get_args()
     }
 
-    /// Forwards to [`std::process::Command::get_envs`].
-    pub fn get_envs(&self) -> CommandEnvs<'_> {
-        self.inner.as_std().get_envs()
-    }
-
     /// Forwards to [`std::process::Command::get_current_dir`].
     pub fn get_current_dir(&self) -> Option<&Path> {
         self.inner.as_std().get_current_dir()
-    }
-
-    /// Remove some git-specific environment variables to make git commands isolated.
-    pub fn remove_git_envs(&mut self) -> &mut Self {
-        for (key, _) in crate::git::GIT_ENV_TO_REMOVE.iter() {
-            self.inner.env_remove(key);
-        }
-        self
     }
 }
 
@@ -560,6 +604,20 @@ impl Cmd {
     pub fn maybe_check_output(&self, output: Output) -> Result<Output, Error> {
         if self.check_status {
             self.check_output(output)
+        } else {
+            Ok(output)
+        }
+    }
+
+    fn maybe_check_captured_output(&self, output: MergedOutput) -> Result<MergedOutput, Error> {
+        if self.check_status && !output.status.success() {
+            let status = output.status;
+            let output = Output {
+                status,
+                stdout: output.bytes,
+                stderr: Vec::new(),
+            };
+            Err(self.status_error(status, Some(output)))
         } else {
             Ok(output)
         }
@@ -641,19 +699,13 @@ fn write_command_line<'a>(
 #[cfg(all(test, not(windows)))]
 mod tests {
     use std::error::Error as _;
-    use std::sync::{Arc, Mutex};
 
     use super::{Cmd, OutputSink, write_command_line};
 
-    #[derive(Default)]
-    struct RecordingSink {
-        chunks: Arc<Mutex<usize>>,
-    }
+    struct NullSink;
 
-    impl OutputSink for RecordingSink {
-        fn write_chunk(&mut self, _chunk: &[u8]) {
-            *self.chunks.lock().unwrap() += 1;
-        }
+    impl OutputSink for NullSink {
+        fn write_chunk(&mut self, _chunk: &[u8]) {}
     }
 
     fn command_log_string(cmd: &Cmd) -> String {
@@ -682,6 +734,33 @@ mod tests {
         assert_eq!(io_error.kind(), std::io::ErrorKind::NotFound);
     }
 
+    /// A child can fill stderr and exit without reading stdin. Neither pipe may
+    /// deadlock, and the child's failure must survive the resulting broken pipe.
+    #[tokio::test]
+    async fn output_with_input_preserves_early_failure() -> anyhow::Result<()> {
+        let input = vec![0; 1024 * 1024];
+        let mut cmd = Cmd::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "dd if=/dev/zero bs=65536 count=16 >&2 2>/dev/null; exit 23",
+        ]);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            cmd.output_with_input(&input),
+        )
+        .await?;
+
+        let Err(super::Error::Status { error, .. }) = result else {
+            anyhow::bail!("expected the child's exit status and stderr");
+        };
+        assert_eq!(error.status.code(), Some(23));
+        assert_eq!(
+            error.output.map(|output| output.stderr.len()),
+            Some(input.len())
+        );
+        Ok(())
+    }
+
     #[test]
     fn display_and_log_commands_omit_file_args() {
         let mut cmd = Cmd::new("prek");
@@ -698,7 +777,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["run", "hook-id", "file-0.rs", "file-1.rs"]
         );
-        assert!(cmd.hidden_arg_ranges.is_empty());
+        assert_eq!(cmd.hidden_arg_ranges, Vec::<std::ops::Range<usize>>::new());
         assert_eq!(cmd.file_arg_boundary, 2);
     }
 
@@ -768,41 +847,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn output_with_sink_streams_piped_stdout_and_stderr() {
-        let chunks = Arc::new(Mutex::new(0));
-        let output = Cmd::new("/bin/sh")
-            .arg("-c")
-            .arg("printf 'OUT\\n'; printf 'ERR\\n' >&2")
-            .check(false)
-            .output_with_sink(RecordingSink {
-                chunks: Arc::clone(&chunks),
-            })
-            .await
-            .expect("piped command should succeed");
-
-        assert!(output.status.success());
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stdout.contains("OUT\n"));
-        assert!(stderr.contains("ERR\n"));
-        assert_ne!(*chunks.lock().unwrap(), 0);
-    }
-
-    #[tokio::test]
     async fn pty_output_captures_trailing_output_after_fast_exit() {
         for _ in 0..20 {
             let output = Cmd::new("/bin/sh")
                 .arg("-c")
                 .arg("printf 'FINAL\\n'")
                 .check(false)
-                .run_on_pty(RecordingSink::default())
+                .run_on_pty(NullSink)
                 .await
                 .expect("pty command should succeed");
 
             assert!(output.status.success());
-            let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
-            assert_eq!(stdout, "FINAL\n");
-            assert!(output.stderr.is_empty());
+            let output = String::from_utf8_lossy(&output.bytes).replace("\r\n", "\n");
+            assert_eq!(output, "FINAL\n");
         }
+    }
+
+    #[tokio::test]
+    async fn pty_output_preserves_raw_bytes() {
+        let output = Cmd::new("/bin/sh")
+            .arg("-c")
+            .arg(r"printf '\033[2Kraw\377'")
+            .check(false)
+            .run_on_pty(NullSink)
+            .await
+            .expect("pty command should succeed");
+
+        assert_eq!(output.bytes, b"\x1b[2Kraw\xff");
+    }
+
+    /// Both output streams must see a terminal, while stdin immediately reports EOF.
+    #[tokio::test]
+    async fn pty_output_connects_only_output_streams() -> Result<(), super::Error> {
+        let output = Cmd::new("/bin/sh")
+            .arg("-c")
+            .arg(
+                "test ! -t 0 && test -t 1 && test -t 2 || exit 1; \
+                 if read -r line; then exit 2; fi; \
+                 printf stdout; printf stderr >&2",
+            )
+            .run_on_pty(NullSink)
+            .await?;
+
+        assert!(output.status.success());
+        assert_eq!(output.bytes, b"stdoutstderr");
+        Ok(())
     }
 }

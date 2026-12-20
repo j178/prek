@@ -1,11 +1,11 @@
+use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
-use itertools::Itertools;
 use regex::Regex;
-use toml_edit::DocumentMut;
 
+use crate::config::parse_project_toml;
 use crate::fs::Simplified;
 use crate::yaml::serialize_yaml_scalar;
 
@@ -14,9 +14,6 @@ use super::{FrozenCommentSite, FrozenRef, Revision};
 static FROZEN_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"#\s*frozen:\s*([^\s#]+)").expect("frozen ref regex must be valid")
 });
-
-static TOML_REV_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*rev\s*=").expect("TOML rev regex must be valid"));
 
 static YAML_REV_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^\s+rev:\s*['"]?[^\s#]+.*$"#).expect("YAML rev line regex must be valid")
@@ -27,8 +24,8 @@ static YAML_REV_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("YAML rev regex must be valid")
 });
 
-fn parse_frozen_ref(line: &str, line_number: usize) -> FrozenRef {
-    let Some(captures) = FROZEN_REF_RE.captures(line) else {
+fn parse_frozen_ref(line: &str, line_number: usize, comment_start: usize) -> FrozenRef {
+    let Some(captures) = FROZEN_REF_RE.captures_at(line, comment_start) else {
         return FrozenRef {
             line_number,
             current_frozen: None,
@@ -51,24 +48,42 @@ pub(super) fn read_frozen_refs(path: &Path) -> Result<Vec<FrozenRef>> {
     let content = fs_err::read_to_string(path)?;
 
     match path.extension() {
-        Some(ext) if ext.eq_ignore_ascii_case("toml") => Ok(content
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| TOML_REV_RE.is_match(line))
-            .map(|(index, line)| parse_frozen_ref(line, index + 1))
-            .collect()),
+        Some(ext) if ext.eq_ignore_ascii_case("toml") => {
+            let rev_spans = toml_revision_spans(path, &content)?;
+            let line_starts = std::iter::once(0)
+                .chain(content.match_indices('\n').map(|(pos, _)| pos + 1))
+                .collect::<Vec<_>>();
+            Ok(rev_spans
+                .into_iter()
+                .map(|span| {
+                    let line_number = line_starts.partition_point(|&start| start <= span.end);
+                    let start = line_starts[line_number - 1];
+                    let end = line_starts
+                        .get(line_number)
+                        .copied()
+                        .unwrap_or(content.len());
+                    let line = content[start..end].trim_end_matches(['\r', '\n']);
+                    let value_end = span.end - start;
+                    let comment_start = if line[value_end..].trim_start().starts_with('#') {
+                        value_end
+                    } else {
+                        line.len()
+                    };
+                    parse_frozen_ref(line, line_number, comment_start)
+                })
+                .collect())
+        }
         _ => Ok(content
             .lines()
             .enumerate()
             .filter(|(_, line)| YAML_REV_LINE_RE.is_match(line))
-            .map(|(index, line)| parse_frozen_ref(line, index + 1))
+            .map(|(index, line)| parse_frozen_ref(line, index + 1, 0))
             .collect()),
     }
 }
 
 fn inline_comment_spacing(comment: &str) -> Option<&str> {
-    let comment_index = comment.find('#')?;
-    let (spacing, _) = comment.split_at(comment_index);
+    let (spacing, _) = comment.split_once('#')?;
     spacing.chars().all(char::is_whitespace).then_some(spacing)
 }
 
@@ -94,81 +109,77 @@ pub(super) async fn write_new_config(path: &Path, revisions: &[Option<Revision>]
     Ok(())
 }
 
-/// Updates `rev` values and `# frozen:` comments in a TOML config while preserving formatting.
+fn toml_revision_spans(path: &Path, content: &str) -> Result<Vec<Range<usize>>> {
+    let config = parse_project_toml(path, content)?;
+    let repos = config
+        .get_ref()
+        .get("repos")
+        .and_then(|v| v.get_ref().as_array())
+        .with_context(|| format!("Missing `repos` array in `{}`", path.user_display()))?;
+    let mut rev_spans = Vec::new();
+    for repo in repos {
+        let repo = repo.get_ref();
+        let name = repo.get("repo").and_then(|v| v.get_ref().as_str());
+        if matches!(name, Some("local" | "meta" | "builtin")) {
+            continue;
+        }
+        let rev = repo.get("rev").with_context(|| {
+            format!(
+                "Found remote repo without `rev` in `{}`",
+                path.user_display()
+            )
+        })?;
+        rev_spans.push(rev.span());
+    }
+    Ok(rev_spans)
+}
+
+/// Replace just the revision values and their frozen comments. Re-serializing a shared
+/// manifest could change the formatting or ordering of another tool's settings.
 pub(super) fn render_updated_toml_config(
     path: &Path,
     content: &str,
     revisions: &[Option<Revision>],
 ) -> Result<String> {
-    let mut doc = content.parse::<DocumentMut>()?;
-    let Some(repos) = doc
-        .get_mut("repos")
-        .and_then(|item| item.as_array_of_tables_mut())
-    else {
-        anyhow::bail!("Missing `[[repos]]` array in `{}`", path.user_display());
-    };
-
-    let mut remote_repos = Vec::new();
-    for table in repos.iter_mut() {
-        let repo_value = table
-            .get("repo")
-            .and_then(|item| item.as_value())
-            .and_then(|value| value.as_str())
-            .unwrap_or_default();
-
-        if matches!(repo_value, "local" | "meta" | "builtin") {
-            continue;
-        }
-
-        if !table.contains_key("rev") {
-            anyhow::bail!(
-                "Found remote repo without `rev` in `{}`",
-                path.user_display()
-            );
-        }
-
-        remote_repos.push(table);
-    }
-
-    if remote_repos.len() != revisions.len() {
+    let rev_spans = toml_revision_spans(path, content)?;
+    if rev_spans.len() != revisions.len() {
         anyhow::bail!(
             "Found {} remote repos in `{}` but expected {}, file content may have changed",
-            remote_repos.len(),
+            rev_spans.len(),
             path.user_display(),
             revisions.len()
         );
     }
 
-    for (table, revision) in remote_repos.into_iter().zip_eq(revisions) {
+    let mut output = String::with_capacity(content.len());
+    let mut last_end = 0;
+    for (span, revision) in rev_spans.into_iter().zip(revisions) {
         let Some(revision) = revision else {
             continue;
         };
 
-        let Some(value) = table.get_mut("rev").and_then(|item| item.as_value_mut()) else {
-            continue;
-        };
-
-        let current_suffix = value.decor().suffix().and_then(|s| s.as_str());
-        let frozen_spacing = current_suffix
-            .and_then(inline_comment_spacing)
-            .unwrap_or("  ")
-            .to_string();
-        let suffix = current_suffix
-            .filter(|s| !s.trim_start().starts_with("# frozen:"))
-            .map(str::to_string);
-
-        *value = toml_edit::Value::from(revision.rev.clone());
-
+        output.push_str(&content[last_end..span.start]);
+        output.push_str(&toml_edit::Value::from(revision.rev.as_str()).to_string());
+        last_end = span.end;
+        let suffix = content[span.end..].lines().next().unwrap_or_default();
+        let after_rev = suffix.trim_start();
         if let Some(frozen) = &revision.frozen {
-            value
-                .decor_mut()
-                .set_suffix(format!("{frozen_spacing}# frozen: {frozen}"));
-        } else if let Some(suffix) = suffix {
-            value.decor_mut().set_suffix(suffix);
+            if !after_rev.is_empty() && !after_rev.starts_with('#') {
+                anyhow::bail!(
+                    "Put `rev` on its own line in `{}` to add a frozen comment",
+                    path.user_display()
+                );
+            }
+            output.push_str(inline_comment_spacing(suffix).unwrap_or("  "));
+            output.push_str("# frozen: ");
+            output.push_str(frozen);
+            last_end += suffix.len();
+        } else if after_rev.starts_with("# frozen:") {
+            last_end += suffix.len();
         }
     }
-
-    Ok(doc.to_string())
+    output.push_str(&content[last_end..]);
+    Ok(output)
 }
 
 /// Updates `rev` values and `# frozen:` comments in a YAML config while preserving line layout.
@@ -203,7 +214,7 @@ pub(super) fn render_updated_yaml_config(
         );
     }
 
-    for (line_no, revision) in rev_lines.iter().zip_eq(revisions) {
+    for (line_no, revision) in rev_lines.iter().zip(revisions) {
         let Some(revision) = revision else {
             continue;
         };

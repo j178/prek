@@ -1,22 +1,23 @@
 use std::env::consts::EXE_EXTENSION;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
-use itertools::Itertools;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 use tracing::{debug, trace, warn};
 
 use super::version::DotnetVersion;
 use crate::fs::LockedFile;
-use crate::http::REQWEST_CLIENT;
+use crate::http::reqwest_client;
 use crate::languages::dotnet::DotnetRequest;
+use crate::languages::version::{
+    ToolchainPolicy, ToolchainSource, find_system_executables, installed_version_dirs,
+};
 use crate::process::Cmd;
 
 static DOTNET_BINARY_NAME: LazyLock<String> = LazyLock::new(|| {
-    if let Ok(name) = EnvVars.var(EnvVars::PREK_INTERNAL__DOTNET_BINARY_NAME) {
+    if let Ok(name) = EnvVars::PREK_INTERNAL__DOTNET_BINARY_NAME.str() {
         name
     } else {
         "dotnet".to_string()
@@ -54,11 +55,6 @@ impl DotnetResult {
         &self.version
     }
 
-    /// Builds a command that runs this `dotnet` executable.
-    pub(crate) fn cmd(&self) -> Cmd {
-        Cmd::new(&self.dotnet)
-    }
-
     /// Creates a result by querying the SDK version from a `dotnet` executable.
     pub(crate) async fn from_executable(dotnet: PathBuf) -> Result<Self> {
         let mut cmd = Cmd::new(&dotnet);
@@ -92,23 +88,24 @@ impl DotnetInstaller {
     pub(crate) async fn install(
         &self,
         request: &DotnetRequest,
-        allows_download: bool,
+        policy: ToolchainPolicy,
     ) -> Result<DotnetResult> {
         fs_err::tokio::create_dir_all(&self.root).await?;
         let _lock = LockedFile::acquire(self.root.join(".lock"), "dotnet").await?;
 
-        if let Ok(result) = self.find_installed(request) {
-            debug!(%result, "Using existing managed dotnet");
-            return Ok(result);
+        for &source in policy.search_order() {
+            let result = match source {
+                ToolchainSource::Managed => self.find_installed(request).ok(),
+                ToolchainSource::System => self.find_system_dotnet(request).await?,
+            };
+            if let Some(result) = result {
+                debug!(%result, ?source, "Found dotnet");
+                return Ok(result);
+            }
         }
 
-        if let Some(result) = self.find_system_dotnet(request).await? {
-            debug!(%result, "Using system dotnet");
-            return Ok(result);
-        }
-
-        if !allows_download {
-            bail!("No suitable dotnet version found and downloads are disabled");
+        if !policy.allows_download() {
+            bail!("No suitable dotnet version found for toolchain policy: {policy}");
         }
 
         self.install_managed(request).await
@@ -116,40 +113,16 @@ impl DotnetInstaller {
 
     /// Finds the newest managed SDK installation that satisfies the request.
     fn find_installed(&self, request: &DotnetRequest) -> Result<DotnetResult> {
-        let mut installed = fs_err::read_dir(&self.root)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| match entry {
-                Ok(entry) => Some(entry),
-                Err(err) => {
-                    warn!(?err, "Failed to read entry");
-                    None
-                }
-            })
-            .filter(|entry| entry.file_type().is_ok_and(|file_type| file_type.is_dir()))
-            .filter_map(|entry| {
-                let dir_name = entry.file_name();
-                let version = DotnetVersion::from_str(&dir_name.to_string_lossy()).ok()?;
-                Some((version, entry.path()))
-            })
-            .sorted_unstable_by(|(a, _), (b, _)| a.cmp(b))
-            .rev();
-
-        installed
-            .find_map(|(version, path)| {
-                if request.matches(&version) {
-                    Some(DotnetResult::from_dir(&path, version))
-                } else {
-                    None
-                }
-            })
+        installed_version_dirs::<DotnetVersion>(&self.root)
+            .filter(|(version, _)| request.matches(version))
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(version, path)| DotnetResult::from_dir(&path, version))
             .context("No installed dotnet version matches the request")
     }
 
     /// Finds the first system `dotnet` executable in `PATH` that satisfies the request.
     async fn find_system_dotnet(&self, request: &DotnetRequest) -> Result<Option<DotnetResult>> {
-        let dotnet_paths = match which::which_all(&*DOTNET_BINARY_NAME) {
+        let dotnet_paths = match find_system_executables(&*DOTNET_BINARY_NAME, &self.root) {
             Ok(paths) => paths,
             Err(err) => {
                 debug!("No dotnet executables found in PATH: {err}");
@@ -218,7 +191,7 @@ impl DotnetInstaller {
         }
 
         let install_path = install_dir.keep();
-        fs_err::tokio::rename(&install_path, &final_dir).await?;
+        crate::fs::rename_with_retry(&install_path, &final_dir).await?;
 
         Ok(DotnetResult::from_dir(&final_dir, version))
     }
@@ -237,7 +210,7 @@ impl DotnetInstaller {
         let script_dir = tempfile::tempdir()?;
         let script_path = script_dir.path().join(script_name);
 
-        let response = REQWEST_CLIENT
+        let response = reqwest_client()?
             .get(script_url)
             .send()
             .await?

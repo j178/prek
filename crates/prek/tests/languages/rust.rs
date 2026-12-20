@@ -1,21 +1,276 @@
+#[cfg(feature = "ci")]
 use anyhow::Result;
+#[cfg(feature = "ci")]
 use assert_fs::assert::PathAssert;
+#[cfg(feature = "ci")]
 use assert_fs::fixture::PathChild;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
 
-use crate::common::{TestContext, cmd_snapshot};
+use crate::common::{TestEnv, cmd_snapshot};
 
-/// Test `language_version` parsing and installation for Rust hooks.
-#[test]
-fn language_version() -> Result<()> {
-    if !EnvVars.is_set(EnvVars::CI) {
-        // Skip when not running in CI, as we may have other rust versions installed locally.
-        return Ok(());
+#[cfg(unix)]
+mod system {
+    use super::*;
+    use anyhow::Result;
+    use assert_fs::fixture::PathChild;
+
+    fn context(request: &str) -> Result<(TestEnv, std::ffi::OsString)> {
+        let context = TestEnv::new()
+            .with_config(format!(
+                r"
+repos:
+  - repo: local
+    hooks:
+      - id: rust
+        name: rust
+        language: rust
+        language_version:
+          request: '{request}'
+          preference: only-system
+        entry: cargo check
+        always_run: true
+        pass_filenames: false
+"
+            ))
+            .with_executable_file(
+                "rust/bin/cargo",
+                "#!/bin/sh\nprintf 'compiler: '; \"$RUSTC\" --version && rustc --version >/dev/null\n",
+            )
+            .init_git();
+        write_rustc(&context, "1.95.0");
+        std::os::unix::fs::symlink(which::which("git")?, context.child("rust/bin/git"))?;
+        let path = std::env::join_paths([context.child("rust/bin").path()])?;
+        Ok((context, path))
     }
 
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config(indoc::indoc! {r"
+    fn write_rustc(context: &TestEnv, version: &str) {
+        context.write_executable_file(
+            "rust/bin/rustc",
+            format!("#!/bin/sh\necho 'rustc {version}'\nif [ \"$1\" = -vV ]; then echo 'release: {version}'; fi\n"),
+        );
+    }
+
+    #[test]
+    fn standalone_toolchain_without_rustup() -> Result<()> {
+        let (context, path) = context(">=1.95")?;
+
+        cmd_snapshot!(context, context.run().arg("-v").env("PATH", &path).env("RUSTC", "/missing-rustc"), @r#"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+        rust.....................................................................Passed
+        - hook id: rust
+        - duration: [TIME]
+
+          compiler: rustc 1.95.0
+
+        ----- stderr -----
+        "#);
+        assert!(!context.home_dir().child("tools/rustup").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn requires_cargo_beside_rustc() -> Result<()> {
+        let (context, _) = context("stable")?;
+        fs_err::create_dir_all(context.child("cargo/bin"))?;
+        fs_err::rename(
+            context.child("rust/bin/cargo"),
+            context.child("cargo/bin/cargo"),
+        )?;
+        context.git().add(".");
+        let path = std::env::join_paths([
+            context.child("rust/bin").path(),
+            context.child("cargo/bin").path(),
+        ])?;
+
+        cmd_snapshot!(context, context.run().arg("-v").env("PATH", &path), @r#"
+        success: false
+        exit_code: 2
+        ----- stdout -----
+
+        ----- stderr -----
+        error: Failed to install hook `rust`
+          caused by: Failed to install rust
+          caused by: No suitable Rust version found for toolchain policy: only-system (downloads disabled)
+        "#);
+        Ok(())
+    }
+
+    #[test]
+    fn rustup_proxy_resolves_before_caching() -> Result<()> {
+        let (context, _) = context("stable")?;
+        context.write_executable_file(
+            "proxy/rustup",
+            indoc::indoc! {r#"
+            #!/bin/sh
+            if [ "$RUSTUP_TOOLCHAIN" = missing ]; then exit 1; fi
+            case "$1 $2" in
+                'which rustc') echo "$RUST_TEST_ROOT/rust/bin/rustc" ;;
+                *) exit 1 ;;
+            esac
+        "#},
+        );
+        for name in ["rustc", "cargo"] {
+            fs_err::hard_link(
+                context.child("proxy/rustup"),
+                context.child(format!("proxy/{name}")),
+            )?;
+        }
+        let path = std::env::join_paths([
+            context.child("proxy").path(),
+            context.child("rust/bin").path(),
+        ])?;
+        cmd_snapshot!(context, context.run().arg("-v").env("PATH", &path).env("RUST_TEST_ROOT", context.work_dir().path()), @r#"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+        rust.....................................................................Passed
+        - hook id: rust
+        - duration: [TIME]
+
+          compiler: rustc 1.95.0
+
+        ----- stderr -----
+        "#);
+        cmd_snapshot!(context, context.run().arg("-v").env("PATH", &path).env("RUSTUP_TOOLCHAIN", "missing"), @r#"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+        rust.....................................................................Passed
+        - hook id: rust
+        - duration: [TIME]
+
+          compiler: rustc 1.95.0
+
+        ----- stderr -----
+        "#);
+        Ok(())
+    }
+
+    #[test]
+    fn versioned_managed_toolchain_matches_channel() -> Result<()> {
+        use assert_fs::fixture::PathCreateDir;
+
+        let (context, path) = context("stable")?;
+        context.write_config(
+            context
+                .read(".pre-commit-config.yaml")
+                .replace("only-system", "only-managed"),
+        );
+        context.git().add(".pre-commit-config.yaml");
+        let toolchain = context
+            .home_dir()
+            .child("tools/rustup/toolchains/1.95.0-test/bin");
+        toolchain.create_dir_all()?;
+        for name in ["rustc", "cargo"] {
+            fs_err::copy(
+                context.child(format!("rust/bin/{name}")),
+                toolchain.child(name),
+            )?;
+        }
+        write_rustc(&context, "1.99.0");
+        cmd_snapshot!(context, context.run().arg("-v").env("PATH", &path), @r#"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+        rust.....................................................................Passed
+        - hook id: rust
+        - duration: [TIME]
+
+          compiler: rustc 1.95.0
+
+        ----- stderr -----
+        "#);
+        Ok(())
+    }
+
+    #[cfg(feature = "ci")]
+    #[test]
+    fn installs_hook_with_standalone_compiler() -> Result<()> {
+        use assert_cmd::assert::OutputAssertExt;
+
+        let (context, _) = context("stable")?;
+        for name in ["rustc", "cargo"] {
+            let output = std::process::Command::new("rustup")
+                .args(["which", name])
+                .output()?
+                .assert()
+                .success();
+            let executable = std::str::from_utf8(&output.get_output().stdout)?.trim();
+            context.write_executable_file(
+                format!("rust/bin/{name}"),
+                format!("#!/bin/sh\nexec {} \"$@\"\n", shlex::try_quote(executable)?),
+            );
+        }
+        let repo = context
+            .create_hook_repo(
+                "standalone",
+                indoc::indoc! {r"
+            - id: standalone
+              name: standalone
+              language: rust
+              entry: standalone
+              always_run: true
+              pass_filenames: false
+        "},
+            )
+            .with_file(
+                "Cargo.toml",
+                "[package]\nname = \"standalone\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )
+            .with_file(
+                "Cargo.lock",
+                "version = 3\n[[package]]\nname = \"standalone\"\nversion = \"0.1.0\"\n",
+            )
+            .with_file(
+                "src/main.rs",
+                "fn main() { println!(\"built with system Rust\"); }\n",
+            )
+            .build();
+        context.write_config(format!("repos:\n  - repo: {repo}\n    rev: v1.0.0\n    hooks:\n      - id: standalone\n        language_version:\n          preference: only-system\n"));
+        context.git().add(".");
+        let path = crate::common::remove_bin_from_path("rustc", None)?;
+        let path = crate::common::remove_bin_from_path("cargo", Some(path))?;
+        let path = crate::common::remove_bin_from_path("rustup", Some(path))?;
+        let path = std::env::join_paths(
+            std::iter::once(context.child("rust/bin").to_path_buf())
+                .chain(std::env::split_paths(&path)),
+        )?;
+        for remove_cargo in [false, true] {
+            if remove_cargo {
+                fs_err::remove_file(context.child("rust/bin/cargo"))?;
+                context.git().add(".");
+            }
+            insta::allow_duplicates! {
+                cmd_snapshot!(context, context.run().arg("-v").env("PATH", &path).env("RUSTC", "/missing-rustc").env("CARGO_NET_OFFLINE", "true"), @r#"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+        standalone...............................................................Passed
+        - hook id: standalone
+        - duration: [TIME]
+
+          built with system Rust
+
+        ----- stderr -----
+        "#);
+            }
+        }
+        assert!(
+            !context.home_dir().child("tools/rustup").exists(),
+            "unexpected rustup bootstrap"
+        );
+        Ok(())
+    }
+}
+
+/// Test `language_version` parsing and installation for Rust hooks.
+#[cfg(feature = "ci")]
+#[test]
+fn language_version() -> Result<()> {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -40,21 +295,18 @@ fn language_version() -> Result<()> {
                 language_version: '1.70'
                 always_run: true
                 pass_filenames: false
-    "});
-    context.git_add(".");
+    "})
+        .init_git();
 
     let rust_dir = context.home_dir().child("tools/rustup/toolchains");
     rust_dir.assert(predicates::path::missing());
 
-    let filters = [
+    let context = context.with_filters([
         (r"rustc (1\.70)\.\d{1,2} .+", "rustc $1.X"), // Keep 1.70.X format
         (r"rustc 1\.\d{1,3}\.\d{1,2} .+", "rustc 1.X.X"), // Others become 1.X.X
-    ]
-    .into_iter()
-    .chain(context.filters())
-    .collect::<Vec<_>>();
+    ]);
 
-    cmd_snapshot!(filters, context.run().arg("-v"), @r#"
+    cmd_snapshot!(context, context.run().arg("-v"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -107,24 +359,23 @@ fn language_version() -> Result<()> {
 /// Test `rustup` installer.
 #[test]
 fn rustup_installer() {
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
               - id: rustup-test
                 name: rustup-test
                 language: rust
+                language_version:
+                  preference: only-managed
                 entry: rustc --version
-   "});
-    context.git_add(".");
-    let filters = [(r"rustc 1\.\d{1,3}\.\d{1,2} .+", "rustc 1.X.X")]
-        .into_iter()
-        .chain(context.filters())
-        .collect::<Vec<_>>();
+       "})
+        .init_git();
 
-    cmd_snapshot!(filters, context.run().arg("-v").env(EnvVars::PREK_INTERNAL__RUSTUP_BINARY_NAME, "non-exist-rustup"), @r#"
+    let context = context.with_filter(r"rustc 1\.\d{1,3}\.\d{1,2} .+", "rustc 1.X.X");
+
+    cmd_snapshot!(context, context.run().arg("-v").env(EnvVars::PREK_INTERNAL__RUSTUP_BINARY_NAME, "non-exist-rustup"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -141,10 +392,8 @@ fn rustup_installer() {
 /// Test that `additional_dependencies` with cli: prefix are installed correctly.
 #[test]
 fn additional_dependencies_cli() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
@@ -156,11 +405,10 @@ fn additional_dependencies_cli() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "#});
+    "#})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -174,15 +422,113 @@ fn additional_dependencies_cli() {
     ");
 }
 
+/// Test cargo-binstall is used only for crates.io CLI dependencies.
+#[cfg(feature = "ci")]
+#[test]
+fn cargo_binstall_is_used_only_for_crates_io_cli_dependencies() {
+    let context = TestEnv::new()
+        .with_file(
+            "Cargo.toml",
+            indoc::indoc! {r#"
+                [package]
+                name = "cargo-binstall-test"
+                version = "0.1.0"
+                edition = "2021"
+            "#},
+        )
+        .init_git();
+    let hook_repo = context
+        .create_hook_repo(
+            "rust-cargo-hook",
+            indoc::indoc! {r"
+                - id: cargo-hook
+                  name: cargo-hook
+                  language: rust
+                  entry: prek-cargo-hook
+            "},
+        )
+        .with_file(
+            "Cargo.toml",
+            indoc::indoc! {r#"
+                [package]
+                name = "prek-cargo-hook"
+                version = "0.1.0"
+                edition = "2021"
+            "#},
+        )
+        .with_file(
+            "Cargo.lock",
+            indoc::indoc! {r#"
+                # This file is automatically @generated by Cargo.
+                # It is not intended for manual editing.
+                version = 4
+
+                [[package]]
+                name = "prek-cargo-hook"
+                version = "0.1.0"
+            "#},
+        )
+        .with_file(
+            "src/main.rs",
+            indoc::indoc! {r#"
+                fn main() {
+                    println!("installed from checkout");
+                }
+            "#},
+        )
+        .build();
+
+    context.write_config(indoc::formatdoc! {r#"
+        repos:
+          - repo: {hook_repo}
+            rev: v1.0.0
+            hooks:
+              - id: cargo-hook
+                language_version: system
+                always_run: true
+                verbose: true
+                pass_filenames: false
+          - repo: local
+            hooks:
+              - id: binstall-cli
+                name: binstall-cli
+                language: rust
+                entry: cargo-get package.name
+                additional_dependencies: ["cli:cargo-get:1.4.0"]
+                language_version: system
+                always_run: true
+                verbose: true
+                pass_filenames: false
+    "#});
+    context.git().add(".");
+
+    cmd_snapshot!(context, context.run()
+        .env(EnvVars::PREK_USE_CARGO_BINSTALL, "1"), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    cargo-hook...............................................................Passed
+    - hook id: cargo-hook
+    - duration: [TIME]
+
+      installed from checkout
+    binstall-cli.............................................................Passed
+    - hook id: binstall-cli
+    - duration: [TIME]
+
+      cargo-binstall-test
+
+    ----- stderr -----
+    "#);
+}
+
 /// Test that remote Rust hooks are installed and run correctly.
 #[test]
 fn remote_hooks() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
-          - repo: https://github.com/prek-test-repos/rust-hooks
+          - repo: https://github.com/prek-ci/rust-hooks
             rev: v1.0.0
             hooks:
               - id: hello-world
@@ -190,15 +536,16 @@ fn remote_hooks() {
                 pass_filenames: false
                 always_run: true
                 args: ["Hello World"]
-    "#});
-    context.git_add(".");
+    "#})
+        .init_git();
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
     Hello World..............................................................Passed
     - hook id: hello-world
+    - description: echoes its arguments
     - duration: [TIME]
 
       Hello World
@@ -210,27 +557,26 @@ fn remote_hooks() {
 /// Test that remote Rust hooks from non-workspace repos are installed and run correctly.
 #[test]
 fn remote_hook_non_workspace() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
-          - repo: https://github.com/prek-test-repos/rust-hooks-non-workspace
+          - repo: https://github.com/prek-ci/rust-hooks-non-workspace
             rev: v1.0.0
             hooks:
               - id: hello-world
                 verbose: true
                 pass_filenames: false
                 always_run: true
-    "});
-    context.git_add(".");
+    "})
+        .init_git();
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
     hello-world..............................................................Passed
     - hook id: hello-world
+    - description: A simple hello world hook
     - duration: [TIME]
 
       Hello, Prek!
@@ -243,12 +589,10 @@ fn remote_hook_non_workspace() {
 /// This verifies that the shared repo is not modified when adding dependencies.
 #[test]
 fn remote_hooks_with_lib_deps() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
-          - repo: https://github.com/prek-test-repos/rust-hooks
+          - repo: https://github.com/prek-ci/rust-hooks
             rev: v1.0.0
             hooks:
               - id: hello-world-lib-deps
@@ -256,15 +600,16 @@ fn remote_hooks_with_lib_deps() {
                 verbose: true
                 pass_filenames: false
                 always_run: true
-    "#});
-    context.git_add(".");
+    "#})
+        .init_git();
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
     Hello World Lib Deps.....................................................Passed
     - hook id: hello-world-lib-deps
+    - description: requires a library dependency to be added
     - duration: [TIME]
 
       42

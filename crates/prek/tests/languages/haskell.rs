@@ -1,15 +1,11 @@
-use assert_fs::fixture::{FileWriteStr, PathChild};
 use prek_consts::env_vars::EnvVars;
 
-use crate::common::{TestContext, cmd_snapshot};
+use crate::common::{TestEnv, cmd_snapshot};
 
 #[test]
-fn local_hook() -> anyhow::Result<()> {
-    let context = TestContext::new();
-
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn local_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -20,12 +16,10 @@ fn local_hook() -> anyhow::Result<()> {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "});
-
-    context
-        .work_dir()
-        .child("hello.cabal")
-        .write_str(indoc::indoc! {r"
+    "})
+        .with_file(
+            "hello.cabal",
+            indoc::indoc! {r"
             cabal-version:       3.0
             name:                hello
             version:             0.1.0.0
@@ -35,20 +29,19 @@ fn local_hook() -> anyhow::Result<()> {
               main-is:             Main.hs
               default-language:    GHC2021
               build-depends:       base >= 4.19 && < 5
-        "})?;
-
-    context
-        .work_dir()
-        .child("Main.hs")
-        .write_str(indoc::indoc! {r#"
+        "},
+        )
+        .with_file(
+            "Main.hs",
+            indoc::indoc! {r#"
             module Main where
             main :: IO ()
             main = putStrLn "Hello Haskell!"
-        "#})?;
+        "#},
+        )
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run().env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1"), @"
+    cmd_snapshot!(context, context.run().env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1"), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -62,7 +55,7 @@ fn local_hook() -> anyhow::Result<()> {
     ");
 
     // Run again to check `health_check` works correctly.
-    cmd_snapshot!(context.filters(), context.run().env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1"), @"
+    cmd_snapshot!(context, context.run().env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1"), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -74,17 +67,80 @@ fn local_hook() -> anyhow::Result<()> {
 
     ----- stderr -----
     ");
+}
 
-    Ok(())
+#[test]
+fn library_and_executable_share_name() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: local
+            hooks:
+              - id: hello
+                name: hello
+                language: haskell
+                entry: hello
+                always_run: true
+                verbose: true
+                pass_filenames: false
+    "})
+        .with_file(
+            "hello.cabal",
+            indoc::indoc! {r"
+            cabal-version:       3.0
+            name:                hello
+            version:             0.1.0.0
+            build-type:          Simple
+
+            library
+              exposed-modules:     Hello
+              hs-source-dirs:      src
+              default-language:    GHC2021
+              build-depends:       base >= 4.19 && < 5
+
+            executable hello
+              main-is:             Main.hs
+              hs-source-dirs:      app
+              default-language:    GHC2021
+              build-depends:       base >= 4.19 && < 5, hello
+        "},
+        )
+        .with_file(
+            "src/Hello.hs",
+            indoc::indoc! {r#"
+            module Hello (hello) where
+            hello :: String
+            hello = "Hello, World!"
+        "#},
+        )
+        .with_file(
+            "app/Main.hs",
+            indoc::indoc! {r#"
+            module Main where
+            main :: IO ()
+            main = putStrLn "Hello from exe"
+        "#},
+        )
+        .init_git();
+
+    cmd_snapshot!(context, context.run().env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    hello....................................................................Passed
+    - hook id: hello
+    - duration: [TIME]
+
+      Hello from exe
+
+    ----- stderr -----
+    ");
 }
 
 #[test]
 fn additional_dependencies() {
-    let context = TestContext::new();
-
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
@@ -96,13 +152,10 @@ fn additional_dependencies() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "#});
+    "#})
+        .init_git();
 
-    context.git_add(".");
-
-    let filters = context.filters();
-
-    cmd_snapshot!(filters, context.run().env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1"), @"
+    cmd_snapshot!(context, context.run().env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1"), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -118,25 +171,19 @@ fn additional_dependencies() {
 
 #[test]
 fn remote_hook() {
-    let context = TestContext::new();
-
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
-          - repo: https://github.com/prek-test-repos/haskell-hooks
+          - repo: https://github.com/prek-ci/haskell-hooks
             rev: v1.0.0
             hooks:
               - id: hello
                 always_run: true
                 verbose: true
-    "});
+    "})
+        .init_git();
 
-    context.git_add(".");
-
-    let filters = context.filters();
-
-    cmd_snapshot!(filters, context.run().env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1"), @"
+    cmd_snapshot!(context, context.run().env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1"), @"
     success: true
     exit_code: 0
     ----- stdout -----

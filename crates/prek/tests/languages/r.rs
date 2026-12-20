@@ -1,18 +1,17 @@
-use assert_fs::fixture::{FileWriteStr, PathChild, PathCreateDir};
-use prek_consts::PRE_COMMIT_HOOKS_YAML;
+use assert_fs::fixture::{ChildPath, FileWriteStr, PathChild, PathCreateDir};
 
-use crate::common::{TestContext, cmd_snapshot};
+use crate::common::{TestEnv, cmd_snapshot};
 
 #[test]
-fn local_hook() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-    context
-        .work_dir()
-        .child(".Rprofile")
-        .write_str(r#"stop("project .Rprofile should not be loaded")"#)?;
+fn local_hook() {
+    let context = TestEnv::new()
+        .with_file(
+            ".Rprofile",
+            r#"stop("project .Rprofile should not be loaded")"#,
+        )
+        .init_git();
 
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    context.write_config(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
@@ -25,9 +24,9 @@ fn local_hook() -> anyhow::Result<()> {
                 pass_filenames: false
     "#});
 
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -41,7 +40,7 @@ fn local_hook() -> anyhow::Result<()> {
     ");
 
     // Run again to verify the `check_health` logic.
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -53,18 +52,17 @@ fn local_hook() -> anyhow::Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn local_hook_with_relative_additional_dependency() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    context.init_project();
+fn local_hook_with_absolute_additional_dependency() -> anyhow::Result<()> {
+    let context = TestEnv::new().init_git();
 
-    write_local_r_package(&context, "localdep")?;
+    write_local_r_package(context.work_dir(), "localdep")?;
+    let dependency_path = std::path::absolute(context.child("localdep").path())?;
+    let dependency = serde_json::to_string(&dependency_path)?;
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::formatdoc! {r"
         repos:
           - repo: local
             hooks:
@@ -72,15 +70,15 @@ fn local_hook_with_relative_additional_dependency() -> anyhow::Result<()> {
                 name: r-local-dep
                 language: r
                 entry: Rscript -e 'localdep::hello()'
-                additional_dependencies: [./localdep]
+                additional_dependencies: [{dependency}]
                 always_run: true
                 verbose: true
                 pass_filenames: false
     "});
 
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -98,32 +96,24 @@ fn local_hook_with_relative_additional_dependency() -> anyhow::Result<()> {
 
 #[test]
 fn remote_repo_install() -> anyhow::Result<()> {
-    let hook_repo = TestContext::new();
-    hook_repo.init_project();
-
-    hook_repo
-        .work_dir()
-        .child(PRE_COMMIT_HOOKS_YAML)
-        .write_str(indoc::indoc! {r"
+    let context = TestEnv::new().init_git();
+    let hook_repo = context
+        .create_hook_repo(
+            "r-hook",
+            indoc::indoc! {r"
             - id: r-remote
               name: r-remote
               language: r
               entry: Rscript hello.R
-        "})?;
-    hook_repo
-        .work_dir()
-        .child("hello.R")
-        .write_str("localdep::hello()")?;
-    write_local_r_package(&hook_repo, "localdep")?;
-    write_renv_project(&hook_repo)?;
+        "},
+        )
+        .with_file("hello.R", "localdep::hello()");
+    write_local_r_package(hook_repo.path(), "localdep")?;
+    write_renv_project(hook_repo.path())?;
 
-    hook_repo.git_add(".");
-    hook_repo.git_commit("Add R hook");
-    hook_repo.git_tag("v1.0.0");
+    let hook_repo = hook_repo.build();
 
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config(&indoc::formatdoc! {r"
+    context.write_config(indoc::formatdoc! {r"
         repos:
           - repo: {}
             rev: v1.0.0
@@ -133,11 +123,11 @@ fn remote_repo_install() -> anyhow::Result<()> {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    ", hook_repo.work_dir().display()});
+    ", hook_repo});
 
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -155,9 +145,8 @@ fn remote_repo_install() -> anyhow::Result<()> {
 
 #[test]
 fn language_version() {
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -169,11 +158,10 @@ fn language_version() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "});
+    "})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 2
     ----- stdout -----
@@ -185,8 +173,8 @@ fn language_version() {
     ");
 }
 
-fn write_local_r_package(context: &TestContext, name: &str) -> anyhow::Result<()> {
-    let package_dir = context.work_dir().child(name);
+fn write_local_r_package(work_dir: &ChildPath, name: &str) -> anyhow::Result<()> {
+    let package_dir = work_dir.child(name);
     package_dir.create_dir_all()?;
     package_dir
         .child("DESCRIPTION")
@@ -213,11 +201,8 @@ fn write_local_r_package(context: &TestContext, name: &str) -> anyhow::Result<()
     Ok(())
 }
 
-fn write_renv_project(context: &TestContext) -> anyhow::Result<()> {
-    context
-        .work_dir()
-        .child("renv.lock")
-        .write_str(indoc::indoc! {r#"
+fn write_renv_project(work_dir: &ChildPath) -> anyhow::Result<()> {
+    work_dir.child("renv.lock").write_str(indoc::indoc! {r#"
             {
               "R": {
                 "Version": "4.6.0",
@@ -238,7 +223,7 @@ fn write_renv_project(context: &TestContext) -> anyhow::Result<()> {
               }
             }
         "#})?;
-    let renv_dir = context.work_dir().child("renv");
+    let renv_dir = work_dir.child("renv");
     renv_dir.create_dir_all()?;
     renv_dir.child("activate.R").write_str(indoc::indoc! {r#"
             lib_dir <- file.path(getwd(), "library")

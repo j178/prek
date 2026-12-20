@@ -15,5 +15,6 @@ ignore:
   - "tests/**/*"
   - "examples/**/*"
   - "target/**/*"
-  - "crates/prek-pty/**/*"
+  - "crates/prek-ignore/**/*"
+  - "crates/prek-update/**/*"
   - "crates/prek-yaml/**/*"

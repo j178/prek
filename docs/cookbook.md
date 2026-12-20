@@ -4,48 +4,31 @@ Short recipes for setup patterns that go beyond the default project-local workfl
 
 ## Enable a Global Hook with Git Config
 
-Git 2.54 introduced [config-based hooks](https://github.blog/open-source/git/highlights-from-git-2-54/#h-config-based-hooks), which let Git run hooks from config instead of hook scripts.
-This is useful when you want a personal `prek` hook that works across repositories.
-
-Choose the Git hook event you want to run on, for example `pre-commit`, then register a global config-based hook:
-
-=== "git config command"
-
-    ```bash
-    git config --global hook.prek-pre-commit.event pre-commit
-    git config --global hook.prek-pre-commit.command 'prek hook-impl --hook-type pre-commit --skip-on-missing-config --'
-    ```
-
-=== "gitconfig file"
-
-    Edit your global Git config directly, for example in `~/.gitconfig`:
-
-    ```gitconfig
-    [hook "prek-pre-commit"]
-        event = pre-commit
-        command = prek hook-impl --hook-type pre-commit --skip-on-missing-config --
-    ```
-
-The config has three moving parts:
-
-- `hook.<friendly-name>.event`: the Git hook event to listen for, such as `pre-commit`, `pre-push`, or `commit-msg`.
-- `hook.<friendly-name>.command`: the command Git runs for that event.
-- `<friendly-name>`: a user-defined name for this configured hook. Keep it unique in your Git config.
-
-!!! tip "Keep these command options"
-
-    Keep `--skip-on-missing-config` in the command so repositories without a `prek.toml` or `.pre-commit-config.yaml` do not fail ordinary Git operations.
-
-    Keep the trailing `--` so Git-provided hook arguments, such as a `commit-msg` filename or `pre-push` remote name and URL, are forwarded to `prek hook-impl` instead of being parsed as hook selectors.
-
-By default, `prek hook-impl` discovers the current repository's config.
-If you want one global hook config to run in every repository, pass that config explicitly:
+On Git 2.54 or later, run this command once, from any directory, to enable prek
+across your repositories:
 
 ```bash
-git config --global hook.<friendly-name>.command 'prek hook-impl --hook-type <event> --config <config-file> --'
+prek install --scope global
 ```
 
-For example, a global config file at `~/.config/prek/global-hooks.toml` can run gitleaks in every repository:
+When you commit, prek discovers the configuration in that repository. If the
+repository has no configuration, the commit proceeds. Use `--hook-type` to
+register another event, for example `prek install --scope global --hook-type pre-push`.
+
+!!! warning "Only enable discovery for repositories you trust"
+
+    A repository you commit to can run the hooks in its configuration with your
+    user permissions. If you work with untrusted repositories, choose a fixed
+    configuration you control. See the [Security Guide](security.md).
+
+To run the same checks everywhere, pass your configuration file at install time:
+
+```bash
+prek install --scope global --config ~/.config/prek/global-hooks.toml
+```
+
+prek records the absolute path and reads the file each time the hook runs.
+You can edit it without reinstalling. For example, to run gitleaks:
 
 ```toml
 [[repos]]
@@ -54,9 +37,39 @@ rev = "v8.24.2"
 hooks = [{ id = "gitleaks" }]
 ```
 
-Then point the global Git hook at that config:
+A repository or worktree installation takes precedence for the same event, including
+an executable prek or pre-commit shim. To see which hooks Git will run in the current
+checkout, use `git hook list --show-scope pre-commit`.
+
+### Disable a global hook in one repository
+
+prek names its configured hooks `prek-managed-<event>`. The following command
+disables prek's `pre-commit` hook in one repository and its linked worktrees.
 
 ```bash
-git config --global hook.gitleaks.event pre-commit
-git config --global hook.gitleaks.command 'prek hook-impl --hook-type pre-commit --config ~/.config/prek/global-hooks.toml --'
+git config --local hook.prek-managed-pre-commit.enabled false
 ```
+
+Git honors this setting even after `prek install --scope repo`. Other hooks for
+the same event still run. Remove the override to inherit the setting again.
+
+```bash
+git config --local --unset hook.prek-managed-pre-commit.enabled
+```
+
+### Remove a global config-based hook
+
+```bash
+prek uninstall --scope global --hook-type pre-commit
+prek uninstall --scope global --all
+```
+
+The first command removes the global pre-commit registration. The second removes
+all global events installed by prek. If you previously registered a hook manually,
+remove its section by name, for example `git config --global --remove-section hook.prek-pre-commit`.
+
+## More recipes
+
+- [Run an existing project linter or formatter](local-hooks.md)
+- [Run hooks in continuous integration](ci.md)
+- [Migrate while preserving an existing Git hook](migration.md#keep-the-existing-hook-during-rollout)

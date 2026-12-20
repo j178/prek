@@ -3,35 +3,25 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
-use futures_util::StreamExt;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
-use semver::Version;
+use prek_consts::env_vars::{EnvParseError, EnvVars, EnvVarsRead};
 use target_lexicon::HOST;
-use tracing::{debug, trace, warn};
+use tracing::{debug, trace};
 
-use crate::checksum::Sha256Digest;
+use crate::checksum::{Sha256Digest, fetch_checksum};
 use crate::fs::{LockedFile, make_executable};
-use crate::http::{REQWEST_CLIENT, download_artifact};
-use crate::languages::rust::version::RustVersion;
+use crate::http::download_artifact;
 use crate::process::Cmd;
 use crate::store::Store;
 use crate::warn_user;
 
-#[derive(Clone)]
+/// A rustup executable for inspecting and installing toolchains.
 pub(crate) struct Rustup {
     bin: PathBuf,
-    rustup_home: PathBuf,
-}
-
-pub(crate) struct ToolchainInfo {
-    pub(crate) name: String,
-    pub(crate) path: PathBuf,
-    pub(crate) version: RustVersion,
 }
 
 static RUSTUP_BINARY_NAME: LazyLock<String> = LazyLock::new(|| {
-    EnvVars
-        .var(EnvVars::PREK_INTERNAL__RUSTUP_BINARY_NAME)
+    EnvVars::PREK_INTERNAL__RUSTUP_BINARY_NAME
+        .str()
         .unwrap_or_else(|_| "rustup".to_string())
 });
 
@@ -44,60 +34,47 @@ enum RustupProfile {
     Complete,
 }
 
-fn rustup_profile(env_vars: &impl EnvVarsRead) -> RustupProfile {
-    let Ok(value) = env_vars.var(EnvVars::PREK_RUST_PROFILE) else {
-        return RustupProfile::default();
-    };
-
-    value.parse().unwrap_or_else(|_| {
-        let default = RustupProfile::default();
-        warn_user!(
-            "Invalid value for {}: {:?}. Expected minimal, default, or complete; using default ({:?})",
-            EnvVars::PREK_RUST_PROFILE,
-            value,
-            default.as_ref(),
-        );
-        default
-    })
+fn rustup_profile(env: &impl EnvVarsRead) -> RustupProfile {
+    let var = EnvVars::PREK_RUST_PROFILE.in_env(env);
+    match var.parse() {
+        Ok(Some(profile)) => profile,
+        Ok(None) | Err(EnvParseError::NotUnicode(_)) => RustupProfile::default(),
+        Err(EnvParseError::Invalid { value, .. }) => {
+            let default = RustupProfile::default();
+            warn_user!(
+                "Invalid value for {var}: {value:?}. Expected minimal, default, or complete; using default ({:?})",
+                default.as_ref(),
+            );
+            default
+        }
+    }
 }
 
 impl Rustup {
-    pub(crate) fn rustup_home(&self) -> &Path {
-        &self.rustup_home
+    /// Find prek's cached rustup, falling back to PATH.
+    pub(crate) fn find(managed_root: &Path) -> Option<Self> {
+        let bin = managed_root.join("rustup").with_extension(EXE_EXTENSION);
+        if bin.is_file() {
+            return Some(Self { bin });
+        }
+
+        let bin = which::which(&*RUSTUP_BINARY_NAME).ok()?;
+
+        Some(Self { bin })
     }
 
     /// Install rustup if not already installed.
     pub(crate) async fn install(store: &Store, rustup_home: &Path) -> Result<Self> {
-        // 1) Check system installed `rustup`
-        if let Ok(rustup_path) = which::which(&*RUSTUP_BINARY_NAME) {
-            trace!("Using system installed rustup at {}", rustup_path.display());
-            return Ok(Self {
-                bin: rustup_path,
-                rustup_home: rustup_home.to_path_buf(),
-            });
+        if let Some(rustup) = Self::find(rustup_home) {
+            return Ok(rustup);
         }
 
-        // 2) Check if already installed in store
-        let rustup_path = rustup_home.join("rustup").with_extension(EXE_EXTENSION);
-
-        if rustup_path.is_file() {
-            trace!("Using managed rustup at {}", rustup_path.display());
-            return Ok(Self {
-                bin: rustup_path,
-                rustup_home: rustup_home.to_path_buf(),
-            });
-        }
-
-        // 3) Install rustup
         fs_err::tokio::create_dir_all(&rustup_home).await?;
         let _lock = LockedFile::acquire(rustup_home.join(".lock"), "rustup").await?;
 
-        if rustup_path.is_file() {
-            trace!("Using managed rustup at {}", rustup_path.display());
-            return Ok(Self {
-                bin: rustup_path,
-                rustup_home: rustup_home.to_path_buf(),
-            });
+        if let Some(rustup) = Self::find(rustup_home) {
+            trace!("Using rustup at {}", rustup.bin.display());
+            return Ok(rustup);
         }
 
         Self::download(store, rustup_home)
@@ -113,51 +90,35 @@ impl Rustup {
             "rustup-init"
         };
         let url = format!("https://static.rust-lang.org/rustup/dist/{triple}/{filename}");
+
         // Save "rustup-init" as "rustup", this is what "rustup-init" does when setting up.
         let target = rustup_home.join("rustup").with_extension(EXE_EXTENSION);
         let checksum_url = format!("{url}.sha256");
 
         let download = download_artifact(&url, filename, store, async || {
-            Self::fetch_checksum(&checksum_url).await
+            let Some(checksum) = fetch_checksum(&checksum_url).await? else {
+                return Ok(None);
+            };
+
+            digest_from_rustup_checksum(&checksum)
         })
         .await?;
         make_executable(download.path())?;
 
-        // Move to final location
-        if target.exists() {
-            debug!(path = %target.display(), "Removing existing rustup");
-            fs_err::tokio::remove_file(&target).await?;
-        }
         debug!(path = %target.display(), "Installing rustup");
-        fs_err::tokio::rename(download.path(), &target).await?;
+        crate::fs::rename_with_retry(download.path(), &target).await?;
 
-        Ok(Self {
-            bin: target,
-            rustup_home: rustup_home.to_path_buf(),
-        })
+        Ok(Self { bin: target })
     }
 
-    async fn fetch_checksum(checksum_url: &str) -> Result<Option<Sha256Digest>> {
-        let response = REQWEST_CLIENT
-            .get(checksum_url)
-            .send()
-            .await
-            .with_context(|| format!("Failed to fetch rustup checksum from {checksum_url}"))?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-
-        let checksum = response
-            .error_for_status()
-            .with_context(|| format!("Failed to fetch rustup checksum from {checksum_url}"))?
-            .text()
-            .await?;
-        digest_from_rustup_checksum(&checksum)
-    }
-
-    pub(crate) async fn install_toolchain(&self, toolchain: &str) -> Result<PathBuf> {
+    /// Install a toolchain into the given rustup home and return its directory.
+    pub(crate) async fn install_toolchain(
+        &self,
+        rustup_home: &Path,
+        toolchain: &str,
+    ) -> Result<PathBuf> {
         let output = Cmd::new(&self.bin)
-            .env(EnvVars::RUSTUP_HOME, &self.rustup_home)
+            .env(EnvVars::RUSTUP_HOME, rustup_home)
             .env(EnvVars::RUSTUP_AUTO_INSTALL, "0")
             .arg("toolchain")
             .arg("install")
@@ -175,14 +136,8 @@ impl Rustup {
         let installed_name = stdout
             .lines()
             .find_map(|line| {
-                let line = line.trim();
-                let (name, _) = line.split_once(" installed")?;
-                let name = name.trim();
-                if name.is_empty() {
-                    None
-                } else {
-                    Some(name.to_string())
-                }
+                let (name, _) = line.trim().split_once(" installed")?;
+                Some(name.trim())
             })
             .with_context(|| {
                 format!(
@@ -190,45 +145,11 @@ impl Rustup {
                 )
             })?;
 
-        Ok(self.rustup_home.join("toolchains").join(installed_name))
+        Ok(rustup_home.join("toolchains").join(installed_name))
     }
 
-    /// List installed toolchains managed by prek.
-    pub(crate) async fn list_installed_toolchains(&self) -> Result<Vec<ToolchainInfo>> {
-        let output = Cmd::new(&self.bin)
-            .arg("toolchain")
-            .arg("list")
-            .arg("-v")
-            .env(EnvVars::RUSTUP_HOME, &self.rustup_home)
-            .env(EnvVars::RUSTUP_AUTO_INSTALL, "0")
-            .check(true)
-            .output()
-            .await
-            .context("Failed to list installed toolchains")?;
-
-        let entries: Vec<(String, PathBuf)> = str::from_utf8(&output.stdout)?
-            .lines()
-            .filter_map(parse_toolchain_line)
-            .collect();
-
-        let infos: Vec<ToolchainInfo> = futures_util::stream::iter(entries)
-            .map(async move |(name, path)| toolchain_info(name, path).await)
-            .buffer_unordered(8)
-            .filter_map(async move |result| match result {
-                Ok(info) => Some(info),
-                Err(e) => {
-                    warn!("Skipping invalid toolchain: {e:#}");
-                    None
-                }
-            })
-            .collect()
-            .await;
-
-        Ok(infos)
-    }
-
-    /// List system-installed Rust toolchains.
-    pub(crate) async fn list_system_toolchains(&self) -> Result<Vec<ToolchainInfo>> {
+    /// List toolchain directories in the current rustup home.
+    pub(crate) async fn list_toolchains(&self) -> Result<Vec<PathBuf>> {
         let output = Cmd::new(&self.bin)
             .arg("toolchain")
             .arg("list")
@@ -237,27 +158,36 @@ impl Rustup {
             .check(true)
             .output()
             .await
-            .context("Failed to list system toolchains")?;
+            .context("Failed to list Rust toolchains")?;
 
-        let entries: Vec<(String, PathBuf)> = str::from_utf8(&output.stdout)?
+        let entries = str::from_utf8(&output.stdout)?
             .lines()
             .filter_map(parse_toolchain_line)
             .collect();
 
-        let infos: Vec<ToolchainInfo> = futures_util::stream::iter(entries)
-            .map(async move |(name, path)| toolchain_info(name, path).await)
-            .buffer_unordered(8)
-            .filter_map(async move |result| match result {
-                Ok(info) => Some(info),
-                Err(e) => {
-                    warn!("Skipping invalid toolchain: {e:#}");
-                    None
-                }
-            })
-            .collect()
-            .await;
+        Ok(entries)
+    }
 
-        Ok(infos)
+    pub(crate) async fn resolve_rustc(executable: &Path, cwd: &Path) -> Result<PathBuf> {
+        let resolved = dunce::canonicalize(executable)?;
+        let rustup = resolved
+            .with_file_name("rustup")
+            .with_extension(EXE_EXTENSION);
+
+        // rustup proxies can be hard links, so canonicalizing alone does not identify them.
+        if !same_file::is_same_file(&resolved, &rustup).unwrap_or(false) {
+            return Ok(executable.to_path_buf());
+        }
+
+        let output = Cmd::new(&rustup)
+            .args(["which", "rustc"])
+            .current_dir(cwd)
+            .env(EnvVars::RUSTUP_AUTO_INSTALL, "0")
+            .check(true)
+            .output()
+            .await?;
+
+        Ok(PathBuf::from(str::from_utf8(&output.stdout)?.trim()))
     }
 }
 
@@ -265,49 +195,18 @@ fn digest_from_rustup_checksum(contents: &str) -> Result<Option<Sha256Digest>> {
     let Some(digest) = contents.split_whitespace().next() else {
         return Ok(None);
     };
+
     digest.parse().map(Some)
 }
 
-fn parse_toolchain_line(line: &str) -> Option<(String, PathBuf)> {
+fn parse_toolchain_line(line: &str) -> Option<PathBuf> {
     // Typical formats:
     // "stable-aarch64-apple-darwin (default) /Users/me/.rustup/toolchains/stable-aarch64-apple-darwin"
     // "nightly-x86_64-unknown-linux-gnu /home/me/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu"
-    let parts: Vec<_> = line.split_whitespace().collect();
-    let name = (*parts.first()?).to_string();
-    let path = parts.last()?;
-    let path = PathBuf::from(path);
-    if path.exists() {
-        Some((name, path))
-    } else {
-        None
-    }
-}
-
-async fn toolchain_info(name: String, toolchain_dir: PathBuf) -> Result<ToolchainInfo> {
-    let rustc = toolchain_dir
-        .join("bin")
-        .join("rustc")
-        .with_extension(EXE_EXTENSION);
-
-    let output = Cmd::new(&rustc)
-        .arg("--version")
-        .check(true)
-        .output()
-        .await
-        .with_context(|| format!("Failed to read version from {}", rustc.display()))?;
-
-    let version_str = str::from_utf8(&output.stdout)?
-        .split_whitespace()
-        .nth(1)
-        .context("Failed to parse rustc --version output")?;
-    let version = Version::parse(version_str)?;
-    let version = RustVersion::from_path(&version, &toolchain_dir);
-
-    Ok(ToolchainInfo {
-        name,
-        path: toolchain_dir,
-        version,
-    })
+    line.split_whitespace()
+        .next_back()
+        .map(PathBuf::from)
+        .filter(|path| path.exists())
 }
 
 #[cfg(test)]

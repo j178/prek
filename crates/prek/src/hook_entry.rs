@@ -2,12 +2,58 @@ use std::ffi::{OsStr, OsString};
 use std::ops::Deref;
 use std::path::Path;
 
+use anyhow::Context;
 use tempfile::TempDir;
 
 use crate::config::Shell;
 use crate::hook::Error;
 use crate::languages::resolve_command;
 use crate::store::Store;
+
+pub(crate) struct ExpandContext<'a> {
+    pub(crate) hook_repo: &'a Path,
+    pub(crate) config_dir: &'a Path,
+}
+
+impl ExpandContext<'_> {
+    pub(crate) fn parse_command(&self, entry: &str) -> anyhow::Result<Vec<OsString>> {
+        let words = shlex::split(entry)
+            .with_context(|| format!("Failed to parse entry `{entry}` as commands"))?;
+        if words.is_empty() {
+            anyhow::bail!("Failed to parse entry: entry is empty");
+        }
+        Ok(self.expand_args(words))
+    }
+
+    pub(crate) fn expand_args(&self, args: Vec<String>) -> Vec<OsString> {
+        args.into_iter().map(|arg| self.expand_arg(arg)).collect()
+    }
+
+    fn expand_arg(&self, arg: String) -> OsString {
+        let paths = [
+            ("{hook_repo}", self.hook_repo),
+            ("{config_dir}", self.config_dir),
+        ];
+        let mut expanded = OsString::new();
+        let mut end = 0;
+
+        // Scan only the original argument. An inserted directory name may contain a placeholder.
+        for (start, _) in arg.match_indices('{') {
+            let rest = &arg[start..];
+            if let Some((token, path)) = paths.iter().find(|(token, _)| rest.starts_with(token)) {
+                expanded.push(&arg[end..start]);
+                expanded.push(path);
+                end = start + token.len();
+            }
+        }
+
+        if end == 0 {
+            return arg.into();
+        }
+        expanded.push(&arg[end..]);
+        expanded
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct PreparedHookEntry {
@@ -16,7 +62,7 @@ pub(crate) struct PreparedHookEntry {
 }
 
 impl PreparedHookEntry {
-    fn direct(argv: Vec<OsString>) -> Self {
+    pub(crate) fn argv(argv: Vec<OsString>) -> Self {
         Self {
             argv,
             _temp_dir: None,
@@ -28,10 +74,6 @@ impl PreparedHookEntry {
             argv,
             _temp_dir: Some(temp_dir),
         }
-    }
-
-    pub(crate) fn argv(&self) -> &[OsString] {
-        &self.argv
     }
 
     pub(crate) fn argv_mut(&mut self) -> &mut Vec<OsString> {
@@ -49,120 +91,42 @@ impl Deref for PreparedHookEntry {
 
 #[derive(Debug, Clone)]
 pub(crate) enum HookEntry {
-    Direct(DirectHookEntry),
+    Argv(Vec<OsString>),
+    Literal(String),
     Shell(ShellHookEntry),
 }
 
 impl HookEntry {
-    pub(crate) fn new(hook: String, entry: String, shell: Option<Shell>) -> Self {
-        match shell {
-            Some(shell) => Self::Shell(ShellHookEntry { hook, entry, shell }),
-            None => Self::Direct(DirectHookEntry { hook, entry }),
+    pub(crate) fn shell(hook: String, entry: String, shell: Shell) -> Self {
+        Self::Shell(ShellHookEntry { hook, entry, shell })
+    }
+
+    pub(crate) fn argv(&self) -> anyhow::Result<&[OsString]> {
+        match self {
+            Self::Argv(argv) => Ok(argv),
+            _ => anyhow::bail!("Expected a command entry"),
         }
     }
 
-    /// Split the entry and resolve the command by parsing its shebang.
+    pub(crate) fn literal(&self) -> anyhow::Result<&str> {
+        match self {
+            Self::Literal(text) => Ok(text),
+            _ => anyhow::bail!("Expected a literal entry"),
+        }
+    }
+
+    /// Resolve the executable in the hook environment.
     pub(crate) fn resolve(
         &self,
         env_path: Option<&OsStr>,
+        cwd: &Path,
         store: &Store,
-    ) -> Result<PreparedHookEntry, Error> {
-        match self {
-            Self::Direct(entry) => entry.resolve(env_path),
-            Self::Shell(entry) => entry.resolve(env_path, store),
+    ) -> anyhow::Result<PreparedHookEntry> {
+        if let Self::Shell(entry) = self {
+            return Ok(entry.resolve(env_path, cwd, store)?);
         }
-    }
-
-    /// Resolve a `language: script` entry.
-    ///
-    /// Without `shell`, the first token is a repository-relative script path. With `shell`,
-    /// the entry is shell source and is not rewritten as a script path.
-    pub(crate) fn resolve_script(
-        &self,
-        repo_path: &Path,
-        env_path: Option<&OsStr>,
-        store: &Store,
-    ) -> Result<PreparedHookEntry, Error> {
-        match self {
-            Self::Direct(entry) => entry.resolve_script(repo_path, env_path),
-            Self::Shell(entry) => entry.resolve(env_path, store),
-        }
-    }
-
-    /// Return the argv-style entry for execution paths that reject `shell` during validation.
-    ///
-    /// Panicking here means validation and execution support have diverged.
-    pub(crate) fn expect_direct(&self) -> &DirectHookEntry {
-        match self {
-            Self::Direct(entry) => entry,
-            Self::Shell(entry) => {
-                panic!(
-                    "Hook `{}` specified `shell`, but this execution path requires an argv-style entry",
-                    entry.hook,
-                );
-            }
-        }
-    }
-
-    pub(crate) fn shell(&self) -> Option<Shell> {
-        match self {
-            Self::Direct(_) => None,
-            Self::Shell(entry) => Some(entry.shell),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct DirectHookEntry {
-    hook: String,
-    entry: String,
-}
-
-impl DirectHookEntry {
-    /// Split the entry and resolve the command by parsing its shebang.
-    fn resolve(&self, env_path: Option<&OsStr>) -> Result<PreparedHookEntry, Error> {
-        let split = self.split()?;
-
-        Ok(PreparedHookEntry::direct(resolve_command(split, env_path)))
-    }
-
-    /// Resolve a direct `language: script` entry.
-    fn resolve_script(
-        &self,
-        repo_path: &Path,
-        env_path: Option<&OsStr>,
-    ) -> Result<PreparedHookEntry, Error> {
-        let mut split = self.split()?;
-        let cmd = repo_path.join(&split[0]);
-        split[0] = cmd.into_os_string();
-
-        Ok(PreparedHookEntry::direct(resolve_command(split, env_path)))
-    }
-
-    /// Split the entry into a list of commands.
-    pub(crate) fn split(&self) -> Result<Vec<OsString>, Error> {
-        let splits = shlex::split(&self.entry).ok_or_else(|| Error::Hook {
-            hook: self.hook.clone(),
-            error: anyhow::anyhow!("Failed to parse entry `{}` as commands", self.entry),
-        })?;
-        if splits.is_empty() {
-            return Err(Error::Hook {
-                hook: self.hook.clone(),
-                error: anyhow::anyhow!("Failed to parse entry: entry is empty"),
-            });
-        }
-        Ok(splits.into_iter().map(OsString::from).collect())
-    }
-
-    pub(crate) fn split_with_args(&self, args: &[String]) -> Result<Vec<OsString>, Error> {
-        let mut split = self.split()?;
-        split.extend(args.iter().map(OsString::from));
-        Ok(split)
-    }
-
-    /// Get the original entry string.
-    pub(crate) fn raw(&self) -> &str {
-        &self.entry
+        let argv = resolve_command(self.argv()?.to_vec(), env_path, cwd);
+        Ok(PreparedHookEntry::argv(argv))
     }
 }
 
@@ -174,7 +138,12 @@ pub(crate) struct ShellHookEntry {
 }
 
 impl ShellHookEntry {
-    fn resolve(&self, env_path: Option<&OsStr>, store: &Store) -> Result<PreparedHookEntry, Error> {
+    fn resolve(
+        &self,
+        env_path: Option<&OsStr>,
+        cwd: &Path,
+        store: &Store,
+    ) -> Result<PreparedHookEntry, Error> {
         let temp_dir = tempfile::tempdir_in(store.scratch_path())?;
         let script_path = temp_dir
             .path()
@@ -185,7 +154,7 @@ impl ShellHookEntry {
             error: anyhow::anyhow!(err).context("Failed to write shell entry script"),
         })?;
 
-        let argv = resolve_command(self.shell.argv_for_script(&script_path), env_path);
+        let argv = resolve_command(self.shell.argv_for_script(&script_path), env_path, cwd);
         Ok(PreparedHookEntry::shell(argv, temp_dir))
     }
 }
@@ -250,4 +219,22 @@ fn cmd_argv(script: OsString) -> Vec<OsString> {
         .collect::<Vec<_>>();
     argv.push(script);
     argv
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::ExpandContext;
+
+    /// Paths inserted for one placeholder must stay literal when another placeholder follows it.
+    #[test]
+    fn expansion_preserves_placeholders_in_directory_names() {
+        let ctx = ExpandContext {
+            hook_repo: Path::new("my {config_dir}"),
+            config_dir: Path::new("{hook_repo}"),
+        };
+        let arg = ctx.expand_arg("--paths={hook_repo}:{config_dir}:{unknown}".to_owned());
+        assert_eq!(arg, "--paths=my {config_dir}:{hook_repo}:{unknown}");
+    }
 }

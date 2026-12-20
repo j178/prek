@@ -1,13 +1,13 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/j178/prek/master/docs/assets/logo-dark.png">
-  <img width="600" alt="prek" src="https://raw.githubusercontent.com/j178/prek/master/docs/assets/logo.png" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/j178/prek/main/docs/assets/logo-dark.png">
+  <img width="600" alt="prek" src="https://raw.githubusercontent.com/j178/prek/main/docs/assets/logo.png" />
 </picture>
 
 <a href="https://trendshift.io/repositories/14578?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-14578" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/14578" alt="j178%2Fprek | Trendshift" width="250" height="55"/></a>
 
-[![prek](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/j178/prek/master/docs/assets/badge-v0.json)](https://github.com/j178/prek)
+[![prek](https://raw.githubusercontent.com/j178/prek/main/docs/assets/badge.svg)](https://github.com/j178/prek)
 [![PyPI version](https://img.shields.io/pypi/v/prek.svg)](https://pypi.python.org/pypi/prek)
 [![codecov](https://codecov.io/github/j178/prek/graph/badge.svg?token=MP6TY24F43)](https://codecov.io/github/j178/prek)
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/prek?period=monthly&units=INTERNATIONAL_SYSTEM&left_color=GREY&right_color=BLUE&left_text=downloads%2Fmonth)](https://pepy.tech/projects/prek)
@@ -21,16 +21,51 @@
 
 <!-- --8<-- [start: description] -->
 
-[pre-commit](https://pre-commit.com/) is a framework to run hooks written in many languages, and it manages the
-language toolchain and dependencies for running the hooks.
+prek is a framework for running hooks on your code. It runs them before you commit changes, on demand, or in CI.
+These hooks can format files, catch lint errors, detect secrets, or run any other command your project defines.
+prek also installs and manages the tools and dependencies they need.
 
-prek is a reimagined version of pre-commit, built in Rust.
-It is designed to be a faster, dependency-free and drop-in alternative for it,
-while also providing some additional long-requested features.
+You may already be familiar with the [pre-commit](https://pre-commit.com/) tool. prek is a reimagined version of it,
+built in Rust. It is faster and distributed as a single binary with no runtime dependencies. It is fully compatible
+with pre-commit configurations and hooks, so you can use it as a drop-in replacement without changing your setup.
 
 <!-- --8<-- [end: description] -->
 
 Although prek is pretty new, it’s already powering real‑world projects like [CPython](https://github.com/python/cpython), [Apache Airflow](https://github.com/apache/airflow), [FastAPI](https://github.com/fastapi/fastapi), and more projects are picking it up—see [Who is using prek?](#who-is-using-prek). If you’re looking for an alternative to `pre-commit`, please give it a try—we’d love your feedback!
+
+<!-- --8<-- [start:sponsors] -->
+
+## Sponsors
+
+Thank you to everyone supporting prek's development, including our private sponsors.
+
+### Logo sponsors
+
+<table>
+  <tr>
+    <td align="center" width="600">
+      <br />
+      <a href="https://github.com/sponsors/j178"><strong>Your logo here</strong></a>
+      <br />
+      Become a sponsor and feature your logo here.
+      <br /><br />
+    </td>
+  </tr>
+</table>
+
+### Community sponsors
+
+[Frost Ming](https://github.com/frostming) ·
+[Corry Haines](https://github.com/tabletcorry) ·
+[Janosh Riebesell](https://github.com/janosh) ·
+[Udaya Prakash](https://github.com/udaya2899) ·
+[AmarBego](https://github.com/AmarBego) ·
+[Gwyneth Peña-Siguenza](https://github.com/madebygps) ·
+[openclaw](https://github.com/openclaw)
+
+[Become a sponsor](https://github.com/sponsors/j178) and help keep prek growing.
+
+<!-- --8<-- [end:sponsors] -->
 
 <!-- --8<-- [start:features] -->
 
@@ -39,10 +74,10 @@ Although prek is pretty new, it’s already powering real‑world projects like 
 - A single binary with no dependencies, does not require Python or any other runtime.
 - [Faster](https://prek.j178.dev/benchmark/) than `pre-commit` and more efficient in disk space usage.
 - Fully compatible with the original pre-commit configurations and hooks.
-- Built-in support for monorepos (i.e. [workspace mode](https://prek.j178.dev/workspace/)), including concurrent execution for independent same-depth projects.
+- Built-in support for monorepos (i.e. [workspace mode](https://prek.j178.dev/monorepos/)), including concurrent execution for independent same-depth projects.
 - Integration with [`uv`](https://github.com/astral-sh/uv) for managing Python virtual environments and dependencies.
 - Improved toolchain installations for Python, Node.js, Bun, Go, Rust and Ruby, shared between hooks.
-- [Built-in](https://prek.j178.dev/builtin/) Rust-native implementation of some common hooks.
+- [Built-in](https://prek.j178.dev/built-in-hooks/) Rust-native implementation of some common hooks.
 
 <!-- --8<-- [end:features] -->
 
@@ -58,7 +93,7 @@ On Linux and macOS:
 <!-- --8<-- [start: linux-standalone-install] -->
 
 ```bash
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/j178/prek/releases/download/v0.4.9/prek-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/j178/prek/releases/download/v0.6.1/prek-installer.sh | sh
 ```
 
 <!-- --8<-- [end: linux-standalone-install] -->
@@ -68,7 +103,7 @@ On Windows:
 <!-- --8<-- [start: windows-standalone-install] -->
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://github.com/j178/prek/releases/download/v0.4.9/prek-installer.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/j178/prek/releases/download/v0.6.1/prek-installer.ps1 | iex"
 ```
 
 <!-- --8<-- [end: windows-standalone-install] -->
@@ -151,7 +186,7 @@ cargo binstall prek
 
 <!-- --8<-- [start: cargo-install] -->
 
-Build from source using Cargo (Rust 1.95+ is required):
+Build from source using Cargo (Rust 1.97+ is required):
 
 ```bash
 cargo install --locked prek
@@ -300,8 +335,8 @@ jobs:
   prek:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: j178/prek-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
 ```
 
 This action installs prek and runs `prek run --all-files` on your repository.
@@ -340,7 +375,7 @@ prek self update
 ## Quick start
 
 - **I already use pre-commit:** follow the short migration checklist in the [quickstart guide](https://prek.j178.dev/quickstart/#already-using-pre-commit) to swap in `prek` safely.
-- **I'm new to pre-commit-style tools:** learn the basics—creating a config, running hooks, and installing Git shims—in the [beginner quickstart walkthrough](https://prek.j178.dev/quickstart/#new-to-pre-commit-style-workflows).
+- **I'm new to pre-commit-style tools:** learn the basics—creating a config, running hooks, and installing Git hooks—in the [beginner quickstart walkthrough](https://prek.j178.dev/quickstart/#new-to-pre-commit-style-workflows).
 
 <!-- --8<-- [start: why] -->
 
@@ -350,26 +385,30 @@ prek self update
 
 - It is [multiple times faster](https://prek.j178.dev/benchmark/) than `pre-commit` while also using less disk space.
 - Hook environments and toolchains are shared across hooks instead of being duplicated per repository, which reduces both install time and cache size.
-- Repositories are fetched in parallel, hook environments are prepared in parallel when their dependencies do not overlap, hooks can run concurrently by [`priority`](https://prek.j178.dev/reference/configuration/#priority), and independent workspace projects at the same directory depth can run concurrently.
+- Repository fetches and independent hook environment setup run in parallel, hooks can run concurrently by [`priority`](https://prek.j178.dev/reference/configuration/#priority) using reusable [aliases](https://prek.j178.dev/reference/configuration/#priorities), and independent workspace projects at the same directory depth can run concurrently.
 - It uses [`uv`](https://github.com/astral-sh/uv) for creating Python virtualenvs and installing dependencies, which is known for its speed and efficiency.
-- It implements some common hooks in Rust as [builtins](https://prek.j178.dev/builtin/), which are faster than their Python counterparts.
-- It supports `repo: builtin` for offline, zero-setup hooks, which is not available in `pre-commit`.
+- For supported hooks from `pre-commit-hooks`, the [automatic fast path](https://prek.j178.dev/built-in-hooks/#use-the-automatic-fast-path) runs built-in Rust implementations without requiring any configuration changes.
+- The prek-only `repo: builtin` mode provides offline, zero-setup hooks, including native `deny-pattern` and `require-pattern` alternatives for common `pygrep` checks.
 
 ### prek is easier to work with
 
 - No need to install Python or any other runtime just to use `prek`; it is a single binary.
-- `prek` automatically installs the toolchains it needs for supported languages, so you spend less time managing Python versions, Node runtimes, Ruby installs, and similar setup.
+- Formatters can fix staged files without making you retry `git commit`. Enable [`stage_fixed`](https://prek.j178.dev/reference/configuration/#stage_fixed) on a formatter to include its fixes while keeping your unstaged edits out of the commit.
+- Its [language support](https://prek.j178.dev/reference/language-support/) covers every language available in `pre-commit`, plus Bun, Deno, mise, and PHP, and it automatically installs managed toolchains when needed for Python, Node.js, Bun, Deno, Go, mise, Rust, and Ruby.
 - It supports native [`prek.toml`](https://prek.j178.dev/configuration/) in addition to pre-commit YAML, and [`prek util yaml-to-toml`](https://prek.j178.dev/reference/cli/#prek-util-yaml-to-toml) helps migrate existing configs.
-- Built-in support for [workspaces](https://prek.j178.dev/workspace/) means monorepos can keep separate configs per project and still run everything from one command.
-- Workspace mode schedules independent same-depth projects concurrently while preserving parent/child ordering, which helps large monorepos finish faster without mixing project file scopes.
-- [`prek install`](https://prek.j178.dev/reference/cli/#prek-install) and [`prek uninstall`](https://prek.j178.dev/reference/cli/#prek-uninstall) honor repo-local and worktree-local `core.hooksPath`.
-- [`prek run`](https://prek.j178.dev/reference/cli/#prek-run) supports selecting or skipping multiple projects or hooks in workspace mode, instead of only accepting a single optional hook id, and adds quality-of-life improvements such as `--dry-run`, `--directory`, `--last-commit`, and `--no-fail-fast`.
-- [`prek list`](https://prek.j178.dev/reference/cli/#prek-list), [`prek util identify`](https://prek.j178.dev/reference/cli/#prek-util-identify), and [`prek util list-builtins`](https://prek.j178.dev/reference/cli/#prek-util-list-builtins) make it easier to inspect configured hooks, debug file matching, and discover builtins.
+- Keep hook configuration in the project manifest you already use. `prek` reads `[tool.prek]` from `pyproject.toml` and `[package.metadata.prek]` or `[workspace.metadata.prek]` from `Cargo.toml`.
+- Built-in support for [workspaces](https://prek.j178.dev/monorepos/) means monorepos can keep separate configs per project and still run everything from one command, while independent same-depth projects can run concurrently without mixing file scopes.
+- On Git 2.54 or later, try hooks in one checkout with `prek install --scope worktree`, share them across the repository with `--scope repo`, or enable them across repositories with `--scope global`.
+- [`prek install`](https://prek.j178.dev/reference/cli/#prek-install) and [`prek uninstall`](https://prek.j178.dev/reference/cli/#prek-uninstall) honor repo-local and worktree-local `core.hooksPath` when managing shims.
+- Hook [`groups`](https://prek.j178.dev/reference/configuration/#groups) let one config define workflows such as CI, linting, or formatting; `--group`, `--require-group`, and `--no-group` select them at runtime.
+- [`prek run`](https://prek.j178.dev/reference/cli/#prek-run) can select or skip multiple projects and hooks, target tracked files with repeatable `--glob` or `--directory` filters, pass explicit paths with `--files`, and preview the selection with `--dry-run`.
+- The progress UI streams a live preview from running hooks, so long-running checks do not look stuck and failures are easier to diagnose.
+- [`prek list`](https://prek.j178.dev/reference/cli/#prek-list), [`prek util identify`](https://prek.j178.dev/reference/cli/#prek-util-identify), and [`prek util list-builtins -v`](https://prek.j178.dev/reference/cli/#prek-util-list-builtins) make it easier to inspect configured hooks, debug file matching, and discover builtins with their supported options.
 
 ### prek includes security-focused safeguards
 
 - For supported managed toolchain downloads, `prek` verifies the downloaded archive or installer checksum before extracting or installing it, helping ensure the integrity of downloaded toolchains.
-- [`prek update`](https://prek.j178.dev/reference/cli/#prek-update) supports `--cooldown-days`, so you can keep newly published releases on hold for a cooling-off period before adopting them.
+- [`prek update`](https://prek.j178.dev/reference/cli/#prek-update) can keep newly published releases on hold with `--cooldown-days`, filter eligible tags with glob patterns, and freeze revisions to commit SHAs.
 - [`prek update`](https://prek.j178.dev/reference/cli/#prek-update) validates pinned SHA revisions against the fetched upstream refs, including impostor-commit detection, and keeps `# frozen:` comments in sync with the configured commit.
 - [`prek update --check`](https://prek.j178.dev/reference/cli/#prek-update--check) is useful in CI when you want updates or frozen-reference mismatches to fail the job without rewriting the config.
 
@@ -377,42 +416,42 @@ For more detailed improvements prek offers, take a look at [Difference from pre-
 
 ## Who is using prek?
 
-prek is pretty new, but it is already being used or recommended by some projects and organizations.
-GitHub stars are current as of April 15, 2026.
+These projects use or recommend prek. Follow the links for adoption details.
 
-- [apache/airflow](https://github.com/apache/airflow/issues/44995) <sub>45,050 stars</sub>
-- [apache/iggy](https://github.com/apache/iggy/pull/2383) <sub>4,116 stars</sub>
-- [apache/lucene](https://github.com/apache/lucene/pull/15629) <sub>3,401 stars</sub>
-- [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep.github.io/commit/e30818144b2967a7f9172c8cf2f4596bba219bf5) <sub>13,413 stars</sub>
-- [astral-sh/ruff](https://github.com/astral-sh/ruff/pull/22505) <sub>47,070 stars</sub>
-- [astral-sh/ty](https://github.com/astral-sh/ty/pull/2469) <sub>18,308 stars</sub>
-- [authlib/authlib](https://github.com/authlib/authlib/pull/804) <sub>5,271 stars</sub>
-- [cachix/devenv](https://github.com/cachix/devenv/pull/2304) <sub>6,665 stars</sub>
-- [cocoindex-io/cocoindex](https://github.com/cocoindex-io/cocoindex/pull/1564) <sub>6,865 stars</sub>
-- [commitizen-tools/commitizen](https://github.com/commitizen-tools/commitizen) <sub>3,377 stars</sub>
-- [DetachHead/basedpyright](https://github.com/DetachHead/basedpyright/pull/1413) <sub>3,267 stars</sub>
-- [django/djangoproject.com](https://github.com/django/djangoproject.com/pull/2252) <sub>1,994 stars</sub>
-- [fastapi/asyncer](https://github.com/fastapi/asyncer/pull/437) <sub>2,407 stars</sub>
-- [fastapi/fastapi](https://github.com/fastapi/fastapi/pull/14572) <sub>97,209 stars</sub>
-- [fastapi/typer](https://github.com/fastapi/typer/pull/1453) <sub>19,210 stars</sub>
-- [Future-House/paper-qa](https://github.com/Future-House/paper-qa/pull/1098) <sub>8,377 stars</sub>
-- [getsentry/sentry](https://github.com/getsentry/sentry/pull/110808) <sub>43,639 stars</sub>
-- [godotengine/godot](https://github.com/godotengine/godot/pull/119150) <sub>110,312 stars</sub>
-- [home-assistant/core](https://github.com/home-assistant/core/pull/160427) <sub>86,029 stars</sub>
-- [jcrist/msgspec](https://github.com/jcrist/msgspec/pull/918) <sub>3,692 stars</sub>
-- [jlowin/fastmcp](https://github.com/jlowin/fastmcp/pull/2309) <sub>24,539 stars</sub>
-- [MoonshotAI/kimi-cli](https://github.com/MoonshotAI/kimi-cli/pull/535) <sub>7,800 stars</sub>
-- [openclaw/openclaw](https://github.com/openclaw/openclaw/pull/1720) <sub>357,512 stars</sub>
-- [OpenLineage/OpenLineage](https://github.com/OpenLineage/OpenLineage/pull/3965) <sub>2,406 stars</sub>
-- [pdm-project/pdm](https://github.com/pdm-project/pdm/pull/3593) <sub>8,553 stars</sub>
-- [prowler-cloud/prowler](https://github.com/prowler-cloud/prowler/pull/10601) <sub>13,592 stars</sub>
-- [pyodide/pyodide](https://github.com/pyodide/pyodide/pull/6182) <sub>14,527 stars</sub>
-- [python-attrs/attrs](https://github.com/python-attrs/attrs/commit/c95b177682e76a63478d29d040f9cb36a8d31915) <sub>5,770 stars</sub>
-- [python-telegram-bot/python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot/pull/5142) <sub>29,025 stars</sub>
-- [python/cpython](https://github.com/python/cpython/issues/143148) <sub>72,330 stars</sub>
-- [simple-icons/simple-icons](https://github.com/simple-icons/simple-icons/pull/14245) <sub>24,873 stars</sub>
+| Project | Stars |
+| -- | -: |
+| [Apache Airflow](https://github.com/apache/airflow/pull/54258) | 47,116 |
+| [Apache Iggy](https://github.com/apache/iggy/pull/2383) | 5,044 |
+| [ast-grep](https://github.com/ast-grep/ast-grep.github.io/commit/e30818144b2967a7f9172c8cf2f4596bba219bf5) | 16,140 |
+| [attrs](https://github.com/python-attrs/attrs/commit/c95b177682e76a63478d29d040f9cb36a8d31915) | 5,853 |
+| [Authlib](https://github.com/authlib/authlib/pull/804) | 5,430 |
+| [Cherry Studio](https://github.com/CherryHQ/cherry-studio/pull/12491) | 52,443 |
+| [CocoIndex](https://github.com/cocoindex-io/cocoindex/pull/1564) | 11,651 |
+| [CPython](https://github.com/python/cpython/pull/143149) | 77,561 |
+| [devenv](https://github.com/cachix/devenv/pull/2304) | 7,721 |
+| [FastAPI](https://github.com/fastapi/fastapi/pull/14572) | 102,873 |
+| [FastMCP](https://github.com/PrefectHQ/fastmcp/pull/2309) | 28,011 |
+| [Godot](https://github.com/godotengine/godot/pull/119150) | 118,258 |
+| [Home Assistant](https://github.com/home-assistant/core/pull/160427) | 91,313 |
+| [Kimi CLI](https://github.com/MoonshotAI/kimi-cli/pull/535) (archived) | 11,425 |
+| [Matplotlib](https://github.com/matplotlib/matplotlib/pull/31081) | 23,341 |
+| [msgspec](https://github.com/msgspec/msgspec/pull/918) | 4,155 |
+| [OpenClaw](https://github.com/openclaw/openclaw/pull/1720) | 391,637 |
+| [paper-qa](https://github.com/Future-House/paper-qa/pull/1098) | 9,329 |
+| [PDM](https://github.com/pdm-project/pdm/blob/main/CONTRIBUTING.md) | 8,664 |
+| [Pendulum](https://github.com/python-pendulum/pendulum/pull/946) | 6,677 |
+| [Prowler](https://github.com/prowler-cloud/prowler/pull/10601) | 14,985 |
+| [Pyodide](https://github.com/pyodide/pyodide/pull/6182) | 14,880 |
+| [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot/pull/5142) | 29,515 |
+| [RSSHub](https://github.com/DIYgod/RSSHub/blob/master/package.json) | 46,449 |
+| [Ruff](https://github.com/astral-sh/ruff/pull/22505) | 49,936 |
+| [Sentry](https://github.com/getsentry/sentry/pull/110808) | 45,507 |
+| [Simple Icons](https://github.com/simple-icons/simple-icons/pull/14245) | 25,985 |
+| [ty](https://github.com/astral-sh/ty/pull/2469) | 19,817 |
+| [Typer](https://github.com/fastapi/typer/pull/1453) | 20,056 |
+| [UltraJSON](https://github.com/ultrajson/ultrajson/pull/744) | 4,499 |
 
-For a more comprehensive list of open-source projects using prek see the [list of dependents on github](https://github.com/j178/prek/network/dependents).
+GitHub stars as of October 8, 2026. For more projects, see the [GitHub dependents list](https://github.com/j178/prek/network/dependents).
 
 <!-- --8<-- [end: why] -->
 

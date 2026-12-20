@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -9,11 +10,12 @@ use tracing::debug;
 
 use crate::cli::reporter::HookInstallReporter;
 use crate::cli::run::HookRunReporter;
+use crate::concurrency::INTERNAL_CONCURRENCY;
 use crate::hook::{Hook, InstallInfo, InstalledHook};
+use crate::hooks::HookOutput;
 use crate::languages::LanguageBackend;
 use crate::languages::python::{Uv, python_exec, query_python_info_cached};
 use crate::process::Cmd;
-use crate::run::INTERNAL_CONCURRENCY;
 use crate::store::{CacheBucket, Store, ToolBucket};
 
 #[derive(Debug, Default)]
@@ -24,15 +26,15 @@ struct Args {
 }
 
 impl Args {
-    fn parse(args: &[String]) -> Result<Self> {
+    fn parse(args: &[OsString]) -> Result<Self> {
         let mut parsed = Args::default();
 
         for arg in args {
-            match arg.as_str() {
-                "--ignore-case" | "-i" => parsed.ignore_case = true,
-                "--multiline" => parsed.multiline = true,
-                "--negate" => parsed.negate = true,
-                _ => anyhow::bail!("Unknown argument: {arg}"),
+            match arg.to_str() {
+                Some("--ignore-case" | "-i") => parsed.ignore_case = true,
+                Some("--multiline") => parsed.multiline = true,
+                Some("--negate") => parsed.negate = true,
+                _ => anyhow::bail!("Unknown argument: {}", arg.display()),
             }
         }
 
@@ -94,12 +96,13 @@ impl LanguageBackend for Pygrep {
         &self,
         store: &Store,
         hook: Arc<Hook>,
+        install_cwd: &Path,
         reporter: &HookInstallReporter,
     ) -> Result<InstalledHook> {
         let progress = reporter.on_install_start(&hook);
 
         let uv_dir = store.tools_path(ToolBucket::Uv);
-        let uv = Uv::install(store, &uv_dir).await?;
+        let uv = Uv::find_or_install(store, &uv_dir).await?;
         let python_dir = store.tools_path(ToolBucket::Python);
 
         // Find or download a Python interpreter.
@@ -113,6 +116,7 @@ impl LanguageBackend for Pygrep {
             debug!("No managed Python interpreter found, trying to find a system installed one");
             let mut output = uv
                 .cmd(store)
+                .current_dir(install_cwd)
                 .arg("python")
                 .arg("find")
                 .arg("--python-preference")
@@ -135,6 +139,7 @@ impl LanguageBackend for Pygrep {
                 debug!("No Python interpreter found, trying to install one");
                 output = uv
                     .cmd(store)
+                    .current_dir(install_cwd)
                     .arg("python")
                     .arg("install")
                     .arg(INSTALL_PYTHON_VERSION)
@@ -183,7 +188,7 @@ impl LanguageBackend for Pygrep {
         hook: &InstalledHook,
         filenames: &[&Path],
         reporter: &HookRunReporter,
-    ) -> Result<(i32, Vec<u8>)> {
+    ) -> Result<HookOutput> {
         let progress = reporter.on_run_start(hook, filenames.len());
 
         let info = hook.install_info().expect("Pygrep hook must be installed");
@@ -205,14 +210,14 @@ impl LanguageBackend for Pygrep {
             .arg(py_script.path())
             .args(args.to_args())
             .arg(INTERNAL_CONCURRENCY.to_string())
-            .arg(hook.entry.expect_direct().raw())
+            .arg(hook.entry.literal()?)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .check(false)
             .spawn()?;
 
-        let mut stdin = cmd.stdin.take().context("Failed to take stdin")?;
+        let mut stdin = cmd.stdin.take().expect("stdin was configured as piped");
         // TODO: avoid this clone if possible.
         let filenames: Vec<_> = filenames.iter().map(PathBuf::from).collect();
 
@@ -248,7 +253,7 @@ impl LanguageBackend for Pygrep {
                 .unwrap_or(0);
             let code = i32::try_from(code).unwrap_or(0);
             reporter.on_run_complete(progress);
-            Ok((code, output.stdout))
+            Ok(HookOutput::unchanged(code, output.stdout))
         } else {
             reporter.on_run_complete(progress);
             // When there's an error, try to parse error JSON from stderr

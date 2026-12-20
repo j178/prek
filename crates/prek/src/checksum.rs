@@ -7,6 +7,8 @@ use anyhow::{Context, Result, bail};
 use aws_lc_rs::digest::{Context as Sha256Context, SHA256};
 use tokio::io::{AsyncRead, ReadBuf};
 
+use crate::http::reqwest_client;
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(crate) struct Sha256Digest([u8; 32]);
 
@@ -87,6 +89,32 @@ impl<R: AsyncRead + Unpin> AsyncRead for HashReader<R> {
     }
 }
 
+/// Fetch a checksum file, returning `None` if the server responds with 404.
+pub(crate) async fn fetch_checksum(checksum_url: &str) -> Result<Option<String>> {
+    fetch_checksum_with(checksum_url, |req| req).await
+}
+
+pub(crate) async fn fetch_checksum_with(
+    checksum_url: &str,
+    customize_request: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+) -> Result<Option<String>> {
+    let response = customize_request(reqwest_client()?.get(checksum_url))
+        .send()
+        .await
+        .with_context(|| format!("Failed to fetch checksum from {checksum_url}"))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+
+    let checksum = response
+        .error_for_status()
+        .with_context(|| format!("Failed to fetch checksum from {checksum_url}"))?
+        .text()
+        .await
+        .with_context(|| format!("Failed to read checksum from {checksum_url}"))?;
+    Ok(Some(checksum))
+}
+
 pub(crate) fn digest_from_sha256sums(
     contents: &str,
     filename: &str,
@@ -101,8 +129,9 @@ pub(crate) fn digest_from_sha256sums(
             continue;
         };
         let name = name.trim();
-        // GNU-style checksum files may prefix binary-mode filenames with `*`.
+        // GNU entries use `*` for binary mode and may retain a leading `./` from the input path.
         let name = name.strip_prefix('*').unwrap_or(name);
+        let name = name.strip_prefix("./").unwrap_or(name);
         if name == filename {
             return digest.parse().map(Some);
         }
@@ -164,6 +193,16 @@ mod tests {
             "target.tar.gz",
         )?
         .context("expected target digest")?;
+
+        assert_eq!(digest.to_string(), EMPTY_SHA256);
+        Ok(())
+    }
+
+    #[test]
+    fn parses_sha256sums_relative_filename() -> Result<()> {
+        let digest =
+            digest_from_sha256sums(&format!("{EMPTY_SHA256}  ./target.tar.gz"), "target.tar.gz")?
+                .context("expected target digest")?;
 
         assert_eq!(digest.to_string(), EMPTY_SHA256);
         Ok(())

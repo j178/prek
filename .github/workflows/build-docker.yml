@@ -14,14 +14,16 @@ on:
         type: string
 
 env:
+  ACTIONS_CACHE_MODE: none
   PREK_BASE_IMG: ghcr.io/${{ github.repository_owner }}/prek
+  # renovate: datasource=docker depName=alpine versioning=docker
   ALPINE_VERSION: "3.24"
 
 permissions: {}
 
 jobs:
   plan:
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     outputs:
       push: ${{ steps.plan.outputs.push }}
       tag: ${{ steps.plan.outputs.tag }}
@@ -60,21 +62,24 @@ jobs:
     name: ${{ needs.plan.outputs.action }} Docker image
     needs: plan
     runs-on: ubuntu-latest
+    # Dry runs must not enter the protected release environment.
     environment:
-      name: release
+      name: ${{ needs.plan.outputs.push == 'true' && 'release' || '' }}
     permissions:
       contents: read
       packages: write
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
 
-      - uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: ${{ needs.plan.outputs.push == 'true' }}
         with:
           registry: ghcr.io
@@ -111,12 +116,10 @@ jobs:
 
       - name: Build and push
         id: build
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          cache-from: type=gha,scope=prek
-          cache-to: type=gha,mode=min,scope=prek
           push: ${{ needs.plan.outputs.push }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -126,7 +129,7 @@ jobs:
 
       - name: Generate artifact attestation
         if: ${{ needs.plan.outputs.push == 'true' }}
-        uses: actions/attest@a1948c3f048ba23858d222213b7c278aabede763 # v4.1.1
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.PREK_BASE_IMG }}
           subject-digest: ${{ steps.build.outputs.digest }}
@@ -136,7 +139,7 @@ jobs:
     name: ${{ needs.plan.outputs.action }} Alpine Docker image
     runs-on: ubuntu-latest
     environment:
-      name: release
+      name: ${{ needs.plan.outputs.push == 'true' && 'release' || '' }}
     needs:
       - plan
       - docker-publish-base
@@ -147,18 +150,21 @@ jobs:
       attestations: write
     if: ${{ needs.plan.result == 'success' && needs.docker-publish-base.result == 'success' }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       # Installing Alpine packages executes target-architecture binaries.
-      - uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
+          cache-image: false
 
-      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
 
-      - uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: ${{ needs.plan.outputs.push == 'true' }}
         with:
           registry: ghcr.io
@@ -202,13 +208,11 @@ jobs:
 
       - name: Build and push
         id: build
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile.alpine
           platforms: linux/amd64,linux/arm64
-          cache-from: type=gha,scope=prek-alpine
-          cache-to: type=gha,mode=min,scope=prek-alpine
           push: ${{ needs.plan.outputs.push }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -218,7 +222,7 @@ jobs:
 
       - name: Generate artifact attestation
         if: ${{ needs.plan.outputs.push == 'true' }}
-        uses: actions/attest@a1948c3f048ba23858d222213b7c278aabede763 # v4.1.1
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.PREK_BASE_IMG }}
           subject-digest: ${{ steps.build.outputs.digest }}

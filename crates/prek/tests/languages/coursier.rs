@@ -1,14 +1,9 @@
-use assert_fs::fixture::{FileWriteStr, PathChild, PathCreateDir};
-use prek_consts::PRE_COMMIT_HOOKS_YAML;
-
-use crate::common::{TestContext, cmd_snapshot};
+use crate::common::{TestEnv, cmd_snapshot};
 
 #[test]
 fn additional_dependencies() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
@@ -20,11 +15,10 @@ fn additional_dependencies() {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    "#});
+    "#})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @"
+    cmd_snapshot!(context, context.run(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -39,39 +33,30 @@ fn additional_dependencies() {
 }
 
 #[test]
-fn pre_commit_channel() -> anyhow::Result<()> {
-    let hook_repo = TestContext::new();
-    hook_repo.init_project();
-
-    hook_repo
-        .work_dir()
-        .child(PRE_COMMIT_HOOKS_YAML)
-        .write_str(indoc::indoc! {r"
+fn pre_commit_channel() {
+    let context = TestEnv::new().init_git();
+    let hook_repo = context
+        .create_hook_repo(
+            "coursier-hook",
+            indoc::indoc! {r"
             - id: echo-java
               name: echo-java
               language: coursier
               entry: echo-java Hello World from coursier
-        "})?;
-
-    let channel_dir = hook_repo.work_dir().child(".pre-commit-channel");
-    channel_dir.create_dir_all()?;
-    channel_dir
-        .child("echo-java.json")
-        .write_str(indoc::indoc! {r#"
+        "},
+        )
+        .with_file(
+            ".pre-commit-channel/echo-java.json",
+            indoc::indoc! {r#"
             {
               "repositories": ["central"],
               "dependencies": ["io.get-coursier:echo:latest.stable"]
             }
-        "#})?;
+        "#},
+        )
+        .build();
 
-    hook_repo.git_add(".");
-    hook_repo.git_commit("Add coursier hook");
-    hook_repo.git_tag("v1.0.0");
-
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(&indoc::formatdoc! {r"
+    context.write_config(indoc::formatdoc! {r"
         repos:
           - repo: {}
             rev: v1.0.0
@@ -80,11 +65,11 @@ fn pre_commit_channel() -> anyhow::Result<()> {
                 always_run: true
                 verbose: true
                 pass_filenames: false
-    ", hook_repo.work_dir().display()});
+    ", hook_repo});
 
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @"
+    cmd_snapshot!(context, context.run(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -96,20 +81,13 @@ fn pre_commit_channel() -> anyhow::Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn local_pre_commit_channel_is_ignored() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    let channel_dir = context.work_dir().child(".pre-commit-channel");
-    channel_dir.create_dir_all()?;
-    channel_dir.child("scalafmt.json").write_str("{}")?;
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn local_pre_commit_channel_is_ignored() {
+    let context = TestEnv::new()
+        .with_file(".pre-commit-channel/scalafmt.json", "{}")
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -119,11 +97,10 @@ fn local_pre_commit_channel_is_ignored() -> anyhow::Result<()> {
                 entry: scalafmt --version
                 always_run: true
                 pass_filenames: false
-    "});
+    "})
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 2
     ----- stdout -----
@@ -132,6 +109,4 @@ fn local_pre_commit_channel_is_ignored() -> anyhow::Result<()> {
     error: Failed to install hook `scalafmt`
       caused by: expected `.pre-commit-channel` directory or `additional_dependencies`
     ");
-
-    Ok(())
 }

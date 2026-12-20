@@ -15,8 +15,14 @@ filter = "test(lua::)"
 threads-required = "num-test-threads"
 
 [[profile.ci-language.overrides]]
-# Julia package operations share user-level depot and registry state.
-filter = "test(julia::)"
+# .NET named mutexes share /tmp/.dotnet/shm state between test processes on Unix.
+platform = "cfg(unix)"
+filter = "test(dotnet::)"
+threads-required = "num-test-threads"
+
+[[profile.ci-language.overrides]]
+# Conda package operations can share user-level cache and lock state.
+filter = "test(conda::)"
 threads-required = "num-test-threads"
 
 [[profile.ci-language.overrides]]

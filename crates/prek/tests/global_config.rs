@@ -1,14 +1,12 @@
-use crate::common::{TestContext, cmd_snapshot};
+use crate::common::{TestEnv, cmd_snapshot};
 
 mod common;
 
 #[test]
 fn global_config_missing_file_is_optional() {
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config("repos: []");
+    let context = TestEnv::new().with_config("repos: []").init_git();
 
-    cmd_snapshot!(context.filters(), context.update(), @"
+    cmd_snapshot!(context, context.update(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -18,34 +16,32 @@ fn global_config_missing_file_is_optional() {
 }
 
 #[test]
-fn global_config_ignores_unknown_options() {
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config("repos: []");
+fn global_config_warns_about_unknown_options() {
+    let context = TestEnv::new().with_config("repos: []").init_git();
     context.write_user_config(indoc::indoc! {r#"
-        future_option = true
+        future_date = 1979-05-27T07:32:00Z
+        future_option = { nested = [true, { value = 1 }] }
 
         [update]
         cooldown_days = 3
-        future_option = "ignored"
+        future_option = ["ignored", { nested = true }]
     "#});
 
-    cmd_snapshot!(context.filters(), context.update(), @"
+    cmd_snapshot!(context, context.update(), @"
     success: true
     exit_code: 0
     ----- stdout -----
 
     ----- stderr -----
+    warning: Ignored unexpected keys in `[HOME]/config/prek/prek.toml`: `future_date`, `future_option`, `update.future_option`
     ");
 }
 
 #[test]
-fn update_command_accepts_legacy_command_alias() {
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config("repos: []");
+fn update_command_accepts_upstream_alias() {
+    let context = TestEnv::new().with_config("repos: []").init_git();
 
-    cmd_snapshot!(context.filters(), context.command().arg("auto-update"), @"
+    cmd_snapshot!(context, context.command().arg("autoupdate"), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -56,15 +52,13 @@ fn update_command_accepts_legacy_command_alias() {
 
 #[test]
 fn global_config_invalid_file_reports_parse_error() {
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config("repos: []");
+    let context = TestEnv::new().with_config("repos: []").init_git();
     context.write_user_config(indoc::indoc! {r#"
         [update]
         cooldown_days = "soon"
     "#});
 
-    cmd_snapshot!(context.filters(), context.update(), @r#"
+    cmd_snapshot!(context, context.update(), @r#"
     success: false
     exit_code: 2
     ----- stdout -----

@@ -2,9 +2,10 @@
 
 ## General differences
 
-- `prek` supports `.pre-commit-config.yaml`, `.pre-commit-config.yml`, and native `prek.toml` configuration files. Use [`prek util yaml-to-toml`](reference/cli.md#prek-util-yaml-to-toml) to convert an existing YAML config.
+- `prek` reads pre-commit YAML, `prek.toml`, and prek configuration tables in `pyproject.toml` and `Cargo.toml`. Use [`prek util yaml-to-toml`](reference/cli.md#prek-util-yaml-to-toml) to convert an existing YAML config.
 - `prek` implements some common hooks from `pre-commit-hooks` in Rust for better performance.
 - `prek` supports `repo: builtin` for offline, zero-setup hooks.
+- Like upstream `pre-commit`, `prek` normally stops the commit when a formatter modifies a tracked file, even if it exits successfully. Set [`stage_fixed = true`](reference/configuration.md#stage_fixed) on that hook in your project config to include verified fixes to matching staged files in the same commit. Manual `prek run` still leaves fixes for review.
 - `prek` uses `~/.cache/prek` as the default cache directory for repos, environments and toolchains.
 - `prek` decouples hook environments from their repositories, allowing shared toolchains and environments across hooks.
 - `prek` supports `language_version` as a semver specifier and automatically installs the required toolchains.
@@ -22,11 +23,11 @@ These differences intentionally change upstream behavior instead of adding a com
 
 `prek` supports workspace mode, allowing you to run hooks for multiple projects in a single command. Each subproject can keep its own `prek.toml` or `.pre-commit-config.yaml` file.
 
-See [Workspace Mode](./workspace.md) for more information.
+See [Monorepos](monorepos.md) for more information.
 
 ## Language support
 
-See the dedicated [Language Support](languages.md) page for a complete list of supported languages, prek-specific behavior, and unsupported languages.
+See the dedicated [Language Support](reference/language-support.md) page for a complete list of supported languages, prek-specific behavior, and unsupported languages.
 
 Recent releases added support for more managed hook runtimes, including Bun, Julia, Deno, and experimental .NET support.
 
@@ -42,12 +43,19 @@ This helps catch corrupted or unexpectedly changed downloads before they are unp
 
 For a compatibility-focused command mapping, see [Compatibility with pre-commit](compatibility.md).
 
+### `prek init`
+
+- `prek init` creates a starter `prek.toml` at the Git worktree root and installs the Git hook in one command.
+- `prek init <PATH>` creates the configuration in an existing subdirectory. The path must be inside the current Git worktree.
+- `prek init --format yaml` creates `.pre-commit-config.yaml` instead. Existing configuration files are kept unchanged.
+- `prek init --no-install` creates the configuration without installing Git hooks.
+
 ### `prek run`
 
-- `prek run [HOOK|PROJECT]...` supports selecting or skipping multiple projects or hooks in workspace mode, instead of only accepting a single optional hook id. See [Running Specific Hooks or Projects](workspace.md#running-specific-hooks-or-projects) for details.
+- `prek run [HOOK|PROJECT]...` supports selecting or skipping multiple projects or hooks in workspace mode, instead of only accepting a single optional hook id. See [Running Specific Hooks or Projects](monorepos.md#run-or-skip-a-project) for details.
 - `prek run` can execute hooks in parallel by priority (hooks with the same [`priority`](./reference/configuration.md#priority) may run concurrently), instead of strictly serial execution.
 - In workspace mode, `prek run` can execute independent projects at the same directory depth concurrently, while still running child projects before their parents.
-- `prek` provides dynamic completion for hook ids.
+- `prek` provides shell completion for hook ids.
 - `prek run --dry-run` shows which hooks would run without executing them.
 - `prek run --last-commit` runs hooks on files changed by the last commit.
 - `prek run --directory <DIR>` runs hooks on a specified directory.
@@ -55,11 +63,14 @@ For a compatibility-focused command mapping, see [Compatibility with pre-commit]
 
 ### `prek install`
 
+- On Git 2.54 or later, `prek install` registers new hooks in the repository's Git config. Reinstalling an existing prek or pre-commit shim preserves its legacy hook.
+- In a linked checkout, `prek install` and `prek uninstall` default to `--scope worktree` (Git 2.54 or later). Use `--scope repo` to manage hooks shared by all worktrees. See [Worktree installation](faq.md#how-do-i-install-hooks-for-one-worktree).
+- Use `prek install --scope global` to enable hooks across repositories on Git 2.54 or later. By default the hook uses each repository's configuration and skips repositories without one. See [Global installation](cookbook.md#enable-a-global-hook-with-git-config). To skip an inherited event in one repository, [disable it in the local Git config](cookbook.md#disable-a-global-hook-in-one-repository).
 - `prek install` and `prek uninstall` honor repo-local and worktree-local `core.hooksPath` when choosing where to manage Git shims.
 
 ### `prek validate-config`
 
-- `prek validate-config` accepts both `prek.toml` and `.pre-commit-config.yaml`.
+- `prek validate-config` accepts all [supported project configs](configuration.md#choose-a-config-file).
 
 ### `prek list`
 
@@ -75,10 +86,6 @@ For a compatibility-focused command mapping, see [Compatibility with pre-commit]
 - `prek update` supports the `--cooldown-days` option to skip releases newer than the specified number of days (based on the tag creation timestamp for annotated tags, or the tagged commit timestamp for lightweight tags).
 - `prek update` supports `--exclude-repo` to skip selected repositories while updating everything else.
 - `prek update` supports tag filtering with `--include-tag`, `--exclude-tag`, `--repo-include-tag`, and `--repo-exclude-tag`, using glob patterns to keep or remove matching tags before selecting an update.
-
-### `prek sample-config`
-
-- `prek sample-config` can generate either YAML or TOML and can write directly to a file with `--file`.
 
 ### `prek util`
 

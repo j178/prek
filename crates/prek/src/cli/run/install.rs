@@ -2,16 +2,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use asyncband::once::OnceCell;
+use asyncband::semaphore::Semaphore;
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use mea::once::OnceCell;
-use mea::semaphore::Semaphore;
 use tracing::{debug, warn};
 
 use crate::cli::reporter::HookInstallReporter;
+use crate::concurrency::INTERNAL_CONCURRENCY;
 use crate::config::Language;
-use crate::hook::{Hook, InstallInfo, InstalledHook};
-use crate::run::INTERNAL_CONCURRENCY;
-use crate::store::Store;
+use crate::hook::{Hook, InstallInfo, InstalledHook, Repo};
+use crate::printer::Printer;
+use crate::store::{Store, StoreWriteGuard};
 
 /// Resolve already-installed hook environments and install the missing ones.
 ///
@@ -19,38 +20,32 @@ use crate::store::Store;
 /// by this call are returned directly and reused within each install partition.
 pub(crate) async fn install_hooks(
     hooks: Vec<Arc<Hook>>,
-    store: &Store,
-    reporter: &HookInstallReporter,
-    cache: &mut InstallCache,
+    store: &StoreWriteGuard<'_>,
+    printer: Printer,
 ) -> Result<Vec<InstalledHook>> {
     let num_hooks = hooks.len();
-    let mut installed_hooks = Vec::with_capacity(hooks.len());
-    let mut hooks_to_install = Vec::new();
+    let cache = InstallCache::new();
+    let (mut installed_hooks, hooks_to_install) =
+        cache.partition_installed_hooks(store, hooks).await;
 
-    for hook in hooks {
-        if !hook.needs_install_env() {
-            installed_hooks.push(InstalledHook::NoNeedInstall(hook));
-            continue;
-        }
-
-        if let Some(installed_hook) = cache.installed_hook(store, hook.clone()).await {
-            installed_hooks.push(installed_hook);
-        } else {
-            hooks_to_install.push(hook);
-        }
+    if hooks_to_install.is_empty() {
+        return Ok(installed_hooks);
     }
 
+    let reporter = HookInstallReporter::new(printer);
     let semaphore = Rc::new(Semaphore::new(*INTERNAL_CONCURRENCY));
     let mut futures = FuturesUnordered::new();
 
     for partition in partition_hooks(hooks_to_install) {
         let semaphore = Rc::clone(&semaphore);
+        let reporter = &reporter;
         futures.push(async move { install_partition(partition, store, reporter, semaphore).await });
     }
 
     while let Some(partition_hooks) = futures.next().await {
         installed_hooks.extend(partition_hooks?);
     }
+    reporter.on_complete();
 
     debug_assert_eq!(
         num_hooks,
@@ -63,7 +58,7 @@ pub(crate) async fn install_hooks(
 
 async fn install_partition(
     hooks: Vec<Arc<Hook>>,
-    store: &Store,
+    store: &StoreWriteGuard<'_>,
     reporter: &HookInstallReporter,
     semaphore: Rc<Semaphore>,
 ) -> Result<Vec<InstalledHook>> {
@@ -93,9 +88,22 @@ async fn install_partition(
         } else {
             let _permit = semaphore.acquire(1).await;
 
+            let local_install_dir;
+            let install_cwd = match hook.repo() {
+                Repo::Remote { path, .. } => path.as_path(),
+                Repo::Local => {
+                    local_install_dir = tempfile::tempdir()
+                        .context("Failed to create isolated install directory")?;
+                    local_install_dir.path()
+                }
+                Repo::Meta | Repo::Builtin => {
+                    anyhow::bail!("Hook `{hook}` does not support environment installation");
+                }
+            };
+
             let installed_hook = hook
                 .language
-                .install(store, hook.clone(), reporter)
+                .install(store, hook.clone(), install_cwd, reporter)
                 .await
                 .with_context(|| format!("Failed to install hook `{hook}`"))?;
 
@@ -225,8 +233,7 @@ impl InstallCache {
 
     /// Return environments loaded from the store hooks directory.
     ///
-    /// Loading is lazy and happens at most once per `InstallCache`. Callers should hold the store
-    /// lock while using this in command paths that can race with install or cache cleanup.
+    /// Loading is lazy and happens at most once per `InstallCache`.
     pub(crate) async fn installed_hooks<'a>(
         &'a self,
         store: &Store,
@@ -235,14 +242,43 @@ impl InstallCache {
         store_hooks.iter()
     }
 
+    /// Resolve cached environments concurrently, preserving hook order in each output.
+    async fn partition_installed_hooks(
+        &self,
+        store: &StoreWriteGuard<'_>,
+        hooks: Vec<Arc<Hook>>,
+    ) -> (Vec<InstalledHook>, Vec<Arc<Hook>>) {
+        let mut installed = Vec::with_capacity(hooks.len());
+        let mut missing = Vec::new();
+        let mut queries = futures_util::stream::iter(hooks)
+            .map(async |hook| {
+                let installed = if hook.needs_install_env() {
+                    self.installed_hook(store, hook.clone()).await
+                } else {
+                    Some(InstalledHook::NoNeedInstall(hook.clone()))
+                };
+                (hook, installed)
+            })
+            .buffered(*INTERNAL_CONCURRENCY);
+
+        while let Some((hook, cached)) = queries.next().await {
+            if let Some(cached) = cached {
+                installed.push(cached);
+            } else {
+                missing.push(hook);
+            }
+        }
+        (installed, missing)
+    }
+
     /// Return a healthy installed environment from the store cache for this hook.
     ///
     /// This only looks at environments loaded from `store.hooks_dir()`. Environments created
     /// during the current install call are reused inside `install_partition`, where hooks in the
     /// same install partition are processed sequentially.
-    pub(crate) async fn installed_hook(
+    async fn installed_hook(
         &self,
-        store: &Store,
+        store: &StoreWriteGuard<'_>,
         hook: Arc<Hook>,
     ) -> Option<InstalledHook> {
         let requirement = hook.environment_requirement()?;

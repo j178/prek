@@ -1,8 +1,6 @@
 use std::env::consts::EXE_EXTENSION;
 use std::ffi::OsStr;
-use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -10,21 +8,19 @@ use anyhow::{Context, bail};
 use itertools::{Either, Itertools};
 use prek_consts::env_vars::EnvVars;
 use prek_consts::prepend_paths;
+use serde::Deserialize;
 use tracing::debug;
 
 use crate::cli::reporter::HookInstallReporter;
-use crate::cli::run::HookRunReporter;
 use crate::fs::is_executable;
+use crate::git::GitCommandExt;
 use crate::hook::{Hook, InstallInfo, InstalledHook};
-use crate::languages::LanguageBackend;
 use crate::languages::rust::RustRequest;
 use crate::languages::rust::installer::RustInstaller;
-use crate::languages::rust::rustup::Rustup;
-use crate::languages::rust::version::{Channel, EXTRA_KEY_CHANNEL};
-use crate::languages::version::LanguageRequest;
+use crate::languages::rust::toolchain::RustToolchain;
+use crate::languages::{ExecutionEnvironment, LanguageBackend};
 use crate::process::Cmd;
-use crate::run::run_by_batch;
-use crate::store::{CacheBucket, Store, ToolBucket};
+use crate::store::{CacheBucket, Store};
 
 fn format_cargo_dependency(dep: &str) -> String {
     let (name, version) = dep.split_once(':').unwrap_or((dep, ""));
@@ -69,6 +65,7 @@ impl FromStr for CargoCliDependency {
                             "Git CLI dependency `{s}` contains an empty tag; use `cli:<url>`, `cli:<url>:<tag>`, or `cli:<url>:<tag>:<package>`"
                         );
                     }
+
                     (*url, Some(*tag), None)
                 }
                 [package, tag, url] => {
@@ -77,6 +74,7 @@ impl FromStr for CargoCliDependency {
                             "Git CLI dependency `{s}` must specify a non-empty package when using `cli:<url>:<tag>:<package>`"
                         );
                     }
+
                     let tag = if tag.is_empty() { None } else { Some(*tag) };
                     (*url, tag, Some(*package))
                 }
@@ -104,6 +102,7 @@ impl FromStr for CargoCliDependency {
 impl CargoCliDependency {
     fn to_cargo_args(&self) -> Vec<&str> {
         let mut args: Vec<&str> = Vec::with_capacity(2);
+
         match self {
             CargoCliDependency::Crate { name, version } => {
                 args.push(name);
@@ -115,10 +114,12 @@ impl CargoCliDependency {
             CargoCliDependency::Git { url, tag, package } => {
                 args.push("--git");
                 args.push(url);
+
                 if let Some(tag) = tag {
                     args.push("--tag");
                     args.push(tag);
                 }
+
                 if let Some(package) = package {
                     args.push(package);
                 }
@@ -129,24 +130,93 @@ impl CargoCliDependency {
     }
 }
 
+enum CargoInstaller<'a> {
+    Cargo,
+    Binstall(&'a Path),
+}
+
+impl CargoInstaller<'_> {
+    fn command(&self, toolchain: &RustToolchain, install_root: &Path) -> Cmd {
+        let (mut cmd, args): (Cmd, &[&str]) = match self {
+            Self::Cargo => (toolchain.cargo_command(), &["install", "--bins"]),
+            Self::Binstall(cargo_binstall) => {
+                (toolchain.command(cargo_binstall), &["--no-confirm"])
+            }
+        };
+
+        cmd.args(args).arg("--root").arg(install_root);
+
+        cmd
+    }
+
+    fn binstall_executable() -> anyhow::Result<Option<PathBuf>> {
+        let enabled = match EnvVars::PREK_USE_CARGO_BINSTALL.bool() {
+            Ok(enabled) => enabled.unwrap_or(false),
+            Err(value) => {
+                bail!(
+                    "Invalid value for {}: {value:?}. Expected a boolean value",
+                    EnvVars::PREK_USE_CARGO_BINSTALL,
+                );
+            }
+        };
+
+        if !enabled {
+            return Ok(None);
+        }
+
+        let executable = which::which("cargo-binstall").with_context(|| {
+            format!(
+                "{} is enabled, but `cargo-binstall` was not found on PATH",
+                EnvVars::PREK_USE_CARGO_BINSTALL,
+            )
+        })?;
+
+        Ok(Some(executable))
+    }
+}
+
 /// Find the package directory that produces the given binary.
 /// Returns (`package_dir`, `package_name`, `is_workspace`).
 async fn find_package_dir(
     repo: &Path,
     binary_name: &str,
-    cargo: Option<&Path>,
+    toolchain: Option<&RustToolchain>,
     cargo_home: Option<&Path>,
     new_path: Option<&OsStr>,
 ) -> anyhow::Result<Option<(PathBuf, String, bool)>> {
-    let cargo = cargo.unwrap_or(Path::new("cargo"));
+    #[derive(Deserialize)]
+    struct Metadata {
+        packages: Vec<Package>,
+        workspace_members: Vec<String>,
+        workspace_root: PathBuf,
+    }
 
-    let mut cmd = Cmd::new(cargo);
+    #[derive(Deserialize)]
+    struct Package {
+        id: String,
+        name: String,
+        manifest_path: PathBuf,
+        targets: Vec<Target>,
+    }
+
+    #[derive(Deserialize)]
+    struct Target {
+        name: String,
+        kind: Vec<String>,
+    }
+
+    let mut cmd = match toolchain {
+        Some(toolchain) => toolchain.cargo_command(),
+        None => Cmd::new("cargo"),
+    };
+
     if let Some(new_path) = new_path {
         cmd.env(EnvVars::PATH, new_path);
     }
     if let Some(cargo_home) = cargo_home {
         cmd.env(EnvVars::CARGO_HOME, cargo_home);
     }
+
     let output = cmd
         .arg("metadata")
         .arg("--format-version")
@@ -156,11 +226,12 @@ async fn find_package_dir(
         .arg(repo.join("Cargo.toml"))
         .output()
         .await?;
+
     let stdout = str::from_utf8(&output.stdout)?
         .lines()
         .find(|line| line.starts_with('{'))
-        .ok_or(cargo_metadata::Error::NoJson)?;
-    let metadata: cargo_metadata::Metadata =
+        .context("could not find any json in the output of `cargo metadata`")?;
+    let metadata: Metadata =
         serde_json::from_str(stdout).context("Failed to parse cargo metadata output")?;
 
     // Search all workspace packages for one that produces this binary
@@ -171,21 +242,27 @@ async fn find_package_dir(
             .find(|p| &p.id == package_id)
             .with_context(|| format!("Package not found in metadata for id: {package_id}"))?;
 
-        if package_produces_binary(package, binary_name) {
+        if package.targets.iter().any(|target| {
+            target.kind.iter().any(|kind| kind == "bin") && names_match(&target.name, binary_name)
+        }) {
             let package_dir = package
                 .manifest_path
                 .parent()
-                .expect("manifest should have parent")
-                .as_std_path()
+                .with_context(|| {
+                    format!(
+                        "Manifest path has no parent: {}",
+                        package.manifest_path.display()
+                    )
+                })?
                 .to_path_buf();
 
             // It's a workspace if either:
             // - there are multiple members, OR
             // - the package is not at the workspace root
-            let is_workspace = metadata.workspace_members.len() > 1
-                || package_dir != metadata.workspace_root.as_std_path();
+            let is_workspace =
+                metadata.workspace_members.len() > 1 || package_dir != metadata.workspace_root;
 
-            return Ok(Some((package_dir, package.name.to_string(), is_workspace)));
+            return Ok(Some((package_dir, package.name.clone(), is_workspace)));
         }
     }
 
@@ -195,15 +272,6 @@ async fn find_package_dir(
 /// Check if two names match, accounting for hyphen/underscore normalization.
 fn names_match(name: &str, binary_name: &str) -> bool {
     name == binary_name || name.replace('-', "_") == binary_name.replace('-', "_")
-}
-
-/// Check if a package produces a binary with the given name.
-fn package_produces_binary(package: &cargo_metadata::Package, binary_name: &str) -> bool {
-    package
-        .targets
-        .iter()
-        .filter(|t| t.is_bin())
-        .any(|t| names_match(&t.name, binary_name))
 }
 
 /// Copy executable binaries from a release directory to a destination bin directory.
@@ -224,6 +292,7 @@ async fn copy_binaries(release_dir: &Path, dest_bin_dir: &Path) -> anyhow::Resul
             fs_err::tokio::copy(&path, &dest).await?;
         }
     }
+
     Ok(())
 }
 
@@ -232,7 +301,7 @@ async fn install_local_project(
     repo_path: &Path,
     info: &InstallInfo,
     lib_deps: &[&String],
-    cargo: &Path,
+    toolchain: &RustToolchain,
     cargo_home: &Path,
     new_path: &OsStr,
 ) -> anyhow::Result<()> {
@@ -240,7 +309,7 @@ async fn install_local_project(
     let (package_dir, package_name, is_workspace) = match find_package_dir(
         repo_path,
         hook_binary,
-        Some(cargo),
+        Some(toolchain),
         Some(cargo_home),
         Some(new_path),
     )
@@ -267,15 +336,13 @@ async fn install_local_project(
     };
 
     if lib_deps.is_empty() {
-        // For packages without lib deps, use `cargo install` directly
-        Cmd::new(cargo)
-            .args(["install", "--bins", "--root"])
-            .arg(&info.env_path)
+        CargoInstaller::Cargo
+            .command(toolchain, &info.env_path)
             .args(["--path", ".", "--locked"])
             .current_dir(&package_dir)
             .env(EnvVars::PATH, new_path)
             .env(EnvVars::CARGO_HOME, cargo_home)
-            .remove_git_envs()
+            .sanitize_git_repo_env()
             .check(true)
             .output()
             .await?;
@@ -295,6 +362,7 @@ async fn install_local_project(
         } else {
             vec![package_dir.join("Cargo.lock")]
         };
+
         for lock_path in lock_locations {
             if lock_path.exists() {
                 fs_err::tokio::copy(&lock_path, manifest_dir.join("Cargo.lock")).await?;
@@ -307,6 +375,7 @@ async fn install_local_project(
         if src_dir.exists() {
             let dst_src = manifest_dir.join("src");
             fs_err::tokio::create_dir_all(&dst_src).await?;
+
             let mut entries = fs_err::tokio::read_dir(&src_dir).await?;
             while let Some(entry) = entries.next_entry().await? {
                 if entry.file_type().await?.is_file() {
@@ -316,15 +385,16 @@ async fn install_local_project(
         }
 
         // Run cargo add on the copied manifest
-        let mut cmd = Cmd::new(cargo);
+        let mut cmd = toolchain.cargo_command();
         cmd.arg("add");
         for dep in lib_deps {
             cmd.arg(format_cargo_dependency(dep.as_str()));
         }
+
         cmd.current_dir(&manifest_dir)
             .env(EnvVars::PATH, new_path)
             .env(EnvVars::CARGO_HOME, cargo_home)
-            .remove_git_envs()
+            .sanitize_git_repo_env()
             .check(true)
             .output()
             .await?;
@@ -332,7 +402,7 @@ async fn install_local_project(
         // Build using cargo build with --manifest-path pointing to modified manifest
         // but source files come from original package_dir
         let target_dir = info.env_path.join("target");
-        let mut cmd = Cmd::new(cargo);
+        let mut cmd = toolchain.cargo_command();
         cmd.args(["build", "--bins", "--release"])
             .arg("--manifest-path")
             .arg(&dst_manifest)
@@ -347,7 +417,7 @@ async fn install_local_project(
         cmd.current_dir(&package_dir)
             .env(EnvVars::PATH, new_path)
             .env(EnvVars::CARGO_HOME, cargo_home)
-            .remove_git_envs()
+            .sanitize_git_repo_env()
             .check(true)
             .output()
             .await?;
@@ -366,24 +436,37 @@ async fn install_local_project(
 async fn install_cli_dependency(
     cli_dep: &str,
     info: &InstallInfo,
-    cargo: &Path,
+    toolchain: &RustToolchain,
+    cargo_binstall: Option<&Path>,
     cargo_home: &Path,
     new_path: &OsStr,
+    install_cwd: &Path,
 ) -> anyhow::Result<()> {
     let dep = CargoCliDependency::from_str(cli_dep)?;
 
-    let mut cmd = Cmd::new(cargo);
-    cmd.args(["install", "--bins", "--root"])
-        .arg(&info.env_path)
-        .args(dep.to_cargo_args())
-        .arg("--locked");
+    let installer = match (cargo_binstall, &dep) {
+        (Some(cargo_binstall), CargoCliDependency::Crate { .. }) => {
+            debug!(
+                dependency = cli_dep,
+                "Installing CLI dependency with cargo-binstall"
+            );
+            CargoInstaller::Binstall(cargo_binstall)
+        }
+        _ => CargoInstaller::Cargo,
+    };
 
-    cmd.env(EnvVars::PATH, new_path)
+    installer
+        .command(toolchain, &info.env_path)
+        .args(dep.to_cargo_args())
+        .arg("--locked")
+        .current_dir(install_cwd)
+        .env(EnvVars::PATH, new_path)
         .env(EnvVars::CARGO_HOME, cargo_home)
-        .remove_git_envs()
+        .sanitize_git_repo_env()
         .check(true)
         .output()
-        .await?;
+        .await
+        .context("Failed to install Rust CLI dependency")?;
 
     Ok(())
 }
@@ -397,46 +480,25 @@ impl LanguageBackend for Rust {
         &self,
         store: &Store,
         hook: Arc<Hook>,
+        install_cwd: &Path,
         reporter: &HookInstallReporter,
     ) -> anyhow::Result<InstalledHook> {
         let progress = reporter.on_install_start(&hook);
+        let cargo_binstall = CargoInstaller::binstall_executable()?;
 
         // 1. Install Rust
         let cargo_home = store.cache_path(CacheBucket::Cargo);
-        let rustup_dir = store.tools_path(ToolBucket::Rustup);
-        let rustup = Rustup::install(store, &rustup_dir).await?;
-        let installer = RustInstaller::new(rustup);
-
-        let (version, allows_download) = match &hook.language_request {
-            LanguageRequest::Any { system_only } => (&RustRequest::Any, !system_only),
-            LanguageRequest::Rust(version) => (version, true),
-            _ => unreachable!(),
-        };
-
+        let installer = RustInstaller::new(store, install_cwd);
+        let version: &RustRequest = hook.language_request.version();
         let rust = installer
-            .install(version, allows_download)
+            .install(version, hook.language_request.toolchain_policy())
             .await
             .context("Failed to install rust")?;
-        let rustc_bin = bin_dir(rust.toolchain());
-        let cargo = rustc_bin.join("cargo").with_extension(EXE_EXTENSION);
-        // Add toolchain bin to PATH, for cargo to use correct rustc
-        let new_path = prepend_paths(&[&rustc_bin]).context("Failed to join PATH")?;
+        let new_path = prepend_paths(&[rust.bin_dir()?]).context("Failed to join PATH")?;
 
         let mut info = InstallInfo::new(&hook, &store.hooks_dir())?;
-        info.with_toolchain(rust.toolchain().to_path_buf())
-            .with_language_version(rust.version().deref().clone());
-
-        // Store the channel name for cache matching
-        match version {
-            RustRequest::Channel(channel) => {
-                info.with_extra(EXTRA_KEY_CHANNEL, &channel.to_string());
-            }
-            RustRequest::Any => {
-                let channel = rust.version().channel().unwrap_or(Channel::Stable);
-                info.with_extra(EXTRA_KEY_CHANNEL, &channel.to_string());
-            }
-            _ => {}
-        }
+        info.with_toolchain(rust.rustc.clone())
+            .with_language_version(rust.version.clone());
 
         // 2. Create environment
         fs_err::tokio::create_dir_all(bin_dir(&info.env_path)).await?;
@@ -453,19 +515,17 @@ impl LanguageBackend for Rust {
             });
 
         // Use the hook entry as the binary name to find the package, this could be improved by allowing an explicit binary name in the hook config.
-        let hook_entry = hook.entry.expect_direct().split()?;
-        let hook_bin = hook_entry[0]
-            .to_str()
-            .context("Rust hook entry binary must be valid UTF-8")?;
+        let hook_entry = hook.entry.argv()?;
+        let hook_bin = hook_entry[0].to_string_lossy();
 
         // Install library dependencies and local project
         if let Some(repo) = hook.repo_path() {
             install_local_project(
-                hook_bin,
+                &hook_bin,
                 repo,
                 &info,
                 &lib_deps,
-                &cargo,
+                &rust,
                 &cargo_home,
                 &new_path,
             )
@@ -474,7 +534,16 @@ impl LanguageBackend for Rust {
 
         // Install CLI dependencies
         for cli_dep in cli_deps {
-            install_cli_dependency(cli_dep, &info, &cargo, &cargo_home, &new_path).await?;
+            install_cli_dependency(
+                cli_dep,
+                &info,
+                &rust,
+                cargo_binstall.as_deref(),
+                &cargo_home,
+                &new_path,
+                install_cwd,
+            )
+            .await?;
         }
 
         info.persist_env_path();
@@ -491,60 +560,39 @@ impl LanguageBackend for Rust {
         Ok(())
     }
 
-    async fn run(
+    fn execution_environment(
         &self,
         store: &Store,
         hook: &InstalledHook,
-        filenames: &[&Path],
-        reporter: &HookRunReporter,
-    ) -> anyhow::Result<(i32, Vec<u8>)> {
-        let progress = reporter.on_run_start(hook, filenames.len());
+    ) -> anyhow::Result<ExecutionEnvironment> {
+        let info = hook.install_info().context("Rust hook must be installed")?;
+        let rust_bin = bin_dir(&info.env_path);
+        let rustc = rustc_path(info);
+        let toolchain_bin = rustc
+            .parent()
+            .context("Rust compiler has no parent directory")?;
+        let new_path =
+            prepend_paths(&[rust_bin.as_path(), toolchain_bin]).context("Failed to join PATH")?;
 
-        let env_dir = hook.env_path().expect("Rust hook must have env path");
-        let info = hook.install_info().expect("Rust hook must be installed");
+        let mut environment = ExecutionEnvironment::new();
+        environment
+            .set_path(&new_path)
+            .env(EnvVars::CARGO_HOME, store.cache_path(CacheBucket::Cargo))
+            .env(EnvVars::RUSTC, &rustc)
+            .env(EnvVars::RUSTUP_AUTO_INSTALL, "0");
 
-        let rust_bin = bin_dir(env_dir);
-        let cargo_home = store.cache_path(CacheBucket::Cargo);
-        let rustc_bin = bin_dir(&info.toolchain);
+        Ok(environment)
+    }
+}
 
-        let new_path = prepend_paths(&[&rust_bin, &rustc_bin]).context("Failed to join PATH")?;
-
-        let entry = hook.entry.resolve(Some(&new_path), store)?;
-        let run = async |batch: &[&Path]| {
-            let mut output = Cmd::new(&entry[0])
-                .current_dir(hook.work_dir())
-                .args(&entry[1..])
-                .env(EnvVars::PATH, &new_path)
-                .env(EnvVars::CARGO_HOME, &cargo_home)
-                .env(EnvVars::RUSTUP_AUTO_INSTALL, "0")
-                .envs(&hook.env)
-                .args(&hook.args)
-                .file_args(batch)
-                .check(false)
-                .stdin(Stdio::null())
-                .pty_output_with_sink(reporter.output_sink(progress))
-                .await?;
-
-            reporter.on_run_progress(progress, batch.len() as u64);
-
-            output.stdout.extend(output.stderr);
-            let code = output.status.code().unwrap_or(1);
-            anyhow::Ok((code, output.stdout))
-        };
-
-        let results = run_by_batch(hook, filenames, entry.argv(), run).await?;
-
-        let mut combined_status = 0;
-        let mut combined_output = Vec::new();
-
-        for (code, output) in results {
-            combined_status |= code;
-            combined_output.extend(output);
-        }
-
-        reporter.on_run_complete(progress);
-
-        Ok((combined_status, combined_output))
+fn rustc_path(info: &InstallInfo) -> PathBuf {
+    if info.toolchain.is_dir() {
+        // Older environments stored the rustup toolchain directory.
+        info.toolchain
+            .join("bin/rustc")
+            .with_extension(EXE_EXTENSION)
+    } else {
+        info.toolchain.clone()
     }
 }
 

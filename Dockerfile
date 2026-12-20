@@ -1,9 +1,9 @@
-FROM --platform=$BUILDPLATFORM ghcr.io/astral-sh/uv:0.11.28@sha256:0f36cb9361a3346885ca3677e3767016687b5a170c1a6b88465ec14aefec90aa AS uv
+FROM --platform=$BUILDPLATFORM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 
-FROM --platform=$BUILDPLATFORM ubuntu:24.04@sha256:d1e2e92c075e5ca139d51a140fff46f84315c0fdce203eab2807c7e495eff4f9 AS build
-
-ARG UBUNTU_SNAPSHOT=20260301T000000Z
-ARG RUSTUP_VERSION=1.28.2
+# Keep the snapshot at least as recent as the Ubuntu base image.
+ARG UBUNTU_SNAPSHOT=20261215T000000Z
+# renovate: datasource=github-tags depName=rust-lang/rustup
+ARG RUSTUP_VERSION=1.29.3
 
 ENV HOME="/root"
 WORKDIR $HOME
@@ -12,53 +12,48 @@ WORKDIR $HOME
 RUN echo 'Acquire::Retries "3";' > /etc/apt/apt.conf.d/80-retries
 
 # Install dependencies from an Ubuntu snapshot for reproducibility.
-RUN --mount=type=cache,target=/var/lib/apt/lists \
-  apt install -y --update ca-certificates \
-  && apt install -y --update --snapshot ${UBUNTU_SNAPSHOT} --no-install-recommends \
+# All build dependencies are in main, so skip the other component indexes.
+RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+  sed -i 's/^Components:.*/Components: main/' /etc/apt/sources.list.d/ubuntu.sources \
+  && apt install -y --update --no-install-recommends ca-certificates \
+  && apt install -y --update --snapshot "${UBUNTU_SNAPSHOT}" --no-install-recommends \
   build-essential \
-  curl
-
-# Install uv
-COPY --from=uv /uv /usr/local/bin/uv
-
-# Setup zig as cross compiling linker
-COPY pyproject.toml uv.lock ./
-RUN uv sync --only-group docker --locked
-ENV PATH="$HOME/.venv/bin:$PATH"
-
-# Install rust
-ARG TARGETPLATFORM
-RUN case "$TARGETPLATFORM" in \
-  "linux/arm64") echo "aarch64-unknown-linux-musl" > rust_target.txt ;; \
-  "linux/amd64") echo "x86_64-unknown-linux-musl" > rust_target.txt ;; \
-  *) exit 1 ;; \
-  esac
+  curl \
+  xz-utils
 
 # Install a pinned rustup release.
 RUN curl --proto '=https' --tlsv1.2 -sSf \
   "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/$(uname -m)-unknown-linux-gnu/rustup-init" \
   -o rustup-init \
   && chmod +x rustup-init \
-  && ./rustup-init -y --target $(cat rust_target.txt) --profile minimal --default-toolchain none \
+  && ./rustup-init -y --profile minimal --default-toolchain none \
   && rm rustup-init
 ENV PATH="$HOME/.cargo/bin:$PATH"
 
-# Install the toolchain in the musl target
+# Share the host toolchain and build tools across both target platforms.
 COPY rust-toolchain.toml rust-toolchain.toml
 RUN rustup toolchain install
-RUN rustup target add $(cat rust_target.txt)
+COPY scripts/install-cargo-tools.sh scripts/install-cargo-tools.sh
+RUN scripts/install-cargo-tools.sh cargo-portable cargo-auditable rust-audit-info
+
+ARG TARGETPLATFORM
+RUN case "$TARGETPLATFORM" in \
+  "linux/arm64") echo "aarch64-unknown-linux-musl" > rust_target.txt ;; \
+  "linux/amd64") echo "x86_64-unknown-linux-musl" > rust_target.txt ;; \
+  *) exit 1 ;; \
+  esac && rustup target add "$(cat rust_target.txt)"
 
 # Build
 COPY ./Cargo.toml Cargo.toml
 COPY ./Cargo.lock Cargo.lock
 COPY crates crates
-RUN case "${TARGETPLATFORM}" in \
-  "linux/arm64") export JEMALLOC_SYS_WITH_LG_PAGE=16;; \
-  esac && \
-  cargo zigbuild --bin prek --profile dist --target $(cat rust_target.txt)
-RUN cp target/$(cat rust_target.txt)/dist/prek /prek
-# TODO: Optimize binary size, with a version that also works when cross compiling
-# RUN strip --strip-all /prek
+RUN target="$(cat rust_target.txt)" \
+  && cargo portable auditable build --locked --bin prek --release --target "$target" \
+  && cp "target/$target/release/prek" /prek \
+  && rust-audit-info /prek > /dev/null
+
+# The scratch image has no dynamic loader or shared libraries.
+RUN readelf -l -d /prek > headers.txt && ! grep -E 'INTERP|NEEDED' headers.txt
 
 FROM scratch
 COPY --from=build /prek /

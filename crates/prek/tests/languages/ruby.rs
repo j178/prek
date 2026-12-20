@@ -1,15 +1,24 @@
 use std::env::consts::EXE_EXTENSION;
 
-use assert_fs::fixture::{FileWriteStr, PathChild, PathCreateDir};
+#[cfg(all(feature = "ci", not(target_os = "windows")))]
+use assert_fs::fixture::PathChild;
 
-use crate::common::{TestContext, cmd_snapshot, git_cmd};
+use crate::common::{TestEnv, cmd_snapshot};
+
+fn ruby_context() -> TestEnv {
+    TestEnv::new()
+        .with_filter(
+            r"ruby (\d+\.\d+)\.\d+(?:p\d+)? \(\d{4}-\d{2}-\d{2} revision [0-9a-f]{0,10}\).*?\[.+\]",
+            "ruby $1.X ([DATE] revision [HASH]) [FLAGS] [PLATFORM]",
+        )
+        .init_git()
+}
 
 /// Test basic Ruby hook with system Ruby
 #[test]
 fn system_ruby() {
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = ruby_context();
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -27,17 +36,9 @@ fn system_ruby() {
                 pass_filenames: false
                 always_run: true
     "});
-    context.git_add(".");
+    context.git().add(".");
 
-    let filters = [(
-        r"ruby (\d+\.\d+)\.\d+(?:p\d+)? \(\d{4}-\d{2}-\d{2} revision [0-9a-f]{0,10}\).*?\[.+\]",
-        "ruby $1.X ([DATE] revision [HASH]) [FLAGS] [PLATFORM]",
-    )]
-    .into_iter()
-    .chain(context.filters())
-    .collect::<Vec<_>>();
-
-    cmd_snapshot!(filters, context.run().arg("-v"), @r"
+    cmd_snapshot!(context, context.run().arg("-v"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -59,10 +60,9 @@ fn system_ruby() {
 /// Test that `language_version: default` works
 #[test]
 fn language_version_default() {
-    let context = TestContext::new();
-    context.init_project();
+    let context = ruby_context();
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -74,17 +74,9 @@ fn language_version_default() {
                 pass_filenames: false
                 always_run: true
     "});
-    context.git_add(".");
+    context.git().add(".");
 
-    let filters = [(
-        r"ruby (\d+\.\d+)\.\d+(?:p\d+)? \(\d{4}-\d{2}-\d{2} revision [0-9a-f]{0,10}\).*?\[.+\]",
-        "ruby $1.X ([DATE] revision [HASH]) [FLAGS] [PLATFORM]",
-    )]
-    .into_iter()
-    .chain(context.filters())
-    .collect::<Vec<_>>();
-
-    cmd_snapshot!(filters, context.run().arg("-v"), @r"
+    cmd_snapshot!(context, context.run().arg("-v"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -101,9 +93,8 @@ fn language_version_default() {
 /// Test basic Ruby hook with a specified (and available) version of Ruby
 #[test]
 fn specific_ruby_available() {
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = ruby_context();
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -143,17 +134,9 @@ fn specific_ruby_available() {
                 pass_filenames: false
                 always_run: true
     "});
-    context.git_add(".");
+    context.git().add(".");
 
-    let filters = [(
-        r"ruby (\d+\.\d+)\.\d+(?:p\d+)? \(\d{4}-\d{2}-\d{2} revision [0-9a-f]{0,10}\).*?\[.+\]",
-        "ruby $1.X ([DATE] revision [HASH]) [FLAGS] [PLATFORM]",
-    )]
-    .into_iter()
-    .chain(context.filters())
-    .collect::<Vec<_>>();
-
-    cmd_snapshot!(filters, context.run().arg("-v"), @r"
+    cmd_snapshot!(context, context.run().arg("-v"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -190,9 +173,8 @@ fn specific_ruby_available() {
 /// Test basic Ruby hook with a specified (and unavailable) version of Ruby
 #[test]
 fn specific_ruby_unavailable() {
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = ruby_context();
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -204,18 +186,10 @@ fn specific_ruby_unavailable() {
                 pass_filenames: false
                 always_run: true
     "});
-    context.git_add(".");
-
-    let filters = [(
-        r"ruby (\d+\.\d+)\.\d+(?:p\d+)? \(\d{4}-\d{2}-\d{2} revision [0-9a-f]{0,10}\).*?\[.+\]",
-        "ruby $1.X ([DATE] revision [HASH]) [FLAGS] [PLATFORM]",
-    )]
-    .into_iter()
-    .chain(context.filters())
-    .collect::<Vec<_>>();
+    context.git().add(".");
 
     #[cfg(target_os = "windows")]
-    cmd_snapshot!(filters, context.run().arg("-v"), @r"
+    cmd_snapshot!(context, context.run().arg("-v"), @r"
     success: false
     exit_code: 2
     ----- stdout -----
@@ -229,7 +203,7 @@ fn specific_ruby_unavailable() {
     ");
 
     #[cfg(not(target_os = "windows"))]
-    cmd_snapshot!(filters, context.run().arg("-v"), @r"
+    cmd_snapshot!(context, context.run().arg("-v"), @r"
     success: false
     exit_code: 2
     ----- stdout -----
@@ -245,21 +219,19 @@ fn specific_ruby_unavailable() {
 
 /// Test Ruby hook with `additional_dependencies` and `require` statement
 #[test]
-fn additional_gem_dependencies() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    // Create a Ruby script that uses a gem from additional_dependencies
-    // Use 'rspec' - a gem that's NOT bundled with Ruby
-    context
-        .work_dir()
-        .child("test_script.rb")
-        .write_str(indoc::indoc! {r"
+fn additional_gem_dependencies() {
+    // Use a gem that is not bundled with Ruby.
+    let context = TestEnv::new()
+        .with_file(
+            "test_script.rb",
+            indoc::indoc! {r"
             require 'rspec'
             puts RSpec::Version::STRING
-        "})?;
+        "},
+        )
+        .init_git();
 
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    context.write_config(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
@@ -287,9 +259,9 @@ fn additional_gem_dependencies() -> anyhow::Result<()> {
                 pass_filenames: false
                 always_run: true
     "#});
-    context.git_add(".");
+    context.git().add(".");
 
-    let filters = [
+    let context = context.with_filters([
         // Normalize unpinned rspec version (only for test-gem-require, not test-gem-require-versioned)
         (
             r"(- hook id: test-gem-require\n- duration: .*?\n\n)  \d+\.\d+\.\d+",
@@ -302,12 +274,9 @@ fn additional_gem_dependencies() -> anyhow::Result<()> {
         ),
         (r":in `([^']+)'", ":in '$1'"),
         (r"<internal:[^>]+>:\d+:in", "<internal:[RUBY_LIB]>:[X]:in"),
-    ]
-    .into_iter()
-    .chain(context.filters())
-    .collect::<Vec<_>>();
+    ]);
 
-    cmd_snapshot!(filters, context.run().arg("-v"), @r"
+    cmd_snapshot!(context, context.run().arg("-v"), @r"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -332,21 +301,15 @@ fn additional_gem_dependencies() -> anyhow::Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 /// Test Ruby hook with gemspec
 #[test]
 fn gemspec_workflow() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    // Create a simple gemspec
-    context
-        .work_dir()
-        .child("test_gem.gemspec")
-        .write_str(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_file(
+            "test_gem.gemspec",
+            indoc::indoc! {r#"
             Gem::Specification.new do |spec|
               spec.name          = "test_gem"
               spec.version       = "0.1.0"
@@ -356,31 +319,28 @@ fn gemspec_workflow() -> anyhow::Result<()> {
               spec.files         = ["lib/test_gem.rb"]
               spec.require_paths = ["lib"]
             end
-        "#})?;
-
-    // Create lib directory and file
-    context.work_dir().child("lib").create_dir_all()?;
-    context
-        .work_dir()
-        .child("lib/test_gem.rb")
-        .write_str(indoc::indoc! {r#"
+        "#},
+        )
+        .with_file(
+            "lib/test_gem.rb",
+            indoc::indoc! {r#"
             module TestGem
               def self.hello
                 "Hello from TestGem"
               end
             end
-        "#})?;
-
-    // Create test script
-    context
-        .work_dir()
-        .child("test_script.rb")
-        .write_str(indoc::indoc! {r"
+        "#},
+        )
+        .with_file(
+            "test_script.rb",
+            indoc::indoc! {r"
             require 'test_gem'
             puts TestGem.hello
-        "})?;
+        "},
+        )
+        .init_git();
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -392,9 +352,9 @@ fn gemspec_workflow() -> anyhow::Result<()> {
                 pass_filenames: false
                 always_run: true
     "});
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run().arg("-v"), @r"
+    cmd_snapshot!(context, context.run().arg("-v"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -426,10 +386,8 @@ fn gemspec_workflow() -> anyhow::Result<()> {
 /// Test environment isolation between Ruby hooks
 #[test]
 fn environment_isolation() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r#"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
         repos:
           - repo: local
             hooks:
@@ -476,8 +434,8 @@ fn environment_isolation() -> anyhow::Result<()> {
                 pass_filenames: false
                 always_run: true
                 verbose: true
-    "#});
-    context.git_add(".");
+    "#})
+        .init_git();
 
     let output = context.run().output()?;
 
@@ -588,18 +546,22 @@ fn environment_isolation() -> anyhow::Result<()> {
 
 /// Test local Ruby hook repository with gemspec build and install
 #[test]
-fn local_hook_with_gemspec() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    // Create a local hook repository with a gemspec
-    let hook_repo = context.work_dir().child("my-hook-repo");
-    hook_repo.create_dir_all()?;
-
-    // Create the gemspec
-    hook_repo
-        .child("my_hook.gemspec")
-        .write_str(indoc::indoc! {r#"
+fn local_hook_with_gemspec() {
+    let context = TestEnv::new().init_git();
+    let hook_repo = context
+        .create_hook_repo(
+            "ruby-hook",
+            indoc::indoc! {r"
+            - id: my-hook
+              name: My Hook
+              entry: my-hook
+              language: ruby
+              pass_filenames: false
+        "},
+        )
+        .with_file(
+            "my_hook.gemspec",
+            indoc::indoc! {r#"
             Gem::Specification.new do |spec|
               spec.name          = "my_hook"
               spec.version       = "0.1.0"
@@ -610,59 +572,22 @@ fn local_hook_with_gemspec() -> anyhow::Result<()> {
               spec.executables   = ["my-hook"]
               spec.bindir        = "bin"
             end
-        "#})?;
-
-    // Create executable
-    hook_repo.child("bin").create_dir_all()?;
-    hook_repo.child("bin/my-hook").write_str(indoc::indoc! {r#"
+        "#},
+        )
+        .with_file(
+            "bin/my-hook",
+            indoc::indoc! {r#"
         #!/usr/bin/env ruby
         puts "Hook executed from gem!"
-    "#})?;
-
-    // Create .pre-commit-hooks.yaml manifest
-    hook_repo
-        .child(".pre-commit-hooks.yaml")
-        .write_str(indoc::indoc! {r"
-            - id: my-hook
-              name: My Hook
-              entry: my-hook
-              language: ruby
-              pass_filenames: false
-        "})?;
-
-    // Initialize git repo in the hook directory (separate from main project)
-    let output = git_cmd(&hook_repo).args(["init"]).output()?;
-    assert!(output.status.success(), "git init failed: {output:?}");
-
-    // Configure git user for this repo
-    git_cmd(&hook_repo)
-        .args(["config", "user.name", "Test User"])
-        .output()?;
-
-    git_cmd(&hook_repo)
-        .args(["config", "user.email", "test@example.com"])
-        .output()?;
-
-    let output = git_cmd(&hook_repo).args(["add", "."]).output()?;
-    assert!(output.status.success(), "git add failed: {output:?}");
-
-    let output = git_cmd(&hook_repo)
-        .args(["commit", "-m", "Initial commit"])
-        .output()?;
-    assert!(output.status.success(), "git commit failed: {output:?}");
-
-    // Get the commit SHA
-    let rev_output = git_cmd(&hook_repo).args(["rev-parse", "HEAD"]).output()?;
-    assert!(rev_output.status.success(), "git rev-parse failed");
-    let rev = String::from_utf8_lossy(&rev_output.stdout)
-        .trim()
-        .to_string();
+    "#},
+        )
+        .build();
 
     // Configure prek to use this local repo
-    context.write_pre_commit_config(&indoc::formatdoc! {r"
+    context.write_config(indoc::formatdoc! {r"
             repos:
               - repo: {}
-                rev: {}
+                rev: v1.0.0
                 hooks:
                   - id: my-hook
                     name: my-hook
@@ -671,12 +596,11 @@ fn local_hook_with_gemspec() -> anyhow::Result<()> {
                     pass_filenames: false
                     always_run: true
         ",
-        hook_repo.to_path_buf().display(),
-        rev
+        hook_repo
     });
-    context.git_add(".pre-commit-config.yaml");
+    context.git().add(".pre-commit-config.yaml");
 
-    cmd_snapshot!(context.filters(), context.run().arg("-v"), @r"
+    cmd_snapshot!(context, context.run().arg("-v"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -688,21 +612,16 @@ fn local_hook_with_gemspec() -> anyhow::Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 /// Test Ruby hook with native gem (C extension)
 #[test]
-fn native_gem_dependency() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    // Create a Ruby script that uses msgpack (small native gem that compiles quickly)
-    context
-        .work_dir()
-        .child("check_msgpack.rb")
-        .write_str(indoc::indoc! {r#"
+fn native_gem_dependency() {
+    // msgpack is a small native gem that compiles quickly.
+    let context = TestEnv::new()
+        .with_file(
+            "check_msgpack.rb",
+            indoc::indoc! {r#"
             #!/usr/bin/env ruby
             require 'msgpack'
 
@@ -713,9 +632,11 @@ fn native_gem_dependency() -> anyhow::Result<()> {
 
             puts "MessagePack native extension working!"
             puts "Packed size: #{packed.bytesize} bytes"
-        "#})?;
+        "#},
+        )
+        .init_git();
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -727,9 +648,9 @@ fn native_gem_dependency() -> anyhow::Result<()> {
                 pass_filenames: false
                 always_run: true
     "});
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run().arg("-v"), @r"
+    cmd_snapshot!(context, context.run().arg("-v"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -742,21 +663,15 @@ fn native_gem_dependency() -> anyhow::Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 /// Test Ruby hook that processes files
 #[test]
-fn process_files() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    // Create a Ruby script that validates file extensions
-    context
-        .work_dir()
-        .child("check_ruby.rb")
-        .write_str(indoc::indoc! {r#"
+fn process_files() {
+    let context = TestEnv::new()
+        .with_file(
+            "check_ruby.rb",
+            indoc::indoc! {r#"
             ARGV.sort.each do |file|
               unless file.end_with?('.rb')
                 puts "Error: #{file} is not a Ruby file"
@@ -764,9 +679,12 @@ fn process_files() -> anyhow::Result<()> {
               end
               puts "OK: #{file}"
             end
-        "#})?;
+        "#},
+        )
+        .init_git();
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = context
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -777,19 +695,13 @@ fn process_files() -> anyhow::Result<()> {
                 language_version: system
                 files: \.rb$
                 verbose: true
-    "});
+    "})
+        .with_file("test.rb", "puts 'hello'")
+        .with_file("test.txt", "hello");
 
-    // Create a Ruby file
-    context
-        .work_dir()
-        .child("test.rb")
-        .write_str("puts 'hello'")?;
-    // Create a text file
-    context.work_dir().child("test.txt").write_str("hello")?;
+    context.git().add(".");
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -802,29 +714,20 @@ fn process_files() -> anyhow::Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 /// Test that Ruby is auto-downloaded from rv-ruby when a specific version
 /// is requested that isn't available on the system.
 /// Windows doesn't support auto-download, so this test is only for non-Windows platforms.
 /// The Windows-specific message is tested in `specific_ruby_unavailable`.
+#[cfg(feature = "ci")]
 #[test]
 #[cfg(not(target_os = "windows"))]
 fn auto_download() -> anyhow::Result<()> {
     use assert_fs::assert::PathAssert;
-    use prek_consts::env_vars::{EnvVars, EnvVarsRead};
 
-    if !EnvVars.is_set(EnvVars::CI) {
-        // Skip when not running in CI: local environments may have
-        // unexpected Ruby versions installed.
-        return Ok(());
-    }
-
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = ruby_context();
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -843,20 +746,12 @@ fn auto_download() -> anyhow::Result<()> {
                 pass_filenames: false
                 always_run: true
     "});
-    context.git_add(".");
+    context.git().add(".");
 
     let ruby_dir = context.home_dir().child("tools").child("ruby");
     ruby_dir.assert(predicates::path::missing());
 
-    let filters = [(
-        r"ruby (\d+\.\d+)\.\d+(?:p\d+)? \(\d{4}-\d{2}-\d{2} revision [0-9a-f]{0,10}\).*?\[.+\]",
-        "ruby $1.X ([DATE] revision [HASH]) [FLAGS] [PLATFORM]",
-    )]
-    .into_iter()
-    .chain(context.filters())
-    .collect::<Vec<_>>();
-
-    cmd_snapshot!(filters.clone(), context.run().arg("-v"), @r"
+    cmd_snapshot!(context, context.run().arg("-v"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -909,7 +804,7 @@ fn auto_download() -> anyhow::Result<()> {
 
     // Step 2: Re-run with a looser version match that should reuse the
     // already-downloaded 3.2.9 without hitting the network again.
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -921,9 +816,9 @@ fn auto_download() -> anyhow::Result<()> {
                 pass_filenames: false
                 always_run: true
     "});
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(filters, context.run().arg("-v"), @r"
+    cmd_snapshot!(context, context.run().arg("-v"), @r"
     success: true
     exit_code: 0
     ----- stdout -----

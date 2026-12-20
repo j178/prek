@@ -4,16 +4,7 @@ use crate::config::{
 };
 use std::borrow::Cow;
 
-#[derive(Debug, Clone)]
-struct RemoveNullTypes;
-
-impl schemars::transform::Transform for RemoveNullTypes {
-    fn transform(&mut self, schema: &mut schemars::Schema) {
-        strip_null_acceptance(schema);
-        schemars::transform::transform_subschemas(self, schema);
-    }
-}
-
+#[cfg(all(unix, test))]
 fn strip_null_acceptance(schema: &mut schemars::Schema) {
     use serde_json::Value;
 
@@ -118,32 +109,6 @@ fn strip_null_acceptance(schema: &mut schemars::Schema) {
             *schema = schemars::json_schema!(false);
         }
     }
-}
-
-fn add_compatibility_aliases(schema: &mut schemars::Schema) {
-    use serde_json::Value;
-
-    let Some(properties) = schema
-        .as_object_mut()
-        .and_then(|schema| schema.get_mut("properties"))
-        .and_then(Value::as_object_mut)
-    else {
-        return;
-    };
-
-    let Some(update_schema) = properties.get("update").cloned() else {
-        return;
-    };
-    let mut auto_update_schema = update_schema;
-    if let Some(obj) = auto_update_schema.as_object_mut() {
-        obj.insert(
-            "description".to_string(),
-            Value::String(
-                "Compatibility alias for `update`. Prefer `update` in new configs.".to_string(),
-            ),
-        );
-    }
-    properties.insert("auto_update".to_string(), auto_update_schema);
 }
 
 impl schemars::JsonSchema for Stages {
@@ -447,86 +412,91 @@ impl schemars::JsonSchema for Repo {
 #[cfg(unix)]
 #[cfg(all(test, feature = "schemars"))]
 mod _gen {
-    use crate::config::Config;
+    use crate::config::{Config, Manifest};
     use anyhow::bail;
-    use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+    use prek_consts::env_vars::EnvVars;
     use pretty_assertions::StrComparison;
     use std::path::PathBuf;
 
     const ROOT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
 
+    #[derive(Clone, Copy)]
     enum Mode {
         /// Update the content.
         Write,
 
         /// Don't write to the file, check if the file is up-to-date and error if not.
         Check,
-
-        /// Write the generated help to stdout.
-        DryRun,
     }
 
-    fn generate() -> String {
+    fn generate<T: schemars::JsonSchema>() -> String {
         let settings = schemars::generate::SchemaSettings::draft07()
             .with_transform(schemars::transform::RestrictFormats::default())
-            .with_transform(super::RemoveNullTypes);
+            .with_transform(schemars::transform::RecursiveTransform(
+                super::strip_null_acceptance,
+            ));
         let generator = schemars::SchemaGenerator::new(settings);
-        let mut schema = generator.into_root_schema_for::<Config>();
-        super::add_compatibility_aliases(&mut schema);
+        let schema = generator.into_root_schema_for::<T>();
         serde_json::to_string_pretty(&schema).unwrap() + "\n"
     }
 
     #[test]
     fn generate_json_schema() -> anyhow::Result<()> {
-        let mode = if EnvVars.is_set(EnvVars::PREK_GENERATE) {
+        let mode = if EnvVars::PREK_GENERATE.is_set() {
             Mode::Write
         } else {
             Mode::Check
         };
 
-        let schema_string = generate();
-        let filename = "prek.schema.json";
-        let schema_path = PathBuf::from(ROOT_DIR).join(filename);
+        let schemas = [
+            ("prek.schema.json", generate::<Config>()),
+            ("prek-hooks.schema.json", generate::<Manifest>()),
+        ];
 
-        match mode {
-            Mode::DryRun => {
-                anstream::println!("{schema_string}");
-            }
-            Mode::Check => match fs_err::read_to_string(schema_path) {
-                Ok(current) => {
-                    if current == schema_string {
-                        anstream::println!("Up-to-date: {filename}");
-                    } else {
-                        let comparison = StrComparison::new(&current, &schema_string);
+        for (filename, schema_string) in schemas {
+            let schema_path = PathBuf::from(ROOT_DIR).join(filename);
+
+            match mode {
+                Mode::Check => match fs_err::read_to_string(schema_path) {
+                    Ok(current) => {
+                        if current == schema_string {
+                            anstream::println!("Up-to-date: {filename}");
+                        } else {
+                            let comparison = StrComparison::new(&current, &schema_string);
+                            bail!(
+                                "{filename} changed, please run `mise run generate` to update:\n{comparison}"
+                            );
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        bail!("{filename} not found, please run `mise run generate` to generate");
+                    }
+                    Err(err) => {
                         bail!(
-                            "{filename} changed, please run `mise run generate` to update:\n{comparison}"
+                            "{filename} changed, please run `mise run generate` to update:\n{err}"
                         );
                     }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    bail!("{filename} not found, please run `mise run generate` to generate");
-                }
-                Err(err) => {
-                    bail!("{filename} changed, please run `mise run generate` to update:\n{err}");
-                }
-            },
-            Mode::Write => match fs_err::read_to_string(&schema_path) {
-                Ok(current) => {
-                    if current == schema_string {
-                        anstream::println!("Up-to-date: {filename}");
-                    } else {
+                },
+                Mode::Write => match fs_err::read_to_string(&schema_path) {
+                    Ok(current) => {
+                        if current == schema_string {
+                            anstream::println!("Up-to-date: {filename}");
+                        } else {
+                            anstream::println!("Updating: {filename}");
+                            fs_err::write(schema_path, schema_string.as_bytes())?;
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                         anstream::println!("Updating: {filename}");
                         fs_err::write(schema_path, schema_string.as_bytes())?;
                     }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    anstream::println!("Updating: {filename}");
-                    fs_err::write(schema_path, schema_string.as_bytes())?;
-                }
-                Err(err) => {
-                    bail!("{filename} changed, please run `mise run generate` to update:\n{err}");
-                }
-            },
+                    Err(err) => {
+                        bail!(
+                            "{filename} changed, please run `mise run generate` to update:\n{err}"
+                        );
+                    }
+                },
+            }
         }
 
         Ok(())

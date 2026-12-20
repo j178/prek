@@ -4,83 +4,69 @@ use anyhow::Result;
 
 use crate::git;
 
-pub(super) struct DiffTracker<'a> {
-    path: &'a Path,
-    baseline: DiffBaseline,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunChanges {
+    /// No files changed, regardless of the hook's exit code.
+    Unchanged,
+    /// Changes need review and fail the group.
+    Modified,
+    /// No write report is available. Compare the worktree before and after the group.
+    Unknown,
+    /// The accepted fixes are already in the index.
+    Staged,
 }
 
-enum DiffBaseline {
-    Clean,
-    Unknown,
-    Snapshot(Vec<u8>),
+/// Tracks project worktree changes across hook groups.
+pub(super) struct DiffTracker<'a> {
+    path: &'a Path,
+    /// None until the first comparison, or after a known write invalidates it.
+    baseline: Option<Vec<u8>>,
 }
 
 impl<'a> DiffTracker<'a> {
-    pub(super) fn clean_baseline(path: &'a Path) -> Self {
-        Self {
-            path,
-            baseline: DiffBaseline::Clean,
-        }
+    pub(super) fn new(path: &'a Path, clean: bool) -> Self {
+        let baseline = if clean { Some(Vec::new()) } else { None };
+        Self { path, baseline }
     }
 
-    pub(super) fn unknown_baseline(path: &'a Path) -> Self {
-        Self {
-            path,
-            baseline: DiffBaseline::Unknown,
-        }
-    }
-
-    pub(super) async fn prepare_for_group(&mut self, may_modify_files: bool) -> Result<()> {
-        if may_modify_files && let DiffBaseline::Unknown = self.baseline {
-            self.baseline = DiffBaseline::Snapshot(git::get_diff(self.path).await?);
+    /// Captures an unknown baseline before a group that requires diff tracking.
+    pub(super) async fn prepare_for_group(&mut self, track_changes: bool) -> Result<()> {
+        if track_changes && self.baseline.is_none() {
+            self.baseline = Some(git::diff_worktree(self.path).await?);
         }
         Ok(())
     }
 
-    pub(super) async fn changed_after_group(
+    /// Returns whether the group left changes for review.
+    pub(super) async fn finish_group(
         &mut self,
-        may_modify_files: bool,
-        all_skipped: bool,
+        changes: impl Iterator<Item = RunChanges>,
     ) -> Result<bool> {
-        // Read-only groups and fully skipped groups cannot change files, so avoid
-        // asking git about the working tree.
-        if !may_modify_files || all_skipped {
+        let mut needs_diff = false;
+        for change in changes {
+            match change {
+                RunChanges::Modified | RunChanges::Staged => {
+                    // A staged fix is alone in its group. Either write invalidates the baseline,
+                    // but only an unstaged one should fail the group.
+                    self.baseline = None;
+                    return Ok(change == RunChanges::Modified);
+                }
+                RunChanges::Unknown => needs_diff = true,
+                RunChanges::Unchanged => {}
+            }
+        }
+        if !needs_diff {
             return Ok(false);
         }
 
-        match &mut self.baseline {
-            DiffBaseline::Clean => {
-                // `WorkTreeKeeper` already removed unstaged changes. A quiet
-                // worktree check keeps the common no-op path cheap.
-                if !git::has_worktree_diff(self.path).await? {
-                    return Ok(false);
-                }
-                // `diff-files --quiet` is stat-based, so an in-place rewrite
-                // can look dirty even when the content is unchanged. Do a full
-                // diff here to ignore stat-only changes and reuse the content
-                // diff as the baseline if the hook really modified files.
-                let curr_diff = git::get_diff(self.path).await?;
-                if curr_diff.is_empty() {
-                    return Ok(false);
-                }
-
-                // Capture the dirty state after this group so later groups can
-                // compare against the exact diff left by previous hooks.
-                self.baseline = DiffBaseline::Snapshot(curr_diff);
-                Ok(true)
-            }
-            DiffBaseline::Snapshot(prev_diff) => {
-                // Unknown initial state, `--all-files`, and later dirty groups
-                // need a full before/after diff comparison to avoid confusing
-                // pre-existing user changes with hook changes.
-                let curr_diff = git::get_diff(self.path).await?;
-                let modified = curr_diff != *prev_diff;
-                *prev_diff = curr_diff;
-                Ok(modified)
-            }
-            DiffBaseline::Unknown => {
-                unreachable!("diff baseline must be captured before hooks can modify files")
-            }
-        }
+        debug_assert!(
+            self.baseline.is_some(),
+            "hooks that do not report writes need a pre-run worktree baseline"
+        );
+        let current = git::diff_worktree(self.path).await?;
+        // In release builds, a missing baseline must block the commit and allow stash restoration.
+        let modified = self.baseline.as_ref() != Some(&current);
+        self.baseline = Some(current);
+        Ok(modified)
     }
 }

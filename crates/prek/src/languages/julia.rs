@@ -9,19 +9,31 @@ use tracing::debug;
 
 use crate::cli::reporter::HookInstallReporter;
 use crate::cli::run::HookRunReporter;
+use crate::concurrency::run_by_batch;
+use crate::git::GitCommandExt;
 use crate::hook::{Hook, InstallInfo, InstalledHook};
+use crate::hooks::HookOutput;
 use crate::languages::LanguageBackend;
 use crate::process::Cmd;
-use crate::run::run_by_batch;
 use crate::store::{CacheBucket, Store};
 
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct Julia;
 
 fn depot_path(store: &Store) -> Result<OsString> {
-    let depot = store.cache_path(CacheBucket::Julia);
-    std::env::join_paths([depot.as_path(), Path::new("")])
-        .context("Failed to join Julia depot path")
+    let mut depot = store.cache_path(CacheBucket::Julia).into_os_string();
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    // Julia splits on every separator, even inside the quotes join_paths adds on Windows.
+    if depot.to_string_lossy().contains(separator) {
+        anyhow::bail!(
+            "Julia depot path `{}` cannot contain `{separator}`",
+            depot.display()
+        );
+    }
+
+    // The trailing empty entry keeps Julia's bundled precompiled libraries available.
+    depot.push(separator);
+    Ok(depot)
 }
 
 #[async_trait::async_trait(?Send)]
@@ -30,6 +42,7 @@ impl LanguageBackend for Julia {
         &self,
         store: &Store,
         hook: Arc<Hook>,
+        install_cwd: &Path,
         reporter: &HookInstallReporter,
     ) -> Result<InstalledHook> {
         let progress = reporter.on_install_start(&hook);
@@ -39,9 +52,6 @@ impl LanguageBackend for Julia {
         debug!(%hook, target = %info.env_path.display(), "Installing Julia environment");
 
         fs_err::tokio::create_dir_all(&info.env_path).await?;
-        let depot = store.cache_path(CacheBucket::Julia);
-        fs_err::tokio::create_dir_all(&depot).await?;
-        let depot_path = depot_path(store)?;
         let search_path = hook.repo_path().unwrap_or_else(|| hook.work_dir());
 
         let find_src = |names: &[&str]| {
@@ -51,38 +61,44 @@ impl LanguageBackend for Julia {
                 .find(|p| p.exists())
         };
 
-        // Copy Project.toml if exists
+        let project = find_src(&["JuliaProject.toml", "Project.toml"]);
+        let manifest = find_src(&["JuliaManifest.toml", "Manifest.toml"]);
         let project_dest = info.env_path.join("Project.toml");
-        if let Some(src) = find_src(&["JuliaProject.toml", "Project.toml"]) {
+        if let Some(src) = &project {
             fs_err::tokio::copy(src, project_dest).await?;
         } else {
-            // Create an empty file to ensure this is a Julia project
+            // Even a standalone script needs its own active project.
             fs_err::tokio::File::create(project_dest).await?;
         }
-
-        // Copy Manifest.toml (lock) if exists
-        if let Some(src) = find_src(&["JuliaManifest.toml", "Manifest.toml"]) {
+        if let Some(src) = &manifest {
             fs_err::tokio::copy(src, info.env_path.join("Manifest.toml")).await?;
         }
 
-        let julia_code = indoc::indoc! {r"
-            using Pkg
-            Pkg.instantiate()
-            if !isempty(ARGS)
-                Pkg.add(ARGS)
-            end
-        "};
+        let mut cmd = Cmd::new("julia");
+        cmd.current_dir(install_cwd)
+            .sanitize_git_repo_env()
+            .env(EnvVars::JULIA_DEPOT_PATH, depot_path(store)?)
+            .arg("--startup-file=no");
 
-        Cmd::new("julia")
-            .current_dir(search_path)
-            .arg("--startup-file=no")
-            .arg(format!("--project={}", info.env_path.display()))
-            .arg("-e")
-            .arg(julia_code)
-            .arg("--")
-            .args(&hook.additional_dependencies)
-            .env(EnvVars::JULIA_DEPOT_PATH, &depot_path)
-            .check(true)
+        if project.is_none() && manifest.is_none() && hook.additional_dependencies.is_empty() {
+            // Pkg.instantiate() downloads the registry even for an empty project in a new depot.
+            cmd.arg("--version");
+        } else {
+            let julia_code = indoc::indoc! {r#"
+                using Pkg
+                Pkg.instantiate()
+                if !isempty(ARGS)
+                    Pkg.REPLMode.pkgstr("add " * join(ARGS, " "))
+                end
+            "#};
+            cmd.arg(format!("--project={}", info.env_path.display()))
+                .arg("-e")
+                .arg(julia_code)
+                .arg("--")
+                .args(&hook.additional_dependencies);
+        }
+
+        cmd.check(true)
             .output()
             .await
             .context("Failed to instantiate Julia environment")?;
@@ -113,13 +129,13 @@ impl LanguageBackend for Julia {
         hook: &InstalledHook,
         filenames: &[&Path],
         reporter: &HookRunReporter,
-    ) -> Result<(i32, Vec<u8>)> {
+    ) -> Result<HookOutput> {
         let progress = reporter.on_run_start(hook, filenames.len());
 
-        let env_dir = hook.env_path().expect("Julia must have env path");
+        let env_dir = hook.env_path().context("Missing Julia hook environment")?;
         let depot_path = depot_path(store)?;
 
-        let mut entry = hook.entry.expect_direct().split()?;
+        let mut entry = hook.entry.argv()?.to_vec();
         if let Some(repo_path) = hook.repo_path() {
             let jl_path = repo_path.join(&entry[0]);
             if jl_path.exists() {
@@ -128,8 +144,9 @@ impl LanguageBackend for Julia {
         }
 
         let run = async |batch: &[&Path]| {
-            let mut output = Cmd::new("julia")
+            let output = Cmd::new("julia")
                 .current_dir(hook.work_dir())
+                .preserve_current_worktree(hook.work_dir())
                 .arg("--startup-file=no")
                 .arg(format!("--project={}", env_dir.display()))
                 .args(&entry)
@@ -144,23 +161,13 @@ impl LanguageBackend for Julia {
 
             reporter.on_run_progress(progress, batch.len() as u64);
 
-            output.stdout.extend(output.stderr);
-            let code = output.status.code().unwrap_or(1);
-            anyhow::Ok((code, output.stdout))
+            anyhow::Ok(output)
         };
 
-        let results = run_by_batch(hook, filenames, &entry, run).await?;
-
-        let mut combined_status = 0;
-        let mut combined_output = Vec::new();
-
-        for (code, output) in results {
-            combined_status |= code;
-            combined_output.extend(output);
-        }
+        let output = run_by_batch(hook, filenames, &entry, run).await?;
 
         reporter.on_run_complete(progress);
 
-        Ok((combined_status, combined_output))
+        Ok(output)
     }
 }

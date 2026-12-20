@@ -1,14 +1,12 @@
-use crate::common::{TestContext, cmd_snapshot};
+use crate::common::{TestEnv, cmd_snapshot};
 use indoc::indoc;
 
 mod common;
 
 #[test]
 fn list_basic() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -23,9 +21,10 @@ fn list_basic() {
                 language: system
                 types: [json]
                 description: Validate JSON files
-    "});
+    "})
+        .init_git();
 
-    cmd_snapshot!(context.filters(), context.list(), @r"
+    cmd_snapshot!(context, context.list(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -38,10 +37,8 @@ fn list_basic() {
 
 #[test]
 fn list_verbose() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -58,9 +55,10 @@ fn list_verbose() {
                 description: Validate JSON files
                 fail_fast: true
                 verbose: true
-    "});
+    "})
+        .init_git();
 
-    cmd_snapshot!(context.filters(), context.list().arg("--verbose"), @r"
+    cmd_snapshot!(context, context.list().arg("--verbose"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -81,7 +79,7 @@ fn list_verbose() {
     ----- stderr -----
     ");
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -105,7 +103,7 @@ fn list_verbose() {
                 alias: fmt
     "});
 
-    cmd_snapshot!(context.filters(), context.list().arg("--verbose"), @r"
+    cmd_snapshot!(context, context.list().arg("--verbose"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -124,10 +122,8 @@ fn list_verbose() {
 
 #[test]
 fn list_with_hook_ids_filter() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -146,10 +142,11 @@ fn list_with_hook_ids_filter() {
                 entry: check-toml
                 language: system
                 types: [toml]
-    "});
+    "})
+        .init_git();
 
     // Test filtering by specific hook ID
-    cmd_snapshot!(context.filters(), context.list().arg("check-yaml"), @r"
+    cmd_snapshot!(context, context.list().arg("check-yaml"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -159,7 +156,7 @@ fn list_with_hook_ids_filter() {
     ");
 
     // Test filtering by multiple hook IDs
-    cmd_snapshot!(context.filters(), context.list().arg("check-yaml").arg("check-json"), @r"
+    cmd_snapshot!(context, context.list().arg("check-yaml").arg("check-json"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -172,10 +169,8 @@ fn list_with_hook_ids_filter() {
 
 #[test]
 fn list_with_language_filter() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -194,10 +189,11 @@ fn list_with_language_filter() {
                 entry: clippy
                 language: rust
                 types: [rust]
-    "});
+    "})
+        .init_git();
 
     // Test filtering by language
-    cmd_snapshot!(context.filters(), context.list().arg("--language").arg("system"), @r"
+    cmd_snapshot!(context, context.list().arg("--language").arg("system"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -206,7 +202,7 @@ fn list_with_language_filter() {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("--language").arg("python"), @r"
+    cmd_snapshot!(context, context.list().arg("--language").arg("python"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -218,10 +214,8 @@ fn list_with_language_filter() {
 
 #[test]
 fn list_with_stage_filter() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -242,10 +236,11 @@ fn list_with_stage_filter() {
                 language: system
                 types: [toml]
                 stages: [pre-commit, pre-push]
-    "});
+    "})
+        .init_git();
 
     // Test filtering by stage
-    cmd_snapshot!(context.filters(), context.list().arg("--hook-stage").arg("pre-commit"), @r"
+    cmd_snapshot!(context, context.list().arg("--hook-stage").arg("pre-commit"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -255,7 +250,7 @@ fn list_with_stage_filter() {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("--hook-stage").arg("pre-push"), @r"
+    cmd_snapshot!(context, context.list().arg("--hook-stage").arg("pre-push"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -269,10 +264,8 @@ fn list_with_stage_filter() {
 
 #[test]
 fn list_with_group_filter() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -299,9 +292,10 @@ fn list_with_group_filter() {
                 entry: ungrouped
                 language: system
                 types: [text]
-    "});
+    "})
+        .init_git();
 
-    cmd_snapshot!(context.filters(), context.list().arg("--group").arg("ci"), @r"
+    cmd_snapshot!(context, context.list().arg("--group").arg("ci"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -311,7 +305,7 @@ fn list_with_group_filter() {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("--no-group").arg("format"), @r"
+    cmd_snapshot!(context, context.list().arg("--no-group").arg("format"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -322,7 +316,27 @@ fn list_with_group_filter() {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("--group").arg("ci").arg("--no-group").arg("slow"), @r"
+    cmd_snapshot!(context, context.list().arg("--group").arg("@ungrouped"), @r"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    .:ungrouped
+
+    ----- stderr -----
+    ");
+
+    cmd_snapshot!(context, context.list().arg("--no-group").arg("@ungrouped"), @r"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    .:fast-lint
+    .:slow-lint
+    .:format
+
+    ----- stderr -----
+    ");
+
+    cmd_snapshot!(context, context.list().arg("--group").arg("ci").arg("--no-group").arg("slow"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -331,7 +345,7 @@ fn list_with_group_filter() {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("--group").arg("missing"), @r"
+    cmd_snapshot!(context, context.list().arg("--group").arg("missing"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -340,7 +354,16 @@ fn list_with_group_filter() {
     warning: group selector `--group=missing` did not match any hooks
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("--group").arg("ci slow"), @r"
+    cmd_snapshot!(context, context.list().arg("--require-group").arg("ci").arg("--require-group").arg("slow"), @r"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    .:slow-lint
+
+    ----- stderr -----
+    ");
+
+    cmd_snapshot!(context, context.list().arg("--group").arg("ci slow"), @r"
     success: false
     exit_code: 2
     ----- stdout -----
@@ -353,9 +376,8 @@ fn list_with_group_filter() {
 
 #[test]
 fn list_group_excluded_remote_repo_is_not_cloned() {
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
@@ -367,11 +389,10 @@ fn list_group_excluded_remote_repo_is_not_cloned() {
             hooks:
               - id: ruff-check
                 groups: [local]
-        "});
-    context.git_add(".");
+        "})
+        .init_git();
 
-    cmd_snapshot!(
-        context.filters(),
+    cmd_snapshot!(context,
         context.list().arg("--group").arg("ci"),
         @r"
     success: true
@@ -386,10 +407,8 @@ fn list_group_excluded_remote_repo_is_not_cloned() {
 
 #[test]
 fn list_with_aliases() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -404,10 +423,11 @@ fn list_with_aliases() {
                 entry: check-json
                 language: system
                 types: [json]
-    "});
+    "})
+        .init_git();
 
     // Test that aliases are recognized
-    cmd_snapshot!(context.filters(), context.list().arg("yaml-check"), @r"
+    cmd_snapshot!(context, context.list().arg("yaml-check"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -417,7 +437,7 @@ fn list_with_aliases() {
     ");
 
     // Test verbose shows alias information
-    cmd_snapshot!(context.filters(), context.list().arg("--verbose").arg("check-yaml"), @r"
+    cmd_snapshot!(context, context.list().arg("--verbose").arg("check-yaml"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -435,12 +455,9 @@ fn list_with_aliases() {
 
 #[test]
 fn list_empty_config() {
-    let context = TestContext::new();
-    context.init_project();
+    let context = TestEnv::new().with_config("repos: []").init_git();
 
-    context.write_pre_commit_config("repos: []");
-
-    cmd_snapshot!(context.filters(), context.list(), @r#"
+    cmd_snapshot!(context, context.list(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -448,7 +465,7 @@ fn list_empty_config() {
     ----- stderr -----
     "#);
 
-    cmd_snapshot!(context.filters(), context.list().arg("--verbose"), @r#"
+    cmd_snapshot!(context, context.list().arg("--verbose"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -459,28 +476,25 @@ fn list_empty_config() {
 
 #[test]
 fn list_no_config_file() {
-    let context = TestContext::new();
-    context.init_project();
+    let context = TestEnv::new().init_git();
 
     // No config file exists
-    cmd_snapshot!(context.filters(), context.list(), @r"
+    cmd_snapshot!(context, context.list(), @"
     success: false
     exit_code: 2
     ----- stdout -----
 
     ----- stderr -----
-    error: No `prek.toml` or `.pre-commit-config.yaml` found in the current directory or parent directories.
+    error: No prek configuration found in the current directory or parent directories.
 
-    hint: If you just added one, rerun your command with the `--refresh` flag to rescan the workspace.
+    hint: If you just added a configuration, rerun your command with the `--refresh` flag to rescan the workspace.
     ");
 }
 
 #[test]
 fn list_json_output() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -496,10 +510,11 @@ fn list_json_output() {
                 language: system
                 types: [json]
                 description: Validate JSON files
-    "});
+    "})
+        .init_git();
 
     // Test JSON output for all hooks
-    cmd_snapshot!(context.filters(), context.list().arg("--output-format=json"), @r#"
+    cmd_snapshot!(context, context.list().arg("--output-format=json"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -552,7 +567,7 @@ fn list_json_output() {
     "#);
 
     // Test filtered JSON output
-    cmd_snapshot!(context.filters(), context.list().arg("check-json").arg("--output-format=json"), @r#"
+    cmd_snapshot!(context, context.list().arg("check-json").arg("--output-format=json"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -585,10 +600,9 @@ fn list_json_output() {
 }
 
 #[test]
-fn workspace_list() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    let cwd = context.work_dir();
-    context.init_project();
+fn workspace_list() {
+    let context = TestEnv::new().init_git();
+    let cwd = context.work_dir().to_path_buf();
 
     let config = indoc! {r"
     repos:
@@ -601,18 +615,18 @@ fn workspace_list() -> anyhow::Result<()> {
           verbose: true
     "};
 
-    context.setup_workspace(
-        &[
+    context.write_workspace(
+        [
             "project2",
             "project3",
             "nested/project4",
             "project3/project5",
         ],
         config,
-    )?;
-    context.git_add(".");
+    );
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.list(), @r"
+    cmd_snapshot!(context, context.list(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -625,9 +639,8 @@ fn workspace_list() -> anyhow::Result<()> {
     ----- stderr -----
     ");
 
-    let mut filters = context.filters();
-    filters.push((r"\\/", "/")); // Normalize Windows path separators in JSON output
-    cmd_snapshot!(filters, context.list().arg("--output-format=json"), @r#"
+    let context = context.with_filter(r"\\/", "/");
+    cmd_snapshot!(context, context.list().arg("--output-format=json"), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -742,7 +755,7 @@ fn workspace_list() -> anyhow::Result<()> {
     ----- stderr -----
     "#);
 
-    cmd_snapshot!(context.filters(), context.list().current_dir(cwd.join("project3")), @r"
+    cmd_snapshot!(context, context.list().current_dir(cwd.join("project3")), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -752,7 +765,7 @@ fn workspace_list() -> anyhow::Result<()> {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().current_dir(cwd.join("project3")).arg("-v"), @r"
+    cmd_snapshot!(context, context.list().current_dir(cwd.join("project3")).arg("-v"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -771,14 +784,11 @@ fn workspace_list() -> anyhow::Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn list_with_selectors() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    context.init_project();
+fn list_with_selectors() {
+    let context = TestEnv::new().init_git();
 
     let config = indoc! {r"
     repos:
@@ -791,18 +801,18 @@ fn list_with_selectors() -> anyhow::Result<()> {
           verbose: true
     "};
 
-    context.setup_workspace(
-        &[
+    context.write_workspace(
+        [
             "project2",
             "project3",
             "nested/project4",
             "project3/project5",
         ],
         config,
-    )?;
-    context.git_add(".");
+    );
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.list().arg("project2/"), @r"
+    cmd_snapshot!(context, context.list().arg("project2/"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -811,7 +821,7 @@ fn list_with_selectors() -> anyhow::Result<()> {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("--skip").arg("project2/"), @r"
+    cmd_snapshot!(context, context.list().arg("--skip").arg("project2/"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -823,7 +833,7 @@ fn list_with_selectors() -> anyhow::Result<()> {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("--skip").arg("nested/").arg("--skip").arg("project3/"), @r"
+    cmd_snapshot!(context, context.list().arg("--skip").arg("nested/").arg("--skip").arg("project3/"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -833,7 +843,7 @@ fn list_with_selectors() -> anyhow::Result<()> {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("show-cwd"), @r"
+    cmd_snapshot!(context, context.list().arg("show-cwd"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -846,7 +856,7 @@ fn list_with_selectors() -> anyhow::Result<()> {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("project2:show-cwd"), @r"
+    cmd_snapshot!(context, context.list().arg("project2:show-cwd"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -855,7 +865,7 @@ fn list_with_selectors() -> anyhow::Result<()> {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg(".:show-cwd"), @r"
+    cmd_snapshot!(context, context.list().arg(".:show-cwd"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -864,7 +874,7 @@ fn list_with_selectors() -> anyhow::Result<()> {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("--skip").arg("show-cwd"), @r"
+    cmd_snapshot!(context, context.list().arg("--skip").arg("show-cwd"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -872,7 +882,7 @@ fn list_with_selectors() -> anyhow::Result<()> {
     ----- stderr -----
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("--skip").arg("project2:show-cwd").arg("--skip").arg("nested:show-cwd"), @r"
+    cmd_snapshot!(context, context.list().arg("--skip").arg("project2:show-cwd").arg("--skip").arg("nested:show-cwd"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -885,7 +895,7 @@ fn list_with_selectors() -> anyhow::Result<()> {
     warning: selector `--skip=nested:show-cwd` did not match any hooks
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("--skip").arg("non-exist"), @r"
+    cmd_snapshot!(context, context.list().arg("--skip").arg("non-exist"), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -899,7 +909,7 @@ fn list_with_selectors() -> anyhow::Result<()> {
     warning: selector `--skip=non-exist` did not match any hooks
     ");
 
-    cmd_snapshot!(context.filters(), context.list().arg("--skip").arg("../"), @r"
+    cmd_snapshot!(context, context.list().arg("--skip").arg("../"), @r"
     success: false
     exit_code: 2
     ----- stdout -----
@@ -910,7 +920,7 @@ fn list_with_selectors() -> anyhow::Result<()> {
       caused by: path is outside the workspace root
     ");
 
-    cmd_snapshot!(context.filters(), context.list().current_dir(context.work_dir().join("project2")), @r"
+    cmd_snapshot!(context, context.list().current_dir(context.work_dir().join("project2")), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -918,6 +928,73 @@ fn list_with_selectors() -> anyhow::Result<()> {
 
     ----- stderr -----
     ");
+}
 
+/// Switching a cached tag to its exact commit should work offline, even after
+/// an installer modifies the old checkout and cache cleanup later removes it.
+#[test]
+fn list_reuses_cached_tag_for_offline_commit_pin() -> anyhow::Result<()> {
+    use assert_cmd::prelude::*;
+    use itertools::Itertools as _;
+
+    let context = TestEnv::new().init_git();
+    let upstream = context
+        .create_hook_repo(
+            "upstream",
+            indoc! {"
+                - id: example
+                  name: Example
+                  entry: echo
+                  language: system
+            "},
+        )
+        .build();
+    let commit = context.git_at(&upstream).rev_parse("HEAD")?;
+    let url = url::Url::from_directory_path(&upstream)
+        .map_err(|()| anyhow::anyhow!("invalid fixture URL"))?;
+    let configure = |rev: &str| {
+        context.write_config(indoc::formatdoc! {"
+            repos:
+              - repo: '{url}'
+                rev: '{rev}'
+                hooks: [{{ id: example }}]
+        "});
+    };
+    let only_checkout = || -> anyhow::Result<_> {
+        let entry = fs_err::read_dir(context.home_dir().join("repos"))?
+            .exactly_one()
+            .map_err(|_| anyhow::anyhow!("expected exactly one cached checkout"))?;
+        Ok(entry?.path())
+    };
+
+    // Listing the tag primes the cache with the commit we will later pin.
+    configure("v1.0.0");
+    context.list().assert().success();
+
+    // Simulate an installer changing the manifest, then take the upstream offline.
+    let previous = only_checkout()?;
+    fs_err::write(
+        previous.join(".pre-commit-hooks.yaml"),
+        "modified by an installer",
+    )?;
+    fs_err::remove_dir_all(upstream)?;
+
+    // The commit pin must still list the hook from the original, committed manifest.
+    configure(&commit);
+    cmd_snapshot!(context, context.list(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    .:example
+
+    ----- stderr -----
+    ");
+
+    // After GC removes the tag checkout, the pinned checkout must still own
+    // every object reachable from the requested commit.
+    fs_err::remove_dir_all(previous)?;
+    let git = context.git_at(only_checkout()?);
+    assert_eq!(git.rev_parse("HEAD")?, commit);
+    git.run(["fsck", "--full", "HEAD"]);
     Ok(())
 }

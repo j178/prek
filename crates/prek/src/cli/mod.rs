@@ -10,15 +10,18 @@ use globset::Glob;
 use prek_consts::env_vars::EnvVars;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{HookType, Language, Stage};
+use crate::config::{HideStatus, HookType, Language, Stage};
 use crate::fs::expand_tilde;
 
 mod cache_clean;
+mod cache_config_hash;
 mod cache_gc;
 mod cache_size;
 mod completion;
+mod exec;
 mod hook_impl;
 mod identify;
+mod init;
 mod install;
 mod list;
 mod list_builtins;
@@ -33,15 +36,21 @@ mod validate;
 mod yaml_to_toml;
 
 pub(crate) use cache_clean::cache_clean;
-pub(crate) use cache_gc::cache_gc;
+pub(crate) use cache_config_hash::cache_config_hash;
+pub(crate) use cache_gc::{GcMode, cache_gc};
 pub(crate) use cache_size::cache_size;
+pub(crate) use completion::generate_shell_completion;
 use completion::selector_completer;
+pub(crate) use exec::exec;
 pub(crate) use hook_impl::hook_impl;
 pub(crate) use identify::identify;
-pub(crate) use install::{init_template_dir, install, prepare_hooks, uninstall};
+pub(crate) use init::init;
+pub(crate) use install::{
+    HookCommand, HookTarget, init_template_dir, install, prepare_hooks, uninstall,
+};
 pub(crate) use list::list;
 pub(crate) use list_builtins::list_builtins;
-pub(crate) use run::run;
+pub(crate) use run::{RunOrigin, run};
 pub(crate) use sample_config::sample_config;
 #[cfg(feature = "self-update")]
 pub(crate) use self_update::self_update;
@@ -61,9 +70,6 @@ pub(crate) enum ExitStatus {
     /// The command failed with an unexpected error.
     Error,
 
-    /// The command was interrupted.
-    Interrupted,
-
     /// The command's exit status is propagated from an external command.
     External(u8),
 }
@@ -74,7 +80,6 @@ impl From<ExitStatus> for ExitCode {
             ExitStatus::Success => Self::from(0),
             ExitStatus::Failure => Self::from(1),
             ExitStatus::Error => Self::from(2),
-            ExitStatus::Interrupted => Self::from(130),
             ExitStatus::External(code) => Self::from(code),
         }
     }
@@ -181,7 +186,7 @@ pub(crate) struct GlobalArgs {
         global = true,
         long,
         value_enum,
-        env = EnvVars::PREK_COLOR,
+        env = EnvVars::PREK_COLOR.name(),
         default_value_t = ColorChoice::Auto,
     )]
     pub(crate) color: ColorChoice,
@@ -204,7 +209,7 @@ pub(crate) struct GlobalArgs {
     ///
     /// Repeating this option, e.g., `-qq`, will enable a silent mode in which
     /// prek will write no output to stdout.
-    #[arg(global = true, short, long, env = EnvVars::PREK_QUIET, conflicts_with = "verbose", action = ArgAction::Count)]
+    #[arg(global = true, short, long, env = EnvVars::PREK_QUIET.name(), conflicts_with = "verbose", action = ArgAction::Count)]
     pub quiet: u8,
 
     /// Use verbose output.
@@ -229,118 +234,155 @@ pub(crate) struct GlobalArgs {
     /// Display the prek version.
     #[arg(global = true, short = 'V', long, action = ArgAction::Version)]
     version: (),
-
-    /// Show the resolved settings for the current command.
-    ///
-    /// This option is used for debugging and development purposes.
-    #[arg(global = true, long, hide = true)]
-    pub show_settings: bool,
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Install prek Git shims into Git's effective hooks directory.
+    /// Create a prek configuration and install Git hooks.
+    Init(InitArgs),
+    /// Install prek Git hooks.
     ///
-    /// By default this is `.git/hooks/`, but repo-local or worktree-local
-    /// `core.hooksPath` is honored when set.
+    /// Register new hooks in Git config on Git 2.54 or later. Older Git versions
+    /// install repository shims in the effective hooks directory. Existing shims are updated in place.
+    /// A linked worktree defaults to a private installation, which requires Git 2.54 or later.
     ///
-    /// The Git shims installed by this command are determined by `--hook-type`
+    /// The Git hooks installed by this command are determined by `--hook-type`
     /// or `default_install_hook_types` in the config file, falling back to
     /// `pre-commit` when neither is set.
     ///
-    /// A hook's `stages` field does not affect which Git shims this
+    /// A hook's `stages` field does not affect which Git hooks this
     /// command installs.
     Install(InstallArgs),
-    /// Prepare environments for all hooks used in the config file.
+    /// Prepare environments for configured hooks.
     ///
-    /// This command does not install Git shims. To install the Git shims
+    /// This command does not install Git hooks. To install the Git hooks
     /// along with the hook environments in one command, use `prek install --prepare-hooks`.
     #[command(alias = "install-hooks")]
-    PrepareHooks(PrepareHooksArgs),
-    /// Run hooks.
+    PrepareHooks(HookSelectorArgs),
+    /// Run configured hooks.
     Run(Box<RunArgs>),
-    /// List hooks configured in the current workspace.
+    /// Run a command in the environment prepared for a configured hook.
+    ///
+    /// The selector must resolve to exactly one hook. Its environment is prepared
+    /// first if necessary, including its toolchain, dependencies, and environment
+    /// variables.
+    ///
+    /// Everything after `--` replaces the hook's configured `entry` and `args`.
+    /// This command does not select files, schedule other hooks, or stash changes.
+    /// The child process runs in the current working directory after `--cd`,
+    /// inherits standard input, output, and error, and returns its exit status.
+    ///
+    /// The `docker`, `docker_image`, `fail`, `julia`, and `pygrep` languages are
+    /// unsupported. Builtin and meta hooks are also unsupported.
+    Exec(ExecArgs),
+    /// List configured hooks.
     List(ListArgs),
-    /// Uninstall prek Git shims.
+    /// Uninstall prek Git hooks.
     Uninstall(UninstallArgs),
-    /// Validate configuration files (prek.toml or .pre-commit-config.yaml).
+    /// Validate prek configuration files.
+    ///
+    /// Checks local, builtin, and meta hooks, and remote hooks whose configured
+    /// revision is already cached. Use `--full` to check every configured hook.
+    /// Validation does not install hook environments or run hooks.
     ValidateConfig(ValidateConfigArgs),
-    /// Validate `.pre-commit-hooks.yaml` files.
+    /// Validate pre-commit hook manifests (`.pre-commit-hooks.yaml`).
     ValidateManifest(ValidateManifestArgs),
-    /// Produce a sample configuration file (prek.toml or .pre-commit-config.yaml).
+    /// Generate a sample prek configuration file.
+    #[command(hide = true)]
     SampleConfig(SampleConfigArgs),
-    /// Update the `rev` field of repositories in the config file to the latest version.
-    #[command(name = "update", aliases = ["auto-update", "autoupdate"])]
+    /// Update configured repositories.
+    #[command(alias = "autoupdate")]
     Update(UpdateArgs),
     /// Manage the prek cache.
     Cache(CacheNamespace),
-    /// Clean unused cached repos.
+    /// Remove unused cached repositories, hook environments, and other data.
     #[command(hide = true)]
     GC(CacheGcArgs),
     /// Remove all prek cached data.
     #[command(hide = true)]
     Clean,
     /// Install Git shims in a directory intended for use with `git config init.templateDir`.
-    #[command(alias = "init-templatedir", hide = true)]
+    #[command(name = "init-templatedir", hide = true)]
     InitTemplateDir(InitTemplateDirArgs),
-    /// Try the pre-commit hooks in the current repo.
+    /// Try hooks from a repository.
     TryRepo(Box<TryRepoArgs>),
-    /// The implementation of the prek Git shim that is installed in Git's effective hooks directory.
+    /// Run prek as an installed Git hook.
     #[command(hide = true)]
     HookImpl(HookImplArgs),
-    /// Utility commands.
+    /// Run utility commands.
     Util(UtilNamespace),
-    /// `prek` self management.
+    /// Manage the prek installation.
     #[command(name = "self")]
     Self_(SelfNamespace),
 }
 
 #[derive(Debug, Args)]
-pub(crate) struct InstallArgs {
-    /// Include the specified hooks or projects.
+pub(crate) struct InitArgs {
+    /// Existing directory to initialize.
     ///
-    /// Supports flexible selector syntax:
-    ///
-    /// - `hook-id`: Run all hooks with the specified ID across all projects
-    ///
-    /// - `project-path/`: Run all hooks from the specified project
-    ///
-    /// - `project-path:hook-id`: Run only the specified hook from the specified project
-    ///
-    /// Can be specified multiple times to select multiple hooks/projects.
+    /// Defaults to the current Git worktree root. Relative paths are resolved
+    /// from the current directory after applying `--cd`, and the resolved path
+    /// must be inside the current Git worktree.
     #[arg(
-        value_name = "HOOK|PROJECT",
+        value_name = "PATH",
+        value_hint = ValueHint::DirPath,
+        value_parser = PathBufValueParser::new().map(expand_tilde),
+    )]
+    pub(crate) path: Option<PathBuf>,
+
+    /// Select the configuration format to create.
+    #[arg(long, value_enum, default_value_t = SampleConfigFormat::Toml)]
+    pub(crate) format: SampleConfigFormat,
+
+    /// Do not install Git hooks.
+    #[arg(long)]
+    pub(crate) no_install: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ExecArgs {
+    /// Hook whose execution environment should be used.
+    ///
+    /// Supports `hook-id` and `project-path:hook-id` selectors and must resolve
+    /// to exactly one configured hook.
+    #[arg(
+        value_name = "HOOK",
         value_hint = ValueHint::Other,
         add = ArgValueCompleter::new(selector_completer)
     )]
-    pub(crate) includes: Vec<String>,
+    pub(crate) selector: String,
 
-    /// Skip the specified hooks or projects.
-    ///
-    /// Supports flexible selector syntax:
-    ///
-    /// - `hook-id`: Skip all hooks with the specified ID across all projects
-    ///
-    /// - `project-path/`: Skip all hooks from the specified project
-    ///
-    /// - `project-path:hook-id`: Skip only the specified hook from the specified project
-    ///
-    /// Can be specified multiple times. Also accepts `PREK_SKIP` or `SKIP` environment variables (comma-delimited).
-    #[arg(long = "skip", value_name = "HOOK|PROJECT", add = ArgValueCompleter::new(selector_completer))]
-    pub(crate) skips: Vec<String>,
+    /// Command and arguments to execute.
+    #[arg(
+        value_name = "COMMAND",
+        required = true,
+        num_args = 1..,
+        last = true,
+        value_hint = ValueHint::CommandWithArguments
+    )]
+    pub(crate) command: Vec<OsString>,
+}
 
-    /// Overwrite existing Git shims.
-    #[arg(short = 'f', long)]
-    pub(crate) overwrite: bool,
+#[derive(Debug, Default, Args)]
+pub(crate) struct InstallArgs {
+    #[command(flatten)]
+    pub(crate) selectors: HookSelectorArgs,
+
+    /// Overwrite existing hook files when installing shims.
+    ///
+    /// If `core.hooksPath` is configured outside this repository, install the
+    /// shims into this repository's default hooks directory.
+    #[arg(short = 'f', long, alias = "overwrite")]
+    pub(crate) force: bool,
 
     /// Also prepare environments for all hooks used in the config file.
     #[arg(long, alias = "install-hooks")]
     pub(crate) prepare_hooks: bool,
 
-    /// Which Git shim(s) to install.
+    /// Which Git hook type(s) to install.
     ///
-    /// Specifies which Git hook type(s) you want to install shims for.
-    /// Can be specified multiple times to install shims for multiple hook types.
+    /// Selects the Git events to install.
+    /// Can be specified multiple times.
     ///
     /// If not specified, uses `default_install_hook_types` from the config file,
     /// or defaults to `pre-commit` if that is also not set.
@@ -350,9 +392,26 @@ pub(crate) struct InstallArgs {
     #[arg(short = 't', long = "hook-type", value_name = "HOOK_TYPE", value_enum)]
     pub(crate) hook_types: Vec<HookType>,
 
+    /// Command used by the installed Git hooks to launch prek.
+    ///
+    /// For example, `--hook-command 'mise exec -- prek'` or
+    /// `--hook-command 'uv tool run prek'`.
+    #[arg(long, value_name = "COMMAND", value_hint = ValueHint::CommandString)]
+    pub(crate) hook_command: Option<HookCommand>,
+
     /// Allow a missing configuration file.
     #[arg(long)]
     pub(crate) allow_missing_config: bool,
+
+    /// Choose where to register the hooks.
+    ///
+    /// Defaults to `repo` in the main checkout and `worktree` in a linked worktree.
+    /// Use `global` to install for every repository on Git 2.54 or later. Without an
+    /// explicit `--config`, global hooks discover each repository's config and skip
+    /// repositories without one. Worktree hooks override repository hooks, which
+    /// override global hooks for the same event.
+    #[arg(long, value_enum, conflicts_with = "git_dir")]
+    pub(crate) scope: Option<install::HookScope>,
 
     /// Install Git shims into the `hooks` subdirectory of the given git directory (`<GIT_DIR>/hooks/`).
     ///
@@ -369,8 +428,8 @@ pub(crate) struct InstallArgs {
     pub(crate) git_dir: Option<PathBuf>,
 }
 
-#[derive(Debug, Args)]
-pub(crate) struct PrepareHooksArgs {
+#[derive(Debug, Default, Args)]
+pub(crate) struct HookSelectorArgs {
     /// Include the specified hooks or projects.
     ///
     /// Supports flexible selector syntax:
@@ -406,23 +465,28 @@ pub(crate) struct PrepareHooksArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct UninstallArgs {
-    /// Uninstall all prek-managed Git shims.
-    ///
-    /// Scans the hooks directory and removes every hook managed by prek,
-    /// regardless of hook type.
+    /// Uninstall every prek-managed hook in this repository.
     #[arg(long, conflicts_with = "hook_types")]
     pub(crate) all: bool,
 
-    /// Which Git shim(s) to uninstall.
+    /// Which Git hook type(s) to uninstall.
     ///
-    /// Specifies which Git hook type(s) you want to uninstall shims for.
-    /// Can be specified multiple times to uninstall shims for multiple hook types.
+    /// Selects the Git events to uninstall.
+    /// Can be specified multiple times.
     ///
     /// If not specified, uses `default_install_hook_types` from the config file,
     /// or defaults to `pre-commit` if that is also not set.
     /// Use `--all` to remove all prek-managed hooks.
     #[arg(short = 't', long = "hook-type", value_name = "HOOK_TYPE", value_enum)]
     pub(crate) hook_types: Vec<HookType>,
+
+    /// Choose which hook registrations to remove.
+    ///
+    /// Defaults to `repo` in the main checkout and `worktree` in a linked worktree.
+    /// Use `global` to remove a user-wide registration. Removing a repository or
+    /// worktree registration restores any inherited hook for the same event.
+    #[arg(long, value_enum, conflicts_with = "git_dir")]
+    pub(crate) scope: Option<install::HookScope>,
 
     /// Uninstall Git shims from the `hooks` subdirectory of the given git directory (`<GIT_DIR>/hooks/`).
     ///
@@ -462,50 +526,23 @@ pub(crate) struct RunExtraArgs {
     #[arg(long, hide = true)]
     pub(crate) checkout_type: Option<String>,
     #[arg(long, hide = true)]
-    pub(crate) is_squash_merge: bool,
+    pub(crate) is_squash_merge: Option<String>,
     #[arg(long, hide = true)]
     pub(crate) rewrite_command: Option<String>,
 }
 
-#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, Args)]
-pub(crate) struct RunOptions {
-    /// Include the specified hooks or projects.
-    ///
-    /// Supports flexible selector syntax:
-    ///
-    /// - `hook-id`: Run all hooks with the specified ID across all projects
-    ///
-    /// - `project-path/`: Run all hooks from the specified project
-    ///
-    /// - `project-path:hook-id`: Run only the specified hook from the specified project
-    ///
-    /// Can be specified multiple times to select multiple hooks/projects.
-    #[arg(
-        value_name = "HOOK|PROJECT",
-        value_hint = ValueHint::Other,
-        add = ArgValueCompleter::new(selector_completer)
-    )]
-    pub(crate) includes: Vec<String>,
-
-    /// Skip the specified hooks or projects.
-    ///
-    /// Supports flexible selector syntax:
-    ///
-    /// - `hook-id`: Skip all hooks with the specified ID across all projects
-    ///
-    /// - `project-path/`: Skip all hooks from the specified project
-    ///
-    /// - `project-path:hook-id`: Skip only the specified hook from the specified project
-    ///
-    /// Can be specified multiple times. Also accepts `PREK_SKIP` or `SKIP` environment variables (comma-delimited).
-    #[arg(long = "skip", value_name = "HOOK|PROJECT", add = ArgValueCompleter::new(selector_completer))]
-    pub(crate) skips: Vec<String>,
-
-    /// Run on all files in the repo.
-    #[arg(short, long, conflicts_with_all = ["files", "from_ref", "to_ref"])]
+#[command(next_help_heading = "File selection")]
+pub(crate) struct FileSelectionArgs {
+    /// Run hooks on all tracked files in the repository.
+    #[arg(short, long, conflicts_with_all = ["files", "glob", "from_ref", "to_ref"])]
     pub(crate) all_files: bool,
-    /// Specific filenames to run hooks on.
+
+    /// Run hooks on the specified file paths.
+    ///
+    /// Paths are resolved relative to the current working directory after applying `--cd`. They may
+    /// be tracked or untracked. This option accepts multiple paths and can be combined with
+    /// `--files0-from`, `--glob`, and `--directory`.
     #[arg(
         long,
         conflicts_with_all = ["all_files", "from_ref", "to_ref"],
@@ -514,9 +551,41 @@ pub(crate) struct RunOptions {
     ]
     pub(crate) files: Vec<String>,
 
-    /// Run hooks on all files in the specified directories.
+    /// Run hooks on file paths read from a NUL-separated list.
     ///
-    /// You can specify multiple directories. It can be used in conjunction with `--files`.
+    /// Use `-` to read the list from standard input. Paths are taken literally, including whitespace,
+    /// quotes, and backslashes. The final NUL is optional. Empty entries are rejected; an empty list
+    /// selects no files, though `always_run` hooks still run.
+    ///
+    /// The list file and the paths it contains are resolved relative to the current working
+    /// directory after applying `--cd`. Listed paths may be tracked or untracked. This option can
+    /// be combined with `--files`, `--glob`, and `--directory`.
+    ///
+    /// Paths are read as raw bytes on Unix and must be UTF-8 on other platforms.
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["all_files", "from_ref", "to_ref", "last_commit"],
+        value_hint = ValueHint::FilePath
+    )]
+    pub(crate) files0_from: Option<PathBuf>,
+
+    /// Run hooks on tracked files matching the specified glob pattern.
+    ///
+    /// Patterns are matched against paths relative to the current working directory after applying
+    /// `--cd`. Quote patterns to prevent shell expansion. This option can be repeated and combined
+    /// with `--files`, `--files0-from`, and `--directory`.
+    #[arg(
+        long,
+        value_name = "PATTERN",
+        conflicts_with_all = ["all_files", "from_ref", "to_ref"]
+    )]
+    pub(crate) glob: Vec<Glob>,
+
+    /// Run hooks on tracked files under the specified directory.
+    ///
+    /// Paths are resolved relative to the current working directory after applying `--cd`. This
+    /// option can be repeated and combined with `--files`, `--files0-from`, and `--glob`.
     #[arg(
         short,
         long,
@@ -544,15 +613,103 @@ pub(crate) struct RunOptions {
     pub(crate) to_ref: Option<String>,
 
     /// Run hooks against the last commit. Equivalent to `--from-ref HEAD~1 --to-ref HEAD`.
-    #[arg(long, conflicts_with_all = ["all_files", "files", "directory", "from_ref", "to_ref"])]
+    #[arg(long, conflicts_with_all = ["all_files", "files", "glob", "directory", "from_ref", "to_ref"])]
     pub(crate) last_commit: bool,
+}
+
+impl From<FileSelectionArgs> for run::FileSelection {
+    fn from(args: FileSelectionArgs) -> Self {
+        let FileSelectionArgs {
+            all_files,
+            files,
+            files0_from,
+            glob,
+            directory,
+            from_ref,
+            to_ref,
+            last_commit,
+        } = args;
+
+        if last_commit {
+            return Self::Diff {
+                from_ref: "HEAD~1".to_string(),
+                to_ref: "HEAD".to_string(),
+            };
+        }
+
+        let (from_ref, to_ref) = match (from_ref, to_ref) {
+            (Some(from_ref), Some(to_ref)) => return Self::Diff { from_ref, to_ref },
+            refs => refs,
+        };
+
+        if !files.is_empty() || files0_from.is_some() || !glob.is_empty() || !directory.is_empty() {
+            return Self::Explicit {
+                files: files.into_iter().map(PathBuf::from).collect(),
+                files0_from,
+                globs: glob,
+                directories: directory,
+            };
+        }
+
+        if all_files {
+            Self::All { from_ref, to_ref }
+        } else {
+            Self::Default
+        }
+    }
+}
+
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Default, Args)]
+#[command(next_help_heading = "Hook selection")]
+pub(crate) struct RunOptions {
+    /// Include the specified hooks or projects.
+    ///
+    /// Supports flexible selector syntax:
+    ///
+    /// - `hook-id`: Run all hooks with the specified ID across all projects
+    ///
+    /// - `project-path/`: Run all hooks from the specified project
+    ///
+    /// - `project-path:hook-id`: Run only the specified hook from the specified project
+    ///
+    /// Can be specified multiple times to select multiple hooks/projects.
+    #[arg(
+        value_name = "HOOK|PROJECT",
+        value_hint = ValueHint::Other,
+        display_order = 0,
+        add = ArgValueCompleter::new(selector_completer)
+    )]
+    pub(crate) includes: Vec<String>,
+
+    /// Skip the specified hooks or projects.
+    ///
+    /// Supports flexible selector syntax:
+    ///
+    /// - `hook-id`: Skip all hooks with the specified ID across all projects
+    ///
+    /// - `project-path/`: Skip all hooks from the specified project
+    ///
+    /// - `project-path:hook-id`: Skip only the specified hook from the specified project
+    ///
+    /// Can be specified multiple times. Also accepts `PREK_SKIP` or `SKIP` environment variables (comma-delimited).
+    #[arg(
+        long = "skip",
+        value_name = "HOOK|PROJECT",
+        display_order = 1,
+        add = ArgValueCompleter::new(selector_completer)
+    )]
+    pub(crate) skips: Vec<String>,
+
+    #[command(flatten)]
+    pub(crate) file_selection: FileSelectionArgs,
 
     /// When hooks fail, run `git diff` directly afterward.
-    #[arg(long)]
+    #[arg(long, help_heading = "Run options")]
     pub(crate) show_diff_on_failure: bool,
 
     /// Stop running hooks after the first failure.
-    #[arg(long)]
+    #[arg(long, help_heading = "Run options")]
     pub(crate) fail_fast: bool,
 
     /// Do not stop running hooks after the first failure.
@@ -560,8 +717,26 @@ pub(crate) struct RunOptions {
     pub(crate) no_fail_fast: bool,
 
     /// Do not run the hooks, but print the hooks that would have been run.
-    #[arg(long)]
+    #[arg(long, help_heading = "Run options")]
     pub(crate) dry_run: bool,
+
+    /// Hide hook reports with the specified final status.
+    ///
+    /// Can be specified multiple times or as a comma-separated list. This does
+    /// not change hook execution or exit codes.
+    /// Overrides `hide_status` in project and user configuration.
+    #[arg(
+        long,
+        value_name = "STATUS",
+        value_enum,
+        value_delimiter = ',',
+        help_heading = "Run options"
+    )]
+    pub(crate) hide_status: Vec<HideStatus>,
+
+    /// Show all hook reports, overriding `hide_status` in configuration.
+    #[arg(long, conflicts_with = "hide_status", help_heading = "Run options")]
+    pub(crate) no_hide_status: bool,
 
     #[command(flatten)]
     pub(crate) extra: RunExtraArgs,
@@ -579,22 +754,51 @@ pub(crate) struct RunArgs {
     /// When not specified and no group filter is active, this command starts with
     /// hooks eligible for `pre-commit`. If no hook is selected and the command
     /// named hook IDs, those same IDs are matched again against hooks configured
-    /// for `manual`. With `--group` or `--no-group`, omitting the stage lets
-    /// hooks from any configured stage match, using the default file input mode;
-    /// hooks that only run at `commit-msg` or `prepare-commit-msg` are ignored.
-    #[arg(long, value_enum, alias = "hook-stage")]
+    /// for `manual`. With `--group`, `--require-group`, or `--no-group`, omitting
+    /// the stage lets hooks from any configured stage match, using the default file
+    /// input mode; hooks that only run at `commit-msg` or `prepare-commit-msg` are
+    /// ignored.
+    #[arg(
+        long,
+        value_enum,
+        alias = "hook-stage",
+        help_heading = "Hook selection"
+    )]
     pub(crate) stage: Option<Stage>,
 
     /// Run hooks belonging to the specified group.
     ///
-    /// Can be specified multiple times.
-    #[arg(long = "group", value_name = "GROUP")]
+    /// Can be specified multiple times; a hook may match any specified group.
+    /// When combined with `--require-group`, both filters must match.
+    /// `@ungrouped` matches hooks without groups.
+    #[arg(long = "group", value_name = "GROUP", help_heading = "Hook selection")]
     pub(crate) groups: Vec<String>,
+
+    /// Run hooks belonging to every specified group.
+    ///
+    /// Can be specified multiple times; a hook must match every specified group.
+    /// When combined with `--group`, it must also match at least one `--group`.
+    /// `--no-group` excludes matching hooks regardless of argument order.
+    ///
+    /// For example, `--require-group fast --group format --group lint-only`
+    /// selects hooks in `fast` and either `format` or `lint-only`.
+    /// The special selector `@ungrouped` is also supported.
+    #[arg(
+        long = "require-group",
+        value_name = "GROUP",
+        help_heading = "Hook selection"
+    )]
+    pub(crate) required_groups: Vec<String>,
 
     /// Do not run hooks belonging to the specified group.
     ///
     /// Can be specified multiple times. Exclusion wins over inclusion.
-    #[arg(long = "no-group", value_name = "GROUP")]
+    /// The special selector `@ungrouped` is also supported.
+    #[arg(
+        long = "no-group",
+        value_name = "GROUP",
+        help_heading = "Hook selection"
+    )]
     pub(crate) no_groups: Vec<String>,
 }
 
@@ -617,7 +821,12 @@ pub(crate) struct TryRepoArgs {
     /// When not specified, this command starts with hooks eligible for
     /// `pre-commit`. If no hook is selected and the command named hook IDs,
     /// those same IDs are matched again against hooks configured for `manual`.
-    #[arg(long, value_enum, alias = "hook-stage")]
+    #[arg(
+        long,
+        value_enum,
+        alias = "hook-stage",
+        help_heading = "Hook selection"
+    )]
     pub(crate) stage: Option<Stage>,
 }
 
@@ -680,13 +889,21 @@ pub(crate) struct ListArgs {
 
     /// Show hooks belonging to the specified group.
     ///
-    /// Can be specified multiple times.
+    /// Can be specified multiple times. `@ungrouped` matches hooks without groups.
     #[arg(long = "group", value_name = "GROUP")]
     pub(crate) groups: Vec<String>,
+
+    /// Show hooks belonging to every specified group.
+    ///
+    /// Can be specified multiple times. Composes with `--group` and `--no-group`.
+    /// The special selector `@ungrouped` is also supported.
+    #[arg(long = "require-group", value_name = "GROUP")]
+    pub(crate) required_groups: Vec<String>,
 
     /// Do not show hooks belonging to the specified group.
     ///
     /// Can be specified multiple times. Exclusion wins over inclusion.
+    /// The special selector `@ungrouped` is also supported.
     #[arg(long = "no-group", value_name = "GROUP")]
     pub(crate) no_groups: Vec<String>,
 
@@ -716,6 +933,9 @@ pub(crate) struct ValidateConfigArgs {
     /// The path to the configuration file.
     #[arg(value_name = "CONFIG")]
     pub(crate) configs: Vec<PathBuf>,
+    /// Validate all configured hooks, cloning any missing repository revisions.
+    #[arg(long)]
+    pub(crate) full: bool,
 }
 
 #[derive(Debug, Args)]
@@ -770,6 +990,7 @@ impl From<Option<Option<PathBuf>>> for SampleConfigTarget {
 
 #[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Args)]
+#[command(next_help_heading = "Revision selection")]
 pub(crate) struct UpdateArgs {
     /// Update to the bleeding edge of the default branch instead of the latest tagged version.
     #[arg(long)]
@@ -779,10 +1000,15 @@ pub(crate) struct UpdateArgs {
     #[arg(long)]
     pub(crate) freeze: bool,
     /// Only update this repository. This option may be specified multiple times.
-    #[arg(long, value_name = "REPO", conflicts_with = "exclude_repo")]
+    #[arg(
+        long,
+        value_name = "REPO",
+        conflicts_with = "exclude_repo",
+        help_heading = "Repository selection"
+    )]
     pub(crate) repo: Vec<String>,
     /// Do not update this repository. This option may be specified multiple times.
-    #[arg(long, value_name = "REPO")]
+    #[arg(long, value_name = "REPO", help_heading = "Repository selection")]
     pub(crate) exclude_repo: Vec<String>,
     /// Only consider tags matching this glob pattern. This option may be specified multiple times.
     /// Defaults to `update.include_tags` in the project or global config when unset.
@@ -826,16 +1052,17 @@ pub(crate) struct UpdateArgs {
     )]
     pub(crate) repo_exclude_tag: Vec<RepoTagPattern>,
     /// Do not write changes to the config file, only display what would be changed.
-    #[arg(long)]
+    #[arg(long, help_heading = "Update options")]
     pub(crate) dry_run: bool,
-    /// Exit with status 1 if updates are available.
-    #[arg(long)]
+    /// Exit with status 1 if updates are available or a pinned commit is unreachable from
+    /// upstream HEAD and tags.
+    #[arg(long, help_heading = "Update options")]
     pub(crate) exit_code: bool,
     /// Alias of `--dry-run --exit-code`.
-    #[arg(long)]
+    #[arg(long, help_heading = "Update options")]
     pub(crate) check: bool,
     /// Number of threads to use.
-    #[arg(short, long, default_value_t = 0)]
+    #[arg(short, long, default_value_t = 0, help_heading = "Update options")]
     pub(crate) jobs: usize,
     /// Minimum release age (in days) required for a version to be eligible.
     ///
@@ -904,6 +1131,10 @@ pub(crate) struct HookImplArgs {
     pub(crate) hook_type: HookType,
     #[arg(long)]
     pub(crate) hook_dir: Option<PathBuf>,
+
+    /// Set by hooks installed with `prek install --scope global`.
+    #[arg(long, hide = true)]
+    pub(crate) from_global: bool,
     #[arg(long)]
     pub(crate) skip_on_missing_config: bool,
     /// The prek version that installs the hook.
@@ -937,7 +1168,8 @@ pub(crate) enum UtilCommand {
     /// Convert a YAML configuration file to prek.toml.
     YamlToToml(YamlToTomlArgs),
     /// Generate shell completion scripts.
-    #[command(hide = true)]
+    ///
+    /// Load the generated script in your shell configuration to enable completion.
     GenerateShellCompletion(GenerateShellCompletionArgs),
 }
 
@@ -960,6 +1192,9 @@ pub(crate) struct YamlToTomlArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum CacheCommand {
+    /// Compute the configuration hash for prek-action using the arguments to `prek run`.
+    #[command(hide = true)]
+    ConfigHash(Box<RunArgs>),
     /// Show the location of the prek cache.
     Dir,
     /// Remove unused cached repositories, hook environments, and other data.
@@ -970,10 +1205,30 @@ pub(crate) enum CacheCommand {
     Size(SizeArgs),
 }
 
+#[derive(Debug, Default, Clone, Copy, clap::ValueEnum)]
+pub(crate) enum CacheSizeOutputFormat {
+    /// Display a human-readable size in terminals and raw bytes otherwise.
+    #[default]
+    Auto,
+    /// Display the cache size in a human-readable format.
+    Human,
+    /// Display the cache size in raw bytes.
+    Machine,
+}
+
 #[derive(Args, Debug)]
 pub struct SizeArgs {
-    /// Display the cache size in human-readable format (e.g., `1.2 GiB` instead of raw bytes).
-    #[arg(long = "human", short = 'H', alias = "human-readable")]
+    /// Select the output format.
+    #[arg(long, value_enum, default_value_t = CacheSizeOutputFormat::default())]
+    pub(crate) output_format: CacheSizeOutputFormat,
+
+    /// Display the cache size in human-readable format (e.g., `1.2GiB` instead of raw bytes).
+    #[arg(
+        long = "human",
+        short = 'H',
+        alias = "human-readable",
+        conflicts_with = "output_format"
+    )]
     pub(crate) human: bool,
 }
 
@@ -1004,15 +1259,15 @@ pub(crate) struct SelfUpdateArgs {
 
     /// A GitHub token for authentication.
     /// A token is not required but can be used to reduce the chance of encountering rate limits.
-    #[arg(long, env = EnvVars::GITHUB_TOKEN)]
+    #[arg(long, env = EnvVars::GITHUB_TOKEN.name())]
     pub token: Option<String>,
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct GenerateShellCompletionArgs {
-    /// The shell to generate the completion script for
+    /// The shell to generate the completion script for.
     #[arg(value_enum)]
-    pub shell: clap_complete::Shell,
+    pub shell: completion::CompletionShell,
 }
 
 #[derive(Debug, Args)]
@@ -1033,6 +1288,13 @@ pub(crate) struct InitTemplateDirArgs {
     /// or defaults to `pre-commit` if that is also not set.
     #[arg(short = 't', long = "hook-type", value_name = "HOOK_TYPE", value_enum)]
     pub(crate) hook_types: Vec<HookType>,
+
+    /// Command used by the installed Git shims to launch prek.
+    ///
+    /// For example, `--hook-command 'mise exec -- prek'` or
+    /// `--hook-command 'uv tool run prek'`.
+    #[arg(long, value_name = "COMMAND", value_hint = ValueHint::CommandString)]
+    pub(crate) hook_command: Option<HookCommand>,
 }
 
 #[cfg(test)]
@@ -1079,7 +1341,7 @@ mod _gen {
     use anyhow::{Result, bail};
     use clap::{Command, CommandFactory};
     use itertools::Itertools;
-    use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+    use prek_consts::env_vars::EnvVars;
     use pretty_assertions::StrComparison;
     use std::cmp::max;
     use std::path::PathBuf;
@@ -1092,9 +1354,6 @@ mod _gen {
 
         /// Don't write to the file, check if the file is up-to-date and error if not.
         Check,
-
-        /// Write the generated help to stdout.
-        DryRun,
     }
 
     fn generate(mut cmd: Command) -> String {
@@ -1105,6 +1364,17 @@ mod _gen {
         let mut parents = Vec::new();
 
         output.push_str("# CLI Reference\n\n");
+        output.push_str(concat!(
+            "Running `prek` without a subcommand is equivalent to running `prek run`.\n\n",
+            "## Exit status\n\n",
+            "| Code | Meaning |\n",
+            "| -- | -- |\n",
+            "| `0` | The command succeeded. |\n",
+            "| `1` | A hook, validation, or other expected user-level check failed. |\n",
+            "| `2` | Command-line input, configuration, or an operational error prevented the command from completing. |\n",
+            "| `130` | The command was interrupted. |\n\n",
+            "`prek exec` propagates the exit code of the external command it runs.\n\n",
+        ));
         generate_command(&mut output, &cmd, &mut parents);
 
         let mut output = output.replace("\r\n", "\n");
@@ -1357,7 +1627,7 @@ mod _gen {
 
     #[test]
     fn generate_cli_reference() -> Result<()> {
-        let mode = if EnvVars.is_set(EnvVars::PREK_GENERATE) {
+        let mode = if EnvVars::PREK_GENERATE.is_set() {
             Mode::Write
         } else {
             Mode::Check
@@ -1371,9 +1641,6 @@ mod _gen {
             .join("cli.md");
 
         match mode {
-            Mode::DryRun => {
-                anstream::println!("{reference_string}");
-            }
             Mode::Check => match fs_err::read_to_string(&reference_path) {
                 Ok(current) => {
                     if current == reference_string {

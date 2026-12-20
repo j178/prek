@@ -1,16 +1,20 @@
-#![allow(dead_code, unreachable_pub)]
+#![expect(
+    dead_code,
+    reason = "Each integration test binary uses a different subset of these helpers"
+)]
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use assert_cmd::assert::OutputAssertExt;
-use assert_fs::fixture::{ChildPath, FileWriteStr, PathChild, PathCreateDir};
+use assert_fs::fixture::{ChildPath, FileWriteBin, PathChild, PathCreateDir};
 use etcetera::BaseStrategy;
 use rustc_hash::FxHashSet;
 
-use prek_consts::PRE_COMMIT_CONFIG_YAML;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use prek_consts::env_vars::EnvVars;
+use prek_consts::{PRE_COMMIT_CONFIG_YAML, PRE_COMMIT_HOOKS_YAML};
 
 #[cfg(unix)]
 pub fn make_executable(path: impl AsRef<Path>) -> std::io::Result<()> {
@@ -31,96 +35,236 @@ pub fn make_executable(_path: impl AsRef<Path>) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn git_cmd(dir: impl AsRef<Path>) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(dir)
-        .args(["-c", "commit.gpgsign=false"])
-        .args(["-c", "tag.gpgsign=false"])
-        .args(["-c", "core.autocrlf=false"])
-        .args(["-c", "user.name=Prek Test"])
-        .args(["-c", "user.email=test@prek.dev"]);
-    cmd
+fn write_test_file(root: &ChildPath, file: &Path, content: &[u8]) {
+    root.child(file)
+        .write_binary(content)
+        .unwrap_or_else(|err| panic!("Failed to write test file `{}`: {err}", file.display()));
 }
 
-pub struct TestContext {
-    temp_dir: ChildPath,
+fn write_executable_test_file(root: &ChildPath, file: &Path, content: &[u8]) {
+    write_test_file(root, file, content);
+    make_executable(root.child(file)).unwrap_or_else(|err| {
+        panic!(
+            "Failed to make test file `{}` executable: {err}",
+            file.display()
+        )
+    });
+}
+
+/// Git operations for an integration-test repository.
+pub struct TestGit<'a> {
+    path: PathBuf,
+    home_dir: &'a Path,
+}
+
+impl<'a> TestGit<'a> {
+    fn new(path: impl AsRef<Path>, home_dir: &'a Path) -> Self {
+        Self {
+            path: path.as_ref().to_path_buf(),
+            home_dir,
+        }
+    }
+
+    /// Create a raw Git command for operations not covered by this wrapper.
+    pub fn command(&self) -> Command {
+        let mut command = Command::new("git");
+        command
+            .current_dir(&self.path)
+            .env(EnvVars::PREK_HOME, self.home_dir)
+            .args(["-c", "commit.gpgsign=false"])
+            .args(["-c", "tag.gpgsign=false"])
+            .args(["-c", "core.autocrlf=false"])
+            .args(["-c", "user.name=Prek Test"])
+            .args(["-c", "user.email=test@prek.dev"]);
+        command
+    }
+
+    /// Run a Git command that is expected to succeed.
+    pub fn run<S>(&self, args: impl IntoIterator<Item = S>) -> &Self
+    where
+        S: AsRef<OsStr>,
+    {
+        self.command().args(args).assert().success();
+        self
+    }
+
+    pub fn supports_config_hooks(&self) -> bool {
+        self.command()
+            .args([
+                "-c",
+                "hook.probe.event=pre-commit",
+                "-c",
+                "hook.probe.command=true",
+                "hook",
+                "list",
+                "pre-commit",
+            ])
+            .output()
+            .expect("Failed to probe Git hook support")
+            .status
+            .success()
+    }
+
+    pub fn init(&self) -> &Self {
+        self.run(["-c", "init.defaultBranch=master", "init"])
+    }
+
+    pub fn add(&self, path: impl AsRef<OsStr>) -> &Self {
+        self.command().arg("add").arg(path).assert().success();
+        self
+    }
+
+    pub fn commit(&self, message: &str) -> &Self {
+        self.run(["commit", "-m", message])
+    }
+
+    pub fn tag(&self, tag: &str) -> &Self {
+        self.command()
+            .args(["tag", tag, "-m"])
+            .arg(format!("Tag {tag}"))
+            .assert()
+            .success();
+        self
+    }
+
+    pub fn rev_parse(&self, rev: &str) -> anyhow::Result<String> {
+        let output = self.command().args(["rev-parse", rev]).output()?;
+        let output = output.assert().success();
+        Ok(std::str::from_utf8(&output.get_output().stdout)?
+            .trim()
+            .to_owned())
+    }
+
+    pub fn rm(&self, path: &str) -> &Self {
+        self.run(["rm", "--cached", path]);
+        let file_path = self.path.join(path);
+        if file_path.exists() {
+            fs_err::remove_file(file_path).unwrap();
+        }
+        self
+    }
+
+    pub fn branch(&self, branch_name: &str) -> &Self {
+        self.run(["branch", branch_name])
+    }
+
+    pub fn checkout(&self, branch_name: &str) -> &Self {
+        self.run(["checkout", branch_name])
+    }
+}
+
+pub struct TestRepo {
+    path: ChildPath,
+    home_dir: PathBuf,
+}
+
+impl TestRepo {
+    fn new(path: ChildPath, home_dir: PathBuf) -> Self {
+        path.create_dir_all()
+            .expect("Failed to create test repository directory");
+        let repo = Self { path, home_dir };
+        repo.git().init();
+        repo
+    }
+
+    pub fn path(&self) -> &ChildPath {
+        &self.path
+    }
+
+    #[must_use]
+    pub fn with_file(self, file: impl AsRef<Path>, content: impl AsRef<[u8]>) -> Self {
+        write_test_file(&self.path, file.as_ref(), content.as_ref());
+        self
+    }
+
+    #[must_use]
+    pub fn with_executable_file(self, file: impl AsRef<Path>, content: impl AsRef<[u8]>) -> Self {
+        write_executable_test_file(&self.path, file.as_ref(), content.as_ref());
+        self
+    }
+
+    pub fn git(&self) -> TestGit<'_> {
+        TestGit::new(&self.path, &self.home_dir)
+    }
+
+    /// Commit the fixture at `v1.0.0` and return its config-ready path.
+    pub fn build(self) -> String {
+        self.git().add(".").commit("Initial commit").tag("v1.0.0");
+        self.path().to_string_lossy().replace('\\', "/")
+    }
+}
+
+pub struct TestEnv {
+    work_dir: ChildPath,
     home_dir: ChildPath,
 
-    /// Standard filters for this test context.
+    default_filters: OnceLock<Vec<(String, String)>>,
     filters: Vec<(String, String)>,
 
     // To keep the directory alive.
-    #[allow(dead_code)]
     _root: tempfile::TempDir,
 }
 
-impl TestContext {
+impl TestEnv {
+    /// Create an isolated test environment without a Git repository.
     pub fn new() -> Self {
         let bucket = Self::test_bucket_dir();
         fs_err::create_dir_all(&bucket).expect("Failed to create test bucket");
 
         let root = tempfile::TempDir::new_in(bucket).expect("Failed to create test root directory");
 
-        let temp_dir = ChildPath::new(root.path()).child("temp");
-        fs_err::create_dir_all(&temp_dir).expect("Failed to create test working directory");
+        let work_dir = ChildPath::new(root.path()).child("temp");
+        fs_err::create_dir_all(&work_dir).expect("Failed to create test working directory");
 
-        Self::from_root(root, temp_dir)
-    }
-
-    pub fn new_at(path: PathBuf) -> Self {
-        let bucket = Self::test_bucket_dir();
-        fs_err::create_dir_all(&bucket).expect("Failed to create test bucket");
-
-        let root = tempfile::TempDir::new_in(bucket).expect("Failed to create test root directory");
-
-        let temp_dir = ChildPath::new(path);
-        fs_err::create_dir_all(&temp_dir).expect("Failed to create test working directory");
-
-        Self::from_root(root, temp_dir)
-    }
-
-    fn from_root(root: tempfile::TempDir, temp_dir: ChildPath) -> Self {
         let home_dir = ChildPath::new(root.path()).child("home");
         fs_err::create_dir_all(&home_dir).expect("Failed to create test home directory");
 
-        let mut filters = Vec::new();
-
-        filters.extend(
-            Self::path_patterns(&temp_dir)
-                .into_iter()
-                .map(|pattern| (pattern, "[TEMP_DIR]/".to_string())),
-        );
-        filters.extend(
-            Self::path_patterns(&home_dir)
-                .into_iter()
-                .map(|pattern| (pattern, "[HOME]/".to_string())),
-        );
-
-        if let Some(current_exe) = EnvVars.var_os("NEXTEST_BIN_EXE_prek") {
-            filters.extend(
-                Self::path_patterns(current_exe)
-                    .into_iter()
-                    .map(|pattern| (pattern, "[CURRENT_EXE]".to_string())),
-            );
-        }
-        let current_exe = assert_cmd::cargo::cargo_bin!("prek");
-        filters.extend(
-            Self::path_patterns(current_exe)
-                .into_iter()
-                .map(|pattern| (pattern, "[CURRENT_EXE]".to_string())),
-        );
-
         Self {
-            temp_dir,
+            work_dir,
             home_dir,
-            filters,
+            default_filters: OnceLock::new(),
+            filters: Vec::new(),
             _root: root,
         }
     }
 
-    pub fn test_bucket_dir() -> PathBuf {
-        EnvVars
-            .var(EnvVars::PREK_INTERNAL__TEST_DIR)
+    /// Initialize a Git repository, stage all existing files, and return this environment.
+    #[must_use]
+    pub fn init_git(self) -> Self {
+        self.git().init().add(".");
+        self
+    }
+
+    fn build_default_filters(&self) -> Vec<(String, String)> {
+        let mut filters = Vec::new();
+
+        filters.extend(
+            Self::path_patterns(&self.work_dir)
+                .into_iter()
+                .map(|pattern| (pattern, "[TEMP_DIR]/".to_string())),
+        );
+        filters.extend(
+            Self::path_patterns(&self.home_dir)
+                .into_iter()
+                .map(|pattern| (pattern, "[HOME]/".to_string())),
+        );
+        filters.extend(
+            Self::path_patterns(assert_cmd::cargo::cargo_bin!("prek"))
+                .into_iter()
+                .map(|pattern| (pattern, "[CURRENT_EXE]".to_string())),
+        );
+        filters.extend(
+            INSTA_FILTERS
+                .iter()
+                .map(|&(matcher, replacement)| (matcher.to_owned(), replacement.to_owned())),
+        );
+
+        filters
+    }
+
+    fn test_bucket_dir() -> PathBuf {
+        EnvVars::PREK_INTERNAL__TEST_DIR
+            .str()
             .map(PathBuf::from)
             .unwrap_or_else(|_| {
                 etcetera::base_strategy::choose_base_strategy()
@@ -148,7 +292,7 @@ impl TestContext {
     }
 
     /// Generate various escaped regex patterns for the given path.
-    pub fn path_patterns(path: impl AsRef<Path>) -> Vec<String> {
+    fn path_patterns(path: impl AsRef<Path>) -> Vec<String> {
         let mut patterns = Vec::new();
 
         // We can only canonicalize paths that exist already
@@ -168,43 +312,73 @@ impl TestContext {
 
     /// Read a file in the temporary directory
     pub fn read(&self, file: impl AsRef<Path>) -> String {
-        fs_err::read_to_string(self.temp_dir.join(&file))
+        fs_err::read_to_string(self.work_dir.join(&file))
             .unwrap_or_else(|_| panic!("Missing file: `{}`", file.as_ref().display()))
     }
 
+    /// Write or replace a file in the working directory.
+    pub fn write_file(&self, file: impl AsRef<Path>, content: impl AsRef<[u8]>) {
+        write_test_file(&self.work_dir, file.as_ref(), content.as_ref());
+    }
+
+    /// Write a file in the working directory and return this environment.
+    #[must_use]
+    pub fn with_file(self, file: impl AsRef<Path>, content: impl AsRef<[u8]>) -> Self {
+        self.write_file(file, content);
+        self
+    }
+
+    /// Write files in the working directory and return this environment.
+    #[must_use]
+    pub fn with_files<P, C>(self, files: impl IntoIterator<Item = (P, C)>) -> Self
+    where
+        P: AsRef<Path>,
+        C: AsRef<[u8]>,
+    {
+        for (file, content) in files {
+            self.write_file(file, content);
+        }
+        self
+    }
+
+    /// Write or replace an executable file in the working directory.
+    pub fn write_executable_file(&self, file: impl AsRef<Path>, content: impl AsRef<[u8]>) {
+        write_executable_test_file(&self.work_dir, file.as_ref(), content.as_ref());
+    }
+
+    /// Write an executable file in the working directory and return this environment.
+    #[must_use]
+    pub fn with_executable_file(self, file: impl AsRef<Path>, content: impl AsRef<[u8]>) -> Self {
+        self.write_executable_file(file, content);
+        self
+    }
+
     pub fn command(&self) -> Command {
-        let mut cmd = if EnvVars.is_set(EnvVars::PREK_INTERNAL__RUN_ORIGINAL_PRE_COMMIT) {
-            // Run the original pre-commit to check compatibility.
-            let mut cmd = Command::new("pre-commit");
-            cmd.current_dir(self.work_dir());
-            cmd.env(EnvVars::PRE_COMMIT_HOME, &**self.home_dir());
-            cmd
-        } else {
-            // The absolute path to a binary target's executable. This is only set when running an integration test or benchmark.
-            // When reusing builds from an archive, this is set to the remapped path within the target directory.
-            let bin = EnvVars
-                .var_os("NEXTEST_BIN_EXE_prek")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(assert_cmd::cargo::cargo_bin!("prek")));
-            let mut cmd = Command::new(bin);
-            cmd.current_dir(self.work_dir());
-            cmd.env(EnvVars::PREK_HOME, &**self.home_dir());
-            cmd.env(EnvVars::PREK_INTERNAL__SORT_FILENAMES, "1");
-            cmd.env_remove("RUST_LOG");
-            cmd
-        };
-
-        cmd.env(
-            EnvVars::PREK_INTERNAL__USER_CONFIG_PATH,
-            self.user_config_path().path(),
-        );
-
-        // Disable git autocrlf to avoid line ending issues in tests.
-        cmd.env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "core.autocrlf")
-            .env("GIT_CONFIG_VALUE_0", "false");
+        let mut cmd = Command::new(assert_cmd::cargo::cargo_bin!("prek"));
+        cmd.current_dir(self.work_dir())
+            .env(EnvVars::PREK_HOME, &**self.home_dir())
+            .env(EnvVars::PREK_INTERNAL__SORT_FILENAMES, "1")
+            // Git commands spawned by prek do not inherit `TestGit::command`'s `-c` arguments.
+            .envs([
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", "core.autocrlf"),
+                ("GIT_CONFIG_VALUE_0", "false"),
+            ])
+            .env(
+                EnvVars::PREK_INTERNAL__USER_CONFIG_PATH,
+                self.user_config_path().path(),
+            )
+            .env_remove("RUST_LOG");
 
         cmd
+    }
+
+    pub fn git(&self) -> TestGit<'_> {
+        self.git_at(&self.work_dir)
+    }
+
+    pub fn git_at(&self, dir: impl AsRef<Path>) -> TestGit<'_> {
+        TestGit::new(dir, self.home_dir.as_ref())
     }
 
     fn user_config_path(&self) -> ChildPath {
@@ -215,250 +389,218 @@ impl TestContext {
     }
 
     pub fn write_user_config(&self, content: &str) {
-        let config_dir = self.home_dir.child("config").child("prek");
-        config_dir
-            .create_dir_all()
-            .expect("Failed to create user config directory");
         self.user_config_path()
-            .write_str(content)
+            .write_binary(content.as_bytes())
             .expect("Failed to write user config");
     }
 
     pub fn run(&self) -> Command {
-        let mut command = self.command();
-        command.arg("run");
-        command
+        self.subcommand("run")
+    }
+
+    pub fn exec(&self) -> Command {
+        self.subcommand("exec")
     }
 
     pub fn validate_config(&self) -> Command {
-        let mut command = self.command();
-        command.arg("validate-config");
-        command
+        self.subcommand("validate-config")
     }
 
     pub fn validate_manifest(&self) -> Command {
-        let mut command = self.command();
-        command.arg("validate-manifest");
-        command
+        self.subcommand("validate-manifest")
     }
 
     pub fn install(&self) -> Command {
-        let mut command = self.command();
-        command.arg("install");
-        command
+        self.subcommand("install")
+    }
+
+    /// Install directory hooks even on versions of Git that support configured hooks.
+    pub fn install_shims(&self) -> Command {
+        let mut cmd = self.install();
+        cmd.arg("--git-dir").arg(self.work_dir.join(".git"));
+        cmd
     }
 
     pub fn prepare_hooks(&self) -> Command {
-        let mut command = self.command();
-        command.arg("prepare-hooks");
-        command
+        self.subcommand("prepare-hooks")
     }
 
     pub fn uninstall(&self) -> Command {
-        let mut command = self.command();
-        command.arg("uninstall");
-        command
+        self.subcommand("uninstall")
     }
 
     pub fn sample_config(&self) -> Command {
-        let mut command = self.command();
-        command.arg("sample-config");
-        command
+        self.subcommand("sample-config")
     }
 
     pub fn list(&self) -> Command {
-        let mut command = self.command();
-        command.arg("list");
-        command
+        self.subcommand("list")
     }
 
     pub fn update(&self) -> Command {
-        let mut cmd = self.command();
-        cmd.arg("update");
-        cmd
+        self.subcommand("update")
     }
 
     pub fn try_repo(&self) -> Command {
-        let mut cmd = self.command();
-        cmd.arg("try-repo");
-        cmd
+        self.subcommand("try-repo")
     }
 
-    /// Standard snapshot filters _plus_ those for this test context.
-    pub fn filters(&self) -> Vec<(&str, &str)> {
-        // Put test context snapshots before the default filters
-        // This ensures we don't replace other patterns inside paths from the test context first
-        self.filters
-            .iter()
-            .map(|(p, r)| (p.as_str(), r.as_str()))
-            .chain(INSTA_FILTERS.iter().copied())
-            .collect()
+    fn subcommand(&self, name: &str) -> Command {
+        let mut command = self.command();
+        command.arg(name);
+        command
     }
 
-    /// Get the working directory for the test context.
+    #[must_use]
+    pub fn with_filter(
+        mut self,
+        matcher: impl Into<String>,
+        replacement: impl Into<String>,
+    ) -> Self {
+        self.filters.push((matcher.into(), replacement.into()));
+        self
+    }
+
+    #[must_use]
+    pub fn with_filters<M, R>(mut self, filters: impl IntoIterator<Item = (M, R)>) -> Self
+    where
+        M: Into<String>,
+        R: Into<String>,
+    {
+        self.filters.extend(
+            filters
+                .into_iter()
+                .map(|(matcher, replacement)| (matcher.into(), replacement.into())),
+        );
+        self
+    }
+
+    pub fn with_snapshot_settings<T>(&self, f: impl FnOnce() -> T) -> T {
+        let default_filters = self
+            .default_filters
+            .get_or_init(|| self.build_default_filters());
+        bind_filters(
+            default_filters
+                .iter()
+                .chain(&self.filters)
+                .map(|(matcher, replacement)| (matcher.as_str(), replacement.as_str())),
+            f,
+        )
+    }
+
+    /// Get the working directory for the test environment.
     pub fn work_dir(&self) -> &ChildPath {
-        &self.temp_dir
+        &self.work_dir
     }
 
-    /// Get the home directory for the test context.
+    /// Get a path relative to the working directory.
+    pub fn child(&self, path: impl AsRef<Path>) -> ChildPath {
+        self.work_dir.child(path)
+    }
+
+    /// Get the home directory for the test environment.
     pub fn home_dir(&self) -> &ChildPath {
         &self.home_dir
     }
 
-    /// Initialize a sample project for prek.
-    pub fn init_project(&self) {
-        git_cmd(&self.temp_dir)
-            .arg("-c")
-            .arg("init.defaultBranch=master")
-            .arg("init")
-            .assert()
-            .success();
+    /// Create a local hook repository from its manifest definition.
+    pub fn create_hook_repo(&self, name: impl AsRef<Path>, manifest: impl AsRef<str>) -> TestRepo {
+        self.create_repo(name)
+            .with_file(PRE_COMMIT_HOOKS_YAML, manifest.as_ref())
     }
 
-    /// Run `git add`.
-    pub fn git_add(&self, path: impl AsRef<OsStr>) {
-        git_cmd(&self.temp_dir)
-            .arg("add")
-            .arg(path)
-            .assert()
-            .success();
+    /// Create an uncommitted Git repository for non-hook fixtures or custom history.
+    pub fn create_repo(&self, name: impl AsRef<Path>) -> TestRepo {
+        TestRepo::new(
+            self.home_dir.child("test-repos").child(name),
+            self.home_dir.to_path_buf(),
+        )
     }
 
-    /// Run `git commit`.
-    pub fn git_commit(&self, message: &str) {
-        git_cmd(&self.temp_dir)
-            .arg("commit")
-            .arg("-m")
-            .arg(message)
-            .env(EnvVars::PREK_HOME, &**self.home_dir())
-            .assert()
-            .success();
-    }
-
-    /// Run `git tag`.
-    pub fn git_tag(&self, tag: &str) {
-        git_cmd(&self.temp_dir)
-            .arg("tag")
-            .arg(tag)
-            .arg("-m")
-            .arg(format!("Tag {tag}"))
-            .assert()
-            .success();
-    }
-
-    /// Run `git reset`.
-    pub fn git_reset(&self, target: &str) {
-        git_cmd(&self.temp_dir)
-            .arg("reset")
-            .arg(target)
-            .assert()
-            .success();
-    }
-
-    /// Run `git rm`.
-    pub fn git_rm(&self, path: &str) {
-        git_cmd(&self.temp_dir)
-            .arg("rm")
-            .arg("--cached")
-            .arg(path)
-            .assert()
-            .success();
-        let file_path = self.temp_dir.child(path);
-        if file_path.exists() {
-            fs_err::remove_file(file_path).unwrap();
-        }
-    }
-
-    /// Run `git clean`.
-    pub fn git_clean(&self) {
-        git_cmd(&self.temp_dir)
-            .arg("clean")
-            .arg("-fdx")
-            .assert()
-            .success();
-    }
-
-    /// Create a new git branch.
-    pub fn git_branch(&self, branch_name: &str) {
-        git_cmd(&self.temp_dir)
-            .arg("branch")
-            .arg(branch_name)
-            .assert()
-            .success();
-    }
-
-    /// Switch to a git branch.
-    pub fn git_checkout(&self, branch_name: &str) {
-        git_cmd(&self.temp_dir)
-            .arg("checkout")
-            .arg(branch_name)
-            .assert()
-            .success();
-    }
-
-    /// Write a `.pre-commit-config.yaml` file in the temporary directory.
-    pub fn write_pre_commit_config(&self, content: &str) {
-        self.temp_dir
-            .child(PRE_COMMIT_CONFIG_YAML)
-            .write_str(content)
-            .expect("Failed to write pre-commit config");
-    }
-
-    /// Setup a workspace with multiple projects, each with the same config.
-    /// This creates a tree-like directory structure for testing workspace functionality.
-    pub fn setup_workspace(&self, project_paths: &[&str], config: &str) -> anyhow::Result<()> {
-        // Always create root config
-        self.temp_dir
-            .child(PRE_COMMIT_CONFIG_YAML)
-            .write_str(config)?;
-
-        // Create each project directory and config
-        for path in project_paths {
-            let project_dir = self.temp_dir.child(path);
-            project_dir.create_dir_all()?;
-            project_dir
-                .child(PRE_COMMIT_CONFIG_YAML)
-                .write_str(config)?;
-        }
-
-        Ok(())
-    }
-
-    /// Add extra filtering for cache size output
+    /// Write a `.pre-commit-config.yaml` file and return this environment.
     #[must_use]
-    pub fn with_filtered_cache_size(mut self) -> Self {
-        // Filter raw byte counts (numbers on their own line)
-        self.filters
-            .push((r"(?m)^\d+\n".to_string(), "[SIZE]\n".to_string()));
-        // Filter human-readable sizes (e.g., "384.2 KiB")
-        self.filters.push((
-            r"(?m)^\d+(\.\d+)? ([KMGTPE]i)?B\n".to_string(),
-            "[SIZE]\n".to_string(),
-        ));
+    pub fn with_config(self, content: impl AsRef<str>) -> Self {
+        self.write_config(content);
         self
     }
 
-    /// Add extra filtering for `cache clean` summary output.
+    /// Write or replace the `.pre-commit-config.yaml` file in the working directory.
+    pub fn write_config(&self, content: impl AsRef<str>) {
+        self.write_file(PRE_COMMIT_CONFIG_YAML, content.as_ref());
+    }
+
+    /// Write a `.pre-commit-config.yaml` file for a nested project.
+    fn write_project_config(&self, project: impl AsRef<Path>, content: impl AsRef<str>) {
+        self.write_file(
+            project.as_ref().join(PRE_COMMIT_CONFIG_YAML),
+            content.as_ref(),
+        );
+    }
+
+    /// Write a nested project config and return this environment.
     #[must_use]
-    pub fn with_filtered_cache_clean_summary(mut self) -> Self {
-        self.filters.push((
-            r"(?m)^Removed \d+ files? \([^)]+\)\n".to_string(),
-            "Removed [N] file(s) ([SIZE])\n".to_string(),
-        ));
+    pub fn with_project_config(self, project: impl AsRef<Path>, content: impl AsRef<str>) -> Self {
+        self.write_project_config(project, content);
+        self
+    }
+
+    /// Write the same config for the workspace root and each nested project.
+    pub fn write_workspace<P>(
+        &self,
+        project_paths: impl IntoIterator<Item = P>,
+        config: impl AsRef<str>,
+    ) where
+        P: AsRef<Path>,
+    {
+        let config = config.as_ref();
+        self.write_config(config);
+
+        for path in project_paths {
+            self.write_project_config(path, config);
+        }
+    }
+
+    /// Write workspace configs and return this environment.
+    #[must_use]
+    pub fn with_workspace<P>(
+        self,
+        project_paths: impl IntoIterator<Item = P>,
+        config: impl AsRef<str>,
+    ) -> Self
+    where
+        P: AsRef<Path>,
+    {
+        self.write_workspace(project_paths, config);
         self
     }
 }
 
-#[doc(hidden)] // Macro and test context only, don't use directly.
+pub fn bind_filters<'a, T>(
+    filters: impl IntoIterator<Item = (&'a str, &'a str)>,
+    f: impl FnOnce() -> T,
+) -> T {
+    let mut settings = insta::Settings::clone_current();
+    for (matcher, replacement) in filters {
+        settings.add_filter(matcher, replacement);
+    }
+    settings.bind(f)
+}
+
 pub const INSTA_FILTERS: &[(&str, &str)] = &[
     // File sizes
     (r"(\s|\()(\d+\.)?\d+\s?([KMGTPE]i)?B", "$1[SIZE]"),
     // Rewrite Windows output to Unix output
     (r"\\{1,2}([\w\d]|\.\.|\.)", "/$1"),
-    // The exact message is host language dependent
+    // Process exit status wording differs on Windows
+    (r"(?m)^exit code: ", "exit status: "),
+    // Non-deterministic stash patch names
+    (r"/\d+-\d+\.patch", "/[TIME]-[PID].patch"),
+    // Non-deterministic Git commit summaries
+    (r"\[master [0-9a-f]{7}\]", "[master COMMIT]"),
+    // OS error messages vary by platform and locale; keep the preceding path and context.
     (
-        r"Caused by: .* \(os error 2\)",
-        "Caused by: No such file or directory (os error 2)",
+        r": [^:\r\n]+ \(os error 2\)",
+        ": No such file or directory (os error 2)",
     ),
     // Time seconds
     (r"\b(\d+\.)?\d+(ms|s)\b", "[TIME]"),
@@ -469,23 +611,35 @@ pub const INSTA_FILTERS: &[(&str, &str)] = &[
 #[allow(unused_macros)]
 macro_rules! cmd_snapshot {
     ($spawnable:expr, @$snapshot:literal) => {{
-        cmd_snapshot!($crate::common::INSTA_FILTERS.iter().copied().collect::<Vec<_>>(), $spawnable, @$snapshot)
+        $crate::common::bind_filters(
+            $crate::common::INSTA_FILTERS.iter().copied(),
+            || insta_cmd::assert_cmd_snapshot!($spawnable, @$snapshot),
+        )
     }};
-    ($filters:expr, $spawnable:expr, @$snapshot:literal) => {{
-        let mut settings = insta::Settings::clone_current();
-        for (matcher, replacement) in $filters {
-            settings.add_filter(matcher, replacement);
-        }
-        let _guard = settings.bind_to_scope();
-        insta_cmd::assert_cmd_snapshot!($spawnable, @$snapshot);
+    ($context:expr, $spawnable:expr, @$snapshot:literal) => {{
+        $context.with_snapshot_settings(|| {
+            insta_cmd::assert_cmd_snapshot!($spawnable, @$snapshot);
+        });
     }};
 }
 
 #[allow(unused_imports)]
 pub(crate) use cmd_snapshot;
 
-pub(crate) fn remove_bin_from_path(bin: &str, path: Option<OsString>) -> anyhow::Result<OsString> {
-    let path = path.unwrap_or(EnvVars.var_os(EnvVars::PATH).expect("Path must be set"));
+#[allow(unused_macros)]
+macro_rules! snapshot {
+    ($context:expr, $value:expr, @$snapshot:literal) => {{
+        $context.with_snapshot_settings(|| {
+            insta::assert_snapshot!($value, @$snapshot);
+        });
+    }};
+}
+
+#[allow(unused_imports)]
+pub(crate) use snapshot;
+
+pub fn remove_bin_from_path(bin: &str, path: Option<OsString>) -> anyhow::Result<OsString> {
+    let path = path.unwrap_or(EnvVars::PATH.os_str().expect("Path must be set"));
     let Ok(dirs) = which::which_all(bin) else {
         return Ok(path);
     };

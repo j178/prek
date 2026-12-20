@@ -9,6 +9,17 @@
       "description": "Default settings for `prek update` in this project.",
       "$ref": "#/definitions/UpdateOptions"
     },
+    "priorities": {
+      "description": "Configuration-local aliases for numeric hook priorities.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^\\S+$": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "repos": {
       "type": "array",
       "items": {
@@ -27,76 +38,79 @@
       "type": "object",
       "properties": {
         "bun": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "conda": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "coursier": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "dart": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "deno": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "docker": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "docker_image": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "dotnet": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "fail": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "golang": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "haskell": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "julia": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "lua": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
+        },
+        "mise": {
+          "$ref": "#/definitions/LanguageVersion"
         },
         "node": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "perl": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "php": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "pygrep": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "python": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "r": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "ruby": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "rust": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "script": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "swift": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         },
         "system": {
-          "type": "string"
+          "$ref": "#/definitions/LanguageVersion"
         }
       },
       "additionalProperties": false
@@ -110,7 +124,7 @@
       "uniqueItems": true
     },
     "default_env": {
-      "description": "Default runtime environment variables for hooks.",
+      "description": "Default environment variables for preparing and running hooks.",
       "type": "object",
       "additionalProperties": {
         "type": "string"
@@ -128,6 +142,13 @@
       "description": "Set to true to have prek stop running hooks after the first failure.\nDefault is false.",
       "type": "boolean"
     },
+    "hide_status": {
+      "description": "Hide hook reports with these final statuses. An empty list shows all reports.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/HideStatus"
+      }
+    },
     "minimum_prek_version": {
       "description": "The minimum version of prek required to run this configuration.",
       "type": "string"
@@ -135,10 +156,6 @@
     "orphan": {
       "description": "Set to true to isolate this project from parent configurations in workspace mode.\nWhen true, files in this project are \"consumed\" by this project and will not be processed\nby parent projects.\nWhen false (default), files in subprojects are processed by both the subproject and\nany parent projects that contain them.",
       "type": "boolean"
-    },
-    "auto_update": {
-      "description": "Compatibility alias for `update`. Prefer `update` in new configs.",
-      "$ref": "#/definitions/UpdateOptions"
     }
   },
   "required": [
@@ -272,15 +289,19 @@
         },
         "priority": {
           "description": "Priority used by the scheduler to determine ordering and concurrency.\nHooks with the same priority can run in parallel.\n\nThis is only allowed in project config files (e.g. `.pre-commit-config.yaml`).\nIt is not allowed in manifests (e.g. `.pre-commit-hooks.yaml`).",
-          "type": "integer",
-          "minimum": 0
+          "$ref": "#/definitions/Priority"
+        },
+        "stage_fixed": {
+          "description": "Stage verified fixes to matching staged files during Git pre-commit.",
+          "type": "boolean",
+          "default": false
         },
         "groups": {
-          "description": "User-defined hook groups used by `prek run --group` and `--no-group`.\nGroup names cannot be empty or contain whitespace.",
+          "description": "User-defined hook groups used by `prek run --group` and `--no-group`.\nGroup names cannot be empty, contain whitespace, or start with `@`.",
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^\\S+$"
+            "pattern": "^[^@\\s]\\S*$"
           }
         },
         "alias": {
@@ -294,6 +315,10 @@
         "exclude": {
           "description": "Exclude files that were matched by `files`.\nDefault is `$^`, which matches nothing.",
           "$ref": "#/definitions/FilePattern"
+        },
+        "include_deleted": {
+          "description": "Include deleted paths when selecting staged changes or a commit range.\nDefault is false.",
+          "type": "boolean"
         },
         "types": {
           "description": "List of file types to run on (AND).\nDefault is `[file]`, which matches all files.",
@@ -334,7 +359,7 @@
           }
         },
         "env": {
-          "description": "Environment variables to set for the hook.",
+          "description": "Environment variables to set while preparing and running the hook.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -353,12 +378,12 @@
           "$ref": "#/definitions/PassFilenames"
         },
         "description": {
-          "description": "A description of the hook. For metadata only.",
+          "description": "A description of the hook.",
           "type": "string"
         },
         "language_version": {
-          "description": "Run the hook on a specific version of the language.\nDefault is `default`.\nSee <https://pre-commit.com/#overriding-language-version>.",
-          "type": "string"
+          "description": "Select a language version and optionally configure the toolchain source preference.\nDefault is `default`.\nSee <https://pre-commit.com/#overriding-language-version>.",
+          "$ref": "#/definitions/LanguageVersion"
         },
         "log_file": {
           "description": "Write the output of the hook to a file when the hook fails or verbose is enabled.",
@@ -391,8 +416,7 @@
       },
       "required": [
         "id"
-      ],
-      "additionalProperties": true
+      ]
     },
     "Language": {
       "type": "string",
@@ -410,6 +434,7 @@
         "haskell",
         "julia",
         "lua",
+        "mise",
         "node",
         "perl",
         "php",
@@ -422,6 +447,21 @@
         "swift",
         "system"
       ]
+    },
+    "Priority": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "$ref": "#/definitions/PriorityAlias"
+        }
+      ]
+    },
+    "PriorityAlias": {
+      "type": "string",
+      "pattern": "^\\S+$"
     },
     "FilePattern": {
       "description": "A file pattern, either a regex or glob pattern(s).",
@@ -465,6 +505,36 @@
           "type": "integer",
           "exclusiveMinimum": 0
         }
+      ]
+    },
+    "LanguageVersion": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "request": {
+              "description": "A language-specific version request. Defaults to `default`.",
+              "type": "string"
+            },
+            "preference": {
+              "description": "Which toolchain sources to prefer or require. Defaults to `managed`.",
+              "$ref": "#/definitions/ToolchainPreference"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ToolchainPreference": {
+      "type": "string",
+      "enum": [
+        "only-managed",
+        "managed",
+        "system",
+        "only-system"
       ]
     },
     "Shell": {
@@ -538,15 +608,19 @@
         },
         "priority": {
           "description": "Priority used by the scheduler to determine ordering and concurrency.\nHooks with the same priority can run in parallel.",
-          "type": "integer",
-          "minimum": 0
+          "$ref": "#/definitions/Priority"
+        },
+        "stage_fixed": {
+          "description": "Stage verified fixes to matching staged files during Git pre-commit.",
+          "type": "boolean",
+          "default": false
         },
         "groups": {
-          "description": "User-defined hook groups used by `prek run --group` and `--no-group`.\nGroup names cannot be empty or contain whitespace.",
+          "description": "User-defined hook groups used by `prek run --group` and `--no-group`.\nGroup names cannot be empty, contain whitespace, or start with `@`.",
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^\\S+$"
+            "pattern": "^[^@\\s]\\S*$"
           }
         },
         "alias": {
@@ -560,6 +634,10 @@
         "exclude": {
           "description": "Exclude files that were matched by `files`.\nDefault is `$^`, which matches nothing.",
           "$ref": "#/definitions/FilePattern"
+        },
+        "include_deleted": {
+          "description": "Include deleted paths when selecting staged changes or a commit range.\nDefault is false.",
+          "type": "boolean"
         },
         "types": {
           "description": "List of file types to run on (AND).\nDefault is `[file]`, which matches all files.",
@@ -600,7 +678,7 @@
           }
         },
         "env": {
-          "description": "Environment variables to set for the hook.",
+          "description": "Environment variables to set while preparing and running the hook.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -619,12 +697,12 @@
           "$ref": "#/definitions/PassFilenames"
         },
         "description": {
-          "description": "A description of the hook. For metadata only.",
+          "description": "A description of the hook.",
           "type": "string"
         },
         "language_version": {
-          "description": "Run the hook on a specific version of the language.\nDefault is `default`.\nSee <https://pre-commit.com/#overriding-language-version>.",
-          "type": "string"
+          "description": "Select a language version and optionally configure the toolchain source preference.\nDefault is `default`.\nSee <https://pre-commit.com/#overriding-language-version>.",
+          "$ref": "#/definitions/LanguageVersion"
         },
         "log_file": {
           "description": "Write the output of the hook to a file when the hook fails or verbose is enabled.",
@@ -660,8 +738,7 @@
         "name",
         "entry",
         "language"
-      ],
-      "additionalProperties": true
+      ]
     },
     "MetaRepo": {
       "type": "object",
@@ -709,15 +786,19 @@
         },
         "priority": {
           "description": "Priority used by the scheduler to determine ordering and concurrency.\nHooks with the same priority can run in parallel.\n\nThis is only allowed in project config files (e.g. `.pre-commit-config.yaml`).\nIt is not allowed in manifests (e.g. `.pre-commit-hooks.yaml`).",
-          "type": "integer",
-          "minimum": 0
+          "$ref": "#/definitions/Priority"
+        },
+        "stage_fixed": {
+          "description": "Stage verified fixes to matching staged files during Git pre-commit.",
+          "type": "boolean",
+          "default": false
         },
         "groups": {
-          "description": "User-defined hook groups used by `prek run --group` and `--no-group`.\nGroup names cannot be empty or contain whitespace.",
+          "description": "User-defined hook groups used by `prek run --group` and `--no-group`.\nGroup names cannot be empty, contain whitespace, or start with `@`.",
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^\\S+$"
+            "pattern": "^[^@\\s]\\S*$"
           }
         },
         "alias": {
@@ -731,6 +812,10 @@
         "exclude": {
           "description": "Exclude files that were matched by `files`.\nDefault is `$^`, which matches nothing.",
           "$ref": "#/definitions/FilePattern"
+        },
+        "include_deleted": {
+          "description": "Include deleted paths when selecting staged changes or a commit range.\nDefault is false.",
+          "type": "boolean"
         },
         "types": {
           "description": "List of file types to run on (AND).\nDefault is `[file]`, which matches all files.",
@@ -771,7 +856,7 @@
           }
         },
         "env": {
-          "description": "Environment variables to set for the hook.",
+          "description": "Environment variables to set while preparing and running the hook.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -790,12 +875,12 @@
           "$ref": "#/definitions/PassFilenames"
         },
         "description": {
-          "description": "A description of the hook. For metadata only.",
+          "description": "A description of the hook.",
           "type": "string"
         },
         "language_version": {
-          "description": "Run the hook on a specific version of the language.\nDefault is `default`.\nSee <https://pre-commit.com/#overriding-language-version>.",
-          "type": "string"
+          "description": "Select a language version and optionally configure the toolchain source preference.\nDefault is `default`.\nSee <https://pre-commit.com/#overriding-language-version>.",
+          "$ref": "#/definitions/LanguageVersion"
         },
         "log_file": {
           "description": "Write the output of the hook to a file when the hook fails or verbose is enabled.",
@@ -828,8 +913,7 @@
       },
       "required": [
         "id"
-      ],
-      "additionalProperties": true
+      ]
     },
     "MetaHooks": {
       "type": "string",
@@ -885,15 +969,19 @@
         },
         "priority": {
           "description": "Priority used by the scheduler to determine ordering and concurrency.\nHooks with the same priority can run in parallel.\n\nThis is only allowed in project config files (e.g. `.pre-commit-config.yaml`).\nIt is not allowed in manifests (e.g. `.pre-commit-hooks.yaml`).",
-          "type": "integer",
-          "minimum": 0
+          "$ref": "#/definitions/Priority"
+        },
+        "stage_fixed": {
+          "description": "Stage verified fixes to matching staged files during Git pre-commit.",
+          "type": "boolean",
+          "default": false
         },
         "groups": {
-          "description": "User-defined hook groups used by `prek run --group` and `--no-group`.\nGroup names cannot be empty or contain whitespace.",
+          "description": "User-defined hook groups used by `prek run --group` and `--no-group`.\nGroup names cannot be empty, contain whitespace, or start with `@`.",
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^\\S+$"
+            "pattern": "^[^@\\s]\\S*$"
           }
         },
         "alias": {
@@ -907,6 +995,10 @@
         "exclude": {
           "description": "Exclude files that were matched by `files`.\nDefault is `$^`, which matches nothing.",
           "$ref": "#/definitions/FilePattern"
+        },
+        "include_deleted": {
+          "description": "Include deleted paths when selecting staged changes or a commit range.\nDefault is false.",
+          "type": "boolean"
         },
         "types": {
           "description": "List of file types to run on (AND).\nDefault is `[file]`, which matches all files.",
@@ -947,7 +1039,7 @@
           }
         },
         "env": {
-          "description": "Environment variables to set for the hook.",
+          "description": "Environment variables to set while preparing and running the hook.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -966,12 +1058,12 @@
           "$ref": "#/definitions/PassFilenames"
         },
         "description": {
-          "description": "A description of the hook. For metadata only.",
+          "description": "A description of the hook.",
           "type": "string"
         },
         "language_version": {
-          "description": "Run the hook on a specific version of the language.\nDefault is `default`.\nSee <https://pre-commit.com/#overriding-language-version>.",
-          "type": "string"
+          "description": "Select a language version and optionally configure the toolchain source preference.\nDefault is `default`.\nSee <https://pre-commit.com/#overriding-language-version>.",
+          "$ref": "#/definitions/LanguageVersion"
         },
         "log_file": {
           "description": "Write the output of the hook to a file when the hook fails or verbose is enabled.",
@@ -1004,25 +1096,29 @@
       },
       "required": [
         "id"
-      ],
-      "additionalProperties": true
+      ]
     },
     "BuiltinHooks": {
       "type": "string",
       "enum": [
         "check-added-large-files",
         "check-case-conflict",
+        "check-commit-trailers",
         "check-executables-have-shebangs",
         "check-illegal-windows-names",
         "check-json",
         "check-json5",
+        "check-jsonc",
         "check-merge-conflict",
         "check-shebang-scripts-are-executable",
+        "check-signed-commit",
         "check-symlinks",
         "check-toml",
         "check-vcs-permalinks",
         "check-xml",
         "check-yaml",
+        "deny-filename-pattern",
+        "deny-pattern",
         "destroyed-symlinks",
         "detect-private-key",
         "end-of-file-fixer",
@@ -1031,7 +1127,12 @@
         "forbid-new-submodules",
         "mixed-line-ending",
         "no-commit-to-branch",
+        "normalize-indentation",
         "pretty-format-json",
+        "replace-pattern",
+        "require-filename-pattern",
+        "require-pattern",
+        "requirements-txt-fixer",
         "trailing-whitespace"
       ]
     },
@@ -1048,6 +1149,14 @@
         "pre-push",
         "pre-rebase",
         "prepare-commit-msg"
+      ]
+    },
+    "HideStatus": {
+      "type": "string",
+      "enum": [
+        "passed",
+        "failed",
+        "skipped"
       ]
     }
   }

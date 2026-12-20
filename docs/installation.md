@@ -2,6 +2,10 @@
 
 prek provides multiple installation methods to suit different needs and environments.
 
+Prebuilt releases are available for macOS, Linux, and Windows
+across the architectures listed on the
+[GitHub Releases](https://github.com/j178/prek/releases) page.
+
 ## Standalone Installer
 
 The standalone installer automatically downloads and installs the correct binary for your platform:
@@ -23,6 +27,73 @@ The standalone installer automatically downloads and installs the correct binary
 !!! tip
 
     The installation script may be inspected before use. Alternatively, binaries can be downloaded directly from [GitHub Releases](#github-releases).
+
+??? note "Installer options"
+
+    ### Changing the installation path
+
+    By default, the standalone installer tries `$XDG_BIN_HOME`, then `$XDG_DATA_HOME/../bin`,
+    and finally `~/.local/bin`. Set `PREK_INSTALL_DIR` to override these locations:
+
+    === "macOS and Linux"
+
+        ```bash
+        curl --proto '=https' --tlsv1.2 -LsSf https://github.com/j178/prek/releases/download/v0.6.1/prek-installer.sh | env PREK_INSTALL_DIR="/custom/path" sh
+        ```
+
+    === "Windows"
+
+        ```powershell
+        powershell -ExecutionPolicy ByPass -c {$env:PREK_INSTALL_DIR = "C:\Custom\Path"; irm https://github.com/j178/prek/releases/download/v0.6.1/prek-installer.ps1 | iex}
+        ```
+
+    !!! note
+
+        `PREK_INSTALL_DIR` controls where the prek binary is installed. To change where
+        caches, toolchains, and hook environments are stored, use
+        [`PREK_HOME`](reference/environment-variables.md#prek_home).
+
+    ### Disabling PATH modifications
+
+    The installer adds the installation directory to your `PATH` by updating shell
+    profiles on macOS and Linux, or the user environment on Windows. Set
+    `PREK_NO_MODIFY_PATH=1` to skip this step:
+
+    === "macOS and Linux"
+
+        ```bash
+        curl --proto '=https' --tlsv1.2 -LsSf https://github.com/j178/prek/releases/download/v0.6.1/prek-installer.sh | env PREK_NO_MODIFY_PATH=1 sh
+        ```
+
+    === "Windows"
+
+        ```powershell
+        powershell -ExecutionPolicy ByPass -c {$env:PREK_NO_MODIFY_PATH = "1"; irm https://github.com/j178/prek/releases/download/v0.6.1/prek-installer.ps1 | iex}
+        ```
+
+    You can combine this with `PREK_INSTALL_DIR`. Add the directory to `PATH` yourself
+    or invoke prek by its full path.
+
+    ### Unmanaged installations
+
+    For temporary environments such as CI, set `PREK_UNMANAGED_INSTALL` to the desired
+    installation directory. This also skips PATH modifications and disables
+    `prek self update`:
+
+    === "macOS and Linux"
+
+        ```bash
+        curl --proto '=https' --tlsv1.2 -LsSf https://github.com/j178/prek/releases/download/v0.6.1/prek-installer.sh | env PREK_UNMANAGED_INSTALL="/custom/path" sh
+        ```
+
+    === "Windows"
+
+        ```powershell
+        powershell -ExecutionPolicy ByPass -c {$env:PREK_UNMANAGED_INSTALL = "C:\Custom\Path"; irm https://github.com/j178/prek/releases/download/v0.6.1/prek-installer.ps1 | iex}
+        ```
+
+    Add the directory to `PATH` yourself or invoke prek by its full path. To update an
+    unmanaged installation, rerun the installer for the desired version.
 
 ## Package Managers
 
@@ -99,15 +170,49 @@ See the guide on [using prek in Docker](integrations.md#docker) for more details
 
 --8<-- "README.md:cargo-install"
 
-## prek skill for agents
+## Verify the installation
 
---8<-- "README.md:gh-skill-install"
+For a global installation, confirm that `prek` is available on your `PATH`:
+
+```bash
+prek --version
+```
+
+If you added prek as a project dependency, run it through that package manager:
+
+=== "uv project dependency"
+
+    ```bash
+    uv run prek --version
+    ```
+
+=== "npm project dependency"
+
+    ```bash
+    npm exec -- @j178/prek --version
+    ```
+
+The rest of this documentation uses the shorter `prek` form. For a project
+dependency, substitute `uv run prek` or `npm exec -- @j178/prek`.
+
+## Run without installing
+
+To try prek in an isolated environment without adding it to your project, use
+`uvx`:
+
+```bash
+uvx prek --version
+```
+
+Use `uvx prek` in place of `prek` in subsequent commands.
 
 ## Updating
 
 --8<-- "README.md:self-update"
 
-For other installation methods, follow the same installation steps again.
+If you installed prek with a package manager, use its upgrade command. For
+example, use `uv tool upgrade prek` for a uv tool installation or
+`pip install --upgrade prek` for a pip installation.
 
 ## Shell Completion
 
@@ -115,33 +220,52 @@ For other installation methods, follow the same installation steps again.
 
     Run `echo $SHELL` to determine your shell.
 
-To enable shell autocompletion for prek commands, run one of the following:
+prek provides shell completion for commands and options. Bash, Zsh, Fish, PowerShell,
+and Elvish also support hook or project selectors.
+To generate and load the completion script when your shell starts, run one of the following:
 
 === "Bash"
 
     ```bash
-    echo 'eval "$(COMPLETE=bash prek)"' >> ~/.bashrc
+    echo 'eval "$(prek util generate-shell-completion bash)"' >> ~/.bashrc
     ```
 
 === "Zsh"
 
     ```bash
-    echo 'eval "$(COMPLETE=zsh prek)"' >> ~/.zshrc
+    echo 'eval "$(prek util generate-shell-completion zsh)"' >> ~/.zshrc
     ```
 
 === "Fish"
 
-    ```bash
-    echo 'COMPLETE=fish prek | source' >> ~/.config/fish/config.fish
+    ```fish
+    echo 'prek util generate-shell-completion fish | source' >> ~/.config/fish/config.fish
     ```
 
 === "PowerShell"
 
     ```powershell
-    Add-Content -Path $PROFILE -Value '$env:COMPLETE = "powershell"; prek | Out-String | Invoke-Expression; Remove-Item Env:\COMPLETE'
+    Add-Content -Path $PROFILE -Value 'prek util generate-shell-completion powershell | Out-String | Invoke-Expression'
+    ```
+
+=== "Nushell"
+
+    Save the completion script:
+
+    ```nu
+    prek util generate-shell-completion nushell | save --force ($nu.default-config-dir | path join 'prek-completions.nu')
+    ```
+
+    Add the following to your `config.nu`:
+
+    ```nu
+    source ($nu.default-config-dir | path join 'prek-completions.nu')
     ```
 
 Then restart your shell or source the config file.
+
+You can also save the generated script to a completion file. Regenerate it after
+upgrading prek so the script matches the installed version.
 
 ## Artifact Verification
 

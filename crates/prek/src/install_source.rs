@@ -9,6 +9,7 @@ pub(crate) enum InstallSource {
     UvTool,
     Pipx,
     Asdf,
+    #[cfg(feature = "self-update")]
     StandaloneInstaller,
 }
 
@@ -20,39 +21,28 @@ impl InstallSource {
         let components: Vec<_> = canonical.components().map(Component::as_os_str).collect();
 
         /// Check whether `components` contains a contiguous subsequence matching `pattern`.
-        fn contains_sequence(components: &[&OsStr], pattern: &[&OsStr]) -> bool {
+        fn contains_sequence(components: &[&OsStr], pattern: &[&str]) -> bool {
             components.windows(pattern.len()).any(|w| w == pattern)
         }
 
-        let prek = OsStr::new("prek");
-
         // Homebrew: .../Cellar/prek/...
-        if contains_sequence(&components, &[OsStr::new("Cellar"), prek]) {
+        if contains_sequence(&components, &["Cellar", "prek"]) {
             return Some(Self::Homebrew);
         }
         // uv tool: .../uv/tools/prek/...
-        if contains_sequence(&components, &[OsStr::new("uv"), OsStr::new("tools"), prek]) {
+        if contains_sequence(&components, &["uv", "tools", "prek"]) {
             return Some(Self::UvTool);
         }
         // pipx: .../pipx/venvs/prek/...
-        if contains_sequence(
-            &components,
-            &[OsStr::new("pipx"), OsStr::new("venvs"), prek],
-        ) {
+        if contains_sequence(&components, &["pipx", "venvs", "prek"]) {
             return Some(Self::Pipx);
         }
         // asdf: .../.asdf/installs/prek/...
-        if contains_sequence(
-            &components,
-            &[OsStr::new(".asdf"), OsStr::new("installs"), prek],
-        ) {
+        if contains_sequence(&components, &[".asdf", "installs", "prek"]) {
             return Some(Self::Asdf);
         }
         // mise: .../mise/installs/prek/...
-        if contains_sequence(
-            &components,
-            &[OsStr::new("mise"), OsStr::new("installs"), prek],
-        ) {
+        if contains_sequence(&components, &["mise", "installs", "prek"]) {
             return Some(Self::Mise);
         }
 
@@ -61,11 +51,7 @@ impl InstallSource {
 
     #[cfg(feature = "self-update")]
     fn is_standalone_installer() -> anyhow::Result<bool> {
-        use axoupdater::AxoUpdater;
-
-        let mut updater = AxoUpdater::new_for("prek");
-        let updater = updater.load_receipt()?;
-        Ok(updater.check_receipt_is_for_this_executable()?)
+        prek_update::Updater::load_receipt()?.check_receipt_is_for_this_executable()
     }
 
     /// Detect the install source from the current executable path.
@@ -88,6 +74,7 @@ impl InstallSource {
             Self::UvTool => "uv tool",
             Self::Pipx => "pipx",
             Self::Asdf => "asdf",
+            #[cfg(feature = "self-update")]
             Self::StandaloneInstaller => "the standalone installer",
         }
     }
@@ -100,6 +87,7 @@ impl InstallSource {
             Self::UvTool => "uv tool upgrade prek",
             Self::Pipx => "pipx upgrade prek",
             Self::Asdf => "asdf install prek latest",
+            #[cfg(feature = "self-update")]
             Self::StandaloneInstaller => "prek self update",
         }
     }

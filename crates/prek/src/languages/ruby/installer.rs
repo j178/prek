@@ -1,26 +1,30 @@
 use std::env::consts::EXE_EXTENSION;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
-use itertools::Itertools;
+use asyncband::once::OnceMap;
 use prek_consts::env_vars::{EnvVars, EnvVarsRead};
 use reqwest::Url;
+use rustc_hash::FxBuildHasher;
 use serde::Deserialize;
 use target_lexicon::{Architecture, Environment, HOST, OperatingSystem, Triple};
 use tracing::{debug, trace, warn};
 
-use crate::archive;
-use crate::checksum::{Sha256Digest, digest_from_sha256sums};
+use crate::checksum::{digest_from_sha256sums, fetch_checksum_with};
 use crate::fs::LockedFile;
-use crate::http::{DownloadChecksumPolicy, REQWEST_CLIENT, download_artifact_with};
+use crate::http::{DownloadChecksumPolicy, download_artifact_with, reqwest_client};
 use crate::languages::ruby::RubyRequest;
+use crate::languages::version::{
+    ToolchainPolicy, ToolchainSource, find_system_executables, installed_version_dirs,
+};
 use crate::process::Cmd;
 use crate::store::Store;
 
 const RV_RUBY_DEFAULT_URL: &str = "https://github.com/spinel-coop/rv-ruby";
 
-fn rv_ruby_base_url(env_vars: &impl EnvVarsRead) -> String {
-    match env_vars.var(EnvVars::PREK_RUBY_MIRROR) {
+fn rv_ruby_base_url(env: &impl EnvVarsRead) -> String {
+    match EnvVars::PREK_RUBY_MIRROR.in_env(env).str() {
         Ok(mirror) => mirror.trim_end_matches('/').to_string(),
         Err(_) => RV_RUBY_DEFAULT_URL.to_string(),
     }
@@ -33,8 +37,8 @@ fn rv_ruby_base_url(env_vars: &impl EnvVarsRead) -> String {
 /// When the mirror is a `github.com` URL, the path is rewritten to use the
 /// `api.github.com` host (e.g. `https://github.com/org/repo` becomes
 /// `https://api.github.com/repos/org/repo/releases/latest`).
-fn rv_ruby_api_url(env_vars: &impl EnvVarsRead) -> (String, bool) {
-    let base = rv_ruby_base_url(env_vars);
+fn rv_ruby_api_url(env: &impl EnvVarsRead) -> (String, bool) {
+    let base = rv_ruby_base_url(env);
     if let Some(path) = github_repo_path(&base) {
         (
             format!("https://api.github.com/repos{path}/releases/latest"),
@@ -72,10 +76,10 @@ fn github_repo_path(url: &str) -> Option<String> {
 fn maybe_add_github_auth(
     req: reqwest::RequestBuilder,
     is_github: bool,
-    env_vars: &impl EnvVarsRead,
+    env: &impl EnvVarsRead,
 ) -> reqwest::RequestBuilder {
     if is_github {
-        if let Ok(token) = env_vars.var(EnvVars::GITHUB_TOKEN) {
+        if let Ok(token) = EnvVars::GITHUB_TOKEN.in_env(env).str() {
             return req.bearer_auth(token);
         }
     }
@@ -196,38 +200,31 @@ impl RubyInstaller {
         &self,
         store: &Store,
         request: &RubyRequest,
-        allows_download: bool,
+        policy: ToolchainPolicy,
     ) -> Result<RubyResult> {
         fs_err::tokio::create_dir_all(&self.root).await?;
         let _lock = LockedFile::acquire(self.root.join(".lock"), "ruby").await?;
 
-        // 1. Check previously downloaded rubies
-        if let Some(ruby) = self.find_installed(request) {
-            trace!(
-                "Using managed Ruby: {} at {}",
-                ruby.version(),
-                ruby.ruby_bin().display()
-            );
-            return Ok(ruby);
+        for &source in policy.search_order() {
+            let result = match source {
+                ToolchainSource::Managed => self.find_installed(request),
+                ToolchainSource::System => self.find_system_ruby(request).await?,
+            };
+            if let Some(result) = result {
+                trace!(
+                    ?source,
+                    version = %result.version(),
+                    path = %result.ruby_bin().display(),
+                    "Found Ruby"
+                );
+                return Ok(result);
+            }
         }
 
-        // 2. Check system Ruby (PATH + version managers)
-        if let Some(ruby) = self.find_system_ruby(request).await? {
-            trace!(
-                "Using system Ruby: {} at {}",
-                ruby.version(),
-                ruby.ruby_bin().display()
-            );
-            return Ok(ruby);
-        }
-
-        // 3. Download if allowed and platform is supported
-        if !allows_download {
+        if !policy.allows_download() {
             anyhow::bail!(ruby_not_found_error(
                 request,
-                // allows_download can only be false if the original request was
-                // for any version of ruby, but system-only.
-                "Automatic installation is disabled (language_version: system)."
+                &format!("No suitable Ruby was found for toolchain policy: {policy}.")
             ));
         }
 
@@ -240,8 +237,12 @@ impl RubyInstaller {
             ));
         };
 
-        let versions = match self.list_remote_versions(platform).await {
-            Ok(v) => v,
+        let version = match self.find_remote_version(request, platform).await {
+            Ok(Some(version)) => version,
+            Ok(None) => anyhow::bail!(ruby_not_found_error(
+                request,
+                &format!("No rv-ruby release found matching: {request}")
+            )),
             Err(e) => {
                 anyhow::bail!(
                     "{}\n\nCaused by:\n  {e}",
@@ -253,47 +254,35 @@ impl RubyInstaller {
             }
         };
 
-        let Some(version) = versions.into_iter().find(|v| request.matches(v)) else {
-            anyhow::bail!(ruby_not_found_error(
-                request,
-                &format!("No rv-ruby release found matching: {request}")
-            ));
-        };
         self.download(store, &version, platform).await
     }
 
     /// Scan `self.root` for previously downloaded Ruby versions.
     fn find_installed(&self, request: &RubyRequest) -> Option<RubyResult> {
-        fs_err::read_dir(&self.root)
-            .ok()?
-            .flatten()
-            .filter(|entry| entry.file_type().is_ok_and(|f| f.is_dir()))
-            .filter_map(|entry| {
-                let version = semver::Version::parse(&entry.file_name().to_string_lossy()).ok()?;
-                match RubyResult::from_managed_dir(&entry.path(), version) {
+        installed_version_dirs::<semver::Version>(&self.root)
+            .filter(|(version, _)| request.matches(version))
+            .filter_map(
+                |(version, path)| match RubyResult::from_managed_dir(&path, version) {
                     Ok(ruby) => Some(ruby),
                     Err(err) => {
-                        trace!(path = %entry.path().display(), %err, "Skipping invalid Ruby installation");
+                        trace!(path = %path.display(), %err, "Skipping invalid Ruby installation");
                         None
                     }
-                }
-            })
-            .sorted_unstable_by(|a, b| b.version.cmp(&a.version)) // descending
-            .find_map(|ruby| {
-                if request.matches(&ruby.version) {
-                    Some(ruby)
-                } else {
-                    None
-                }
-            })
+                },
+            )
+            .max_by(|a, b| a.version.cmp(&b.version))
     }
 
-    /// Fetch available Ruby versions from the rv-ruby GitHub release.
-    async fn list_remote_versions(&self, platform: &str) -> Result<Vec<semver::Version>> {
+    /// Find the newest matching rv-ruby release for this platform.
+    async fn find_remote_version(
+        &self,
+        request: &RubyRequest,
+        platform: &str,
+    ) -> Result<Option<semver::Version>> {
         let (api_url, is_github) = rv_ruby_api_url(&EnvVars);
         let suffix = format!(".{platform}.tar.gz");
 
-        let req = REQWEST_CLIENT
+        let req = reqwest_client()?
             .get(&api_url)
             .header("Accept", "application/vnd.github+json");
         let req = maybe_add_github_auth(req, is_github, &EnvVars);
@@ -307,15 +296,12 @@ impl RubyInstaller {
             .await
             .context("Failed to parse rv-ruby release JSON")?;
 
-        let versions = release
+        Ok(release
             .assets
             .iter()
             .filter_map(|asset| parse_version_from_asset(&asset.name, &suffix))
-            .sorted_unstable()
-            .rev()
-            .collect();
-
-        Ok(versions)
+            .filter(|version| request.matches(version))
+            .max())
     }
 
     /// Download and extract a specific Ruby version from rv-ruby.
@@ -345,22 +331,33 @@ impl RubyInstaller {
             &filename,
             store,
             DownloadChecksumPolicy::from_env(&EnvVars),
-            async || Self::fetch_checksum(&checksum_url, &filename, is_github).await,
+            async || {
+                let Some(checksums) = fetch_checksum_with(&checksum_url, |req| {
+                    let req = req.header("Accept", "application/octet-stream");
+                    maybe_add_github_auth(req, is_github, &EnvVars)
+                })
+                .await?
+                else {
+                    return Ok(None);
+                };
+                digest_from_sha256sums(&checksums, &filename)
+            },
             |req| maybe_add_github_auth(req, is_github, &EnvVars),
         )
         .await
         .with_context(|| format!("Failed to download Ruby {version} from {url}"))?;
-        let extracted = archive::extract_archive(download.path())
+        let extracted = download
+            .extract()
             .await
             .with_context(|| format!("Failed to extract Ruby {version}"))?;
         // rv-ruby tarballs contain: rv-ruby@{version}/{version}/bin/ruby
-        // After strip_component, `extracted` is the rv-ruby@{version}/ directory.
+        // After extraction, `extracted` is the rv-ruby@{version}/ directory.
         // Move the inner {version}/ directory to our target.
-        let inner = extracted.join(&version_str);
+        let inner = extracted.path().join(&version_str);
         if !inner.exists() {
             anyhow::bail!(
                 "Expected directory `{version_str}` inside rv-ruby archive, found: {:?}",
-                fs_err::read_dir(extracted)?
+                fs_err::read_dir(extracted.path())?
                     .flatten()
                     .map(|e| e.file_name())
                     .collect::<Vec<_>>()
@@ -372,42 +369,15 @@ impl RubyInstaller {
             fs_err::tokio::remove_dir_all(&target).await?;
         }
 
-        fs_err::tokio::rename(&inner, &target).await?;
+        crate::fs::rename_with_retry(&inner, &target).await?;
 
         RubyResult::from_managed_dir(&target, version.clone())
-    }
-
-    async fn fetch_checksum(
-        checksum_url: &str,
-        filename: &str,
-        is_github: bool,
-    ) -> Result<Option<Sha256Digest>> {
-        let req = REQWEST_CLIENT
-            .get(checksum_url)
-            .header("Accept", "application/octet-stream");
-        let req = maybe_add_github_auth(req, is_github, &EnvVars);
-
-        let response = req.send().await.with_context(|| {
-            format!("Failed to fetch rv-ruby checksum file from {checksum_url}")
-        })?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-
-        let checksums = response
-            .error_for_status()
-            .with_context(|| format!("Failed to fetch rv-ruby checksum file from {checksum_url}"))?
-            .text()
-            .await
-            .with_context(|| format!("Failed to read rv-ruby checksum file from {checksum_url}"))?;
-
-        digest_from_sha256sums(&checksums, filename)
     }
 
     /// Find Ruby in the system PATH
     async fn find_system_ruby(&self, request: &RubyRequest) -> Result<Option<RubyResult>> {
         // Try all rubies in PATH first
-        if let Ok(ruby_paths) = which::which_all("ruby") {
+        if let Ok(ruby_paths) = find_system_executables("ruby", &self.root) {
             for ruby_path in ruby_paths {
                 if let Some(result) = try_ruby_path(&ruby_path, request).await {
                     return Ok(Some(result));
@@ -440,7 +410,7 @@ async fn try_ruby_path(ruby_path: &Path, request: &RubyRequest) -> Option<RubyRe
 /// Search version manager directories for suitable Ruby installations
 #[cfg(not(target_os = "windows"))]
 async fn search_version_managers(request: &RubyRequest) -> Option<RubyResult> {
-    let home = EnvVars.var(EnvVars::HOME).ok()?;
+    let home = EnvVars::HOME.str().ok()?;
     let home_path = PathBuf::from(home);
 
     // Common version manager and Homebrew directories
@@ -512,8 +482,7 @@ async fn search_ruby_installations(dir: &Path, request: &RubyRequest) -> Option<
 /// returns `Some(Version(3.4.8))`. Returns `None` for non-matching platforms,
 /// non-semver versions (e.g. `0.49`), and pre-release versions.
 fn parse_version_from_asset(name: &str, platform_suffix: &str) -> Option<semver::Version> {
-    let name = name.strip_prefix("ruby-")?;
-    let version_str = name.strip_suffix(platform_suffix)?;
+    let version_str = name.strip_circumfix("ruby-", platform_suffix)?;
     let version = semver::Version::parse(version_str).ok()?;
     // Skip pre-release versions (e.g. 3.5.0-preview1) unless explicitly requested
     if !version.pre.is_empty() {
@@ -552,19 +521,24 @@ fn find_gem_for_ruby(ruby_path: &Path) -> Result<PathBuf> {
 
 /// Query the Ruby version.
 pub(crate) async fn query_ruby_version(ruby_path: &Path) -> Result<semver::Version> {
-    let script = "puts RUBY_VERSION";
-    let output = Cmd::new(ruby_path)
-        .arg("-e")
-        .arg(script)
-        .check(true)
-        .output()
-        .await?;
+    static VERSIONS: LazyLock<OnceMap<PathBuf, semver::Version, FxBuildHasher>> =
+        LazyLock::new(|| OnceMap::with_hasher(FxBuildHasher));
 
-    let version_str = str::from_utf8(&output.stdout)?.trim_ascii();
-    let version = semver::Version::parse(version_str)
-        .with_context(|| format!("Failed to parse Ruby version: {version_str}"))?;
+    let key = fs_err::canonicalize(ruby_path).unwrap_or_else(|_| ruby_path.to_path_buf());
+    VERSIONS
+        .try_compute(key, async || {
+            let output = Cmd::new(ruby_path)
+                .arg("-e")
+                .arg("puts RUBY_VERSION")
+                .check(true)
+                .output()
+                .await?;
 
-    Ok(version)
+            let version_str = str::from_utf8(&output.stdout)?.trim_ascii();
+            semver::Version::parse(version_str)
+                .with_context(|| format!("Failed to parse Ruby version: {version_str}"))
+        })
+        .await
 }
 
 #[cfg(test)]

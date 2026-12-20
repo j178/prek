@@ -5,18 +5,21 @@ use std::str::FromStr;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
-use itertools::Itertools;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use asyncband::once::OnceMap;
+use prek_consts::env_vars::EnvVars;
+use rustc_hash::FxBuildHasher;
 use serde::Deserialize;
 use target_lexicon::{Architecture, HOST, OperatingSystem};
 use tracing::{debug, trace, warn};
 
-use crate::archive;
-use crate::checksum::{Sha256Digest, digest_from_sha256sums};
+use crate::checksum::{Sha256Digest, digest_from_sha256sums, fetch_checksum};
 use crate::fs::LockedFile;
-use crate::http::{REQWEST_CLIENT, download_artifact};
+use crate::http::{download_artifact, reqwest_client};
 use crate::languages::deno::DenoRequest;
 use crate::languages::deno::version::DenoVersion;
+use crate::languages::version::{
+    ToolchainPolicy, ToolchainSource, find_system_executables, installed_version_dirs,
+};
 use crate::process::Cmd;
 use crate::store::Store;
 
@@ -35,7 +38,7 @@ impl Display for DenoResult {
 
 /// Override the Deno binary name for testing.
 static DENO_BINARY_NAME: LazyLock<String> = LazyLock::new(|| {
-    if let Ok(name) = EnvVars.var(EnvVars::PREK_INTERNAL__DENO_BINARY_NAME) {
+    if let Ok(name) = EnvVars::PREK_INTERNAL__DENO_BINARY_NAME.str() {
         name
     } else {
         "deno".to_string()
@@ -49,24 +52,30 @@ impl DenoResult {
     }
 
     pub(crate) async fn from_executable(deno: PathBuf) -> Result<Self> {
-        let output = Cmd::new(&deno)
-            .env(EnvVars::DENO_NO_UPDATE_CHECK, "1")
-            .arg("--version")
-            .check(true)
-            .output()
-            .await?;
-        // Output format: "deno 2.1.0 (release, x86_64-unknown-linux-gnu)\n..."
-        let output_str = String::from_utf8_lossy(&output.stdout);
-        let version_str = output_str
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("deno "))
-            .and_then(|rest| rest.split_whitespace().next())
-            .context("Failed to parse deno version output")?;
+        static VERSIONS: LazyLock<OnceMap<PathBuf, DenoVersion, FxBuildHasher>> =
+            LazyLock::new(|| OnceMap::with_hasher(FxBuildHasher));
 
-        let version = version_str
-            .parse()
-            .context("Failed to parse deno version")?;
+        let key = fs_err::canonicalize(&deno).unwrap_or_else(|_| deno.clone());
+        let version = VERSIONS
+            .try_compute(key, async || {
+                let output = Cmd::new(&deno)
+                    .env(EnvVars::DENO_NO_UPDATE_CHECK, "1")
+                    .arg("--version")
+                    .check(true)
+                    .output()
+                    .await?;
+                // Output format: "deno 2.1.0 (release, x86_64-unknown-linux-gnu)\n..."
+                let output_str = str::from_utf8(&output.stdout)?;
+                let version_str = output_str
+                    .lines()
+                    .next()
+                    .and_then(|line| line.strip_prefix("deno "))
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .context("Failed to parse deno version output")?;
+
+                version_str.parse().context("Failed to parse deno version")
+            })
+            .await?;
 
         Ok(Self { deno, version })
     }
@@ -94,25 +103,25 @@ impl DenoInstaller {
         &self,
         store: &Store,
         request: &DenoRequest,
-        allows_download: bool,
+        policy: ToolchainPolicy,
     ) -> Result<DenoResult> {
         fs_err::tokio::create_dir_all(&self.root).await?;
 
         let _lock = LockedFile::acquire(self.root.join(".lock"), "deno").await?;
 
-        if let Ok(deno_result) = self.find_installed(request) {
-            trace!(%deno_result, "Found installed deno");
-            return Ok(deno_result);
+        for &source in policy.search_order() {
+            let result = match source {
+                ToolchainSource::Managed => self.find_installed(request).ok(),
+                ToolchainSource::System => self.find_system_deno(request).await?,
+            };
+            if let Some(result) = result {
+                trace!(%result, ?source, "Found deno");
+                return Ok(result);
+            }
         }
 
-        // Find all deno executables in PATH and check their versions
-        if let Some(deno_result) = self.find_system_deno(request).await? {
-            trace!(%deno_result, "Using system deno");
-            return Ok(deno_result);
-        }
-
-        if !allows_download {
-            anyhow::bail!("No suitable system Deno version found and downloads are disabled");
+        if !policy.allows_download() {
+            anyhow::bail!("No suitable Deno version found for toolchain policy: {policy}");
         }
 
         let resolved_version = self.resolve_version(request).await?;
@@ -123,34 +132,10 @@ impl DenoInstaller {
 
     /// Get the installed version of Deno.
     fn find_installed(&self, req: &DenoRequest) -> Result<DenoResult> {
-        let mut installed = fs_err::read_dir(&self.root)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| match entry {
-                Ok(entry) => Some(entry),
-                Err(err) => {
-                    warn!(?err, "Failed to read entry");
-                    None
-                }
-            })
-            .filter(|entry| entry.file_type().is_ok_and(|f| f.is_dir()))
-            .filter_map(|entry| {
-                let dir_name = entry.file_name();
-                let version = DenoVersion::from_str(&dir_name.to_string_lossy()).ok()?;
-                Some((version, entry.path()))
-            })
-            .sorted_unstable_by(|(a, _), (b, _)| a.cmp(b))
-            .rev();
-
-        installed
-            .find_map(|(v, path)| {
-                if req.matches(&v, Some(&path)) {
-                    Some(DenoResult::from_dir(&path, v))
-                } else {
-                    None
-                }
-            })
+        installed_version_dirs::<DenoVersion>(&self.root)
+            .filter(|(version, path)| req.matches(version, Some(path)))
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(version, path)| DenoResult::from_dir(&path, version))
             .context("No installed deno version matches the request")
     }
 
@@ -178,7 +163,7 @@ impl DenoInstaller {
         }
 
         let url = "https://deno.com/versions.json";
-        let response: VersionsResponse = REQWEST_CLIENT.get(url).send().await?.json().await?;
+        let response: VersionsResponse = reqwest_client()?.get(url).send().await?.json().await?;
 
         // Versions are already sorted in descending order (newest first)
         let versions: Vec<DenoVersion> = response
@@ -215,34 +200,19 @@ impl DenoInstaller {
         let target = self.root.join(version.to_string());
 
         let download = download_artifact(&url, &filename, store, async || {
-            Self::fetch_checksum(&checksum_url, &filename).await
+            let Some(checksums) = fetch_checksum(&checksum_url).await? else {
+                return Ok(None);
+            };
+            digest_from_deno_checksum(&checksums, &filename)
         })
         .await
         .context("Failed to download deno")?;
-        let extracted = archive::extract_archive(download.path())
-            .await
-            .context("Failed to extract deno")?;
-        Self::install_extracted(&target, &extracted).await?;
+
+        let extracted = download.extract().await.context("Failed to extract deno")?;
+
+        Self::install_extracted(&target, extracted.path()).await?;
 
         Ok(DenoResult::from_dir(&target, version.clone()))
-    }
-
-    async fn fetch_checksum(checksum_url: &str, filename: &str) -> Result<Option<Sha256Digest>> {
-        let response = REQWEST_CLIENT
-            .get(checksum_url)
-            .send()
-            .await
-            .with_context(|| format!("Failed to fetch Deno checksum from {checksum_url}"))?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-
-        let checksums = response
-            .error_for_status()
-            .with_context(|| format!("Failed to fetch Deno checksum from {checksum_url}"))?
-            .text()
-            .await?;
-        digest_from_deno_checksum(&checksums, filename)
     }
 
     async fn install_extracted(target: &Path, extracted: &Path) -> Result<()> {
@@ -252,7 +222,7 @@ impl DenoInstaller {
         }
 
         // Deno ZIP contains just the binary at the root level.
-        // After strip_component, `extracted` may be the binary itself (if singular)
+        // After extraction, `extracted` may be the binary itself (if singular)
         // or a directory containing the binary.
         let extracted_binary = if extracted.is_file() {
             extracted.to_path_buf()
@@ -265,7 +235,7 @@ impl DenoInstaller {
 
         let target_binary = target_bin_dir.join("deno").with_extension(EXE_EXTENSION);
         debug!(?extracted_binary, target = %target_binary.display(), "Moving deno to target");
-        fs_err::tokio::rename(&extracted_binary, &target_binary).await?;
+        crate::fs::rename_with_retry(&extracted_binary, &target_binary).await?;
 
         #[cfg(unix)]
         {
@@ -280,7 +250,7 @@ impl DenoInstaller {
 
     /// Find a suitable system Deno installation that matches the request.
     async fn find_system_deno(&self, deno_request: &DenoRequest) -> Result<Option<DenoResult>> {
-        let deno_paths = match which::which_all(&*DENO_BINARY_NAME) {
+        let deno_paths = match find_system_executables(&*DENO_BINARY_NAME, &self.root) {
             Ok(paths) => paths,
             Err(e) => {
                 debug!("No deno executables found in PATH: {}", e);

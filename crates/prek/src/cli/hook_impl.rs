@@ -7,14 +7,13 @@ use std::process::Stdio;
 use anstream::eprintln;
 use anyhow::Result;
 use itertools::Itertools;
-use owo_colors::OwoColorize;
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
+use owo_colors::{OwoColorize, Style};
+use prek_consts::env_vars::EnvVars;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::cli::{self, ExitStatus, RunOptions, flag};
-use crate::config::HookType;
+use crate::cli::{self, ExitStatus, RunArgs, RunOptions};
+use crate::config::{HookType, has_project_config};
 use crate::fs::CWD;
-use crate::git::GIT_ROOT;
 use crate::languages::resolve_command;
 use crate::printer::Printer;
 use crate::process::Cmd;
@@ -30,11 +29,17 @@ pub(crate) async fn hook_impl(
     skips: Vec<String>,
     hook_type: HookType,
     hook_dir: Option<PathBuf>,
+    from_global: bool,
     skip_on_missing_config: bool,
     script_version: Option<usize>,
     args: Vec<OsString>,
     printer: Printer,
 ) -> Result<ExitStatus> {
+    // Global hooks also fire in bare repositories, where there are no files to
+    // check. In a checkout, Git runs any existing shim after configured hooks.
+    if from_global && (!git::has_worktree().await? || cli::install::has_active_shim(hook_type)?) {
+        return Ok(ExitStatus::Success);
+    }
     let stdin = read_hook_stdin(hook_type).await?;
     let legacy_code = run_legacy(hook_type, hook_dir.as_deref(), &args, &stdin).await?;
 
@@ -42,23 +47,37 @@ pub(crate) async fn hook_impl(
         && script_version != cli::install::CUR_SCRIPT_VERSION
     {
         warn_user!(
-            "The installed Git shim `{hook_type}` is outdated (version: {script_version}, expected: {}). Please reinstall the Git shims with `prek install`.",
+            "The installed Git shim `{hook_type}` is outdated (version: {script_version}, expected: {}). Reinstall it with `prek install --scope repo --hook-type {hook_type}`.",
             cli::install::CUR_SCRIPT_VERSION
         );
     }
 
-    let allow_missing_config =
-        skip_on_missing_config || EnvVars.is_set(EnvVars::PREK_ALLOW_NO_CONFIG);
-    let warn_for_no_config = || {
+    let allow_missing_config = skip_on_missing_config
+        || (from_global && config.is_none())
+        || EnvVars::PREK_ALLOW_NO_CONFIG.is_set();
+    let show_missing_config_hints = || {
+        let hint = Style::new().yellow().bold().style("hint:");
         eprintln!(
-            "- To temporarily silence this, run `{}`",
+            "{hint} To retry without a configuration, run `{}`.",
             format!("{}=1 git ...", EnvVars::PREK_ALLOW_NO_CONFIG).cyan()
         );
         eprintln!(
-            "- To permanently silence this, install hooks with the `{}` flag",
+            "{hint} Reinstall the hook with `{}` to skip prek whenever the configuration is missing.",
             "--allow-missing-config".cyan()
         );
-        eprintln!("- To uninstall hooks, run `{}`", "prek uninstall".cyan());
+        if from_global || hook_dir.is_some() {
+            let scope = if from_global { "global" } else { "repo" };
+            eprintln!(
+                "{hint} Uninstall this hook with `{}`.",
+                format!("prek uninstall --scope {scope} --hook-type {hook_type}").cyan()
+            );
+        } else {
+            eprintln!(
+                "{hint} Uninstall a repository hook with `{}` or a worktree hook with `{}`.",
+                format!("prek uninstall --scope repo --hook-type {hook_type}").cyan(),
+                format!("prek uninstall --scope worktree --hook-type {hook_type}").cyan()
+            );
+        }
     };
 
     // Check if there is config file
@@ -68,14 +87,17 @@ pub(crate) async fn hook_impl(
                 Ok(legacy_code.into())
             } else {
                 eprintln!(
-                    "{}: config file not found: `{}`",
+                    "{}: config file not found: `{}`\n",
                     "error".red().bold(),
                     config.display().cyan()
                 );
-                warn_for_no_config();
+                show_missing_config_hints();
 
                 Ok(ExitStatus::Failure)
             };
+        }
+        if allow_missing_config && !has_project_config(config)? {
+            return Ok(legacy_code.into());
         }
         writeln!(printer.stdout(), "Using config file: {}", config.display())?;
     } else {
@@ -86,13 +108,13 @@ pub(crate) async fn hook_impl(
                     Ok(legacy_code.into())
                 } else {
                     eprintln!("{}: {e}", "error".red().bold());
-                    warn_for_no_config();
+                    show_missing_config_hints();
 
                     Ok(ExitStatus::Failure)
                 };
             }
             Ok(project) => {
-                if project.path() != GIT_ROOT.as_ref()? {
+                if project.path() != git::root()? {
                     writeln!(
                         printer.stdout(),
                         "Running in workspace: `{}`",
@@ -115,29 +137,22 @@ pub(crate) async fn hook_impl(
         );
     }
 
-    let Some(run_args) = to_run_args(hook_type, &args, &stdin).await? else {
+    let Some(mut run_args) = hook_run_options(hook_type, &args, &stdin).await? else {
         return Ok(legacy_code.into());
     };
+    run_args.includes = includes;
+    run_args.skips = skips;
 
     let status = cli::run(
         store,
         config,
-        includes,
-        skips,
-        vec![],
-        vec![],
-        Some(hook_type.into()),
-        run_args.from_ref,
-        run_args.to_ref,
-        run_args.all_files,
-        vec![],
-        vec![],
+        RunArgs {
+            options: run_args,
+            stage: Some(hook_type.into()),
+            ..RunArgs::default()
+        },
+        cli::RunOrigin::GitHook,
         false,
-        false,
-        flag(run_args.fail_fast, run_args.no_fail_fast),
-        false,
-        false,
-        run_args.extra,
         false,
         printer,
     )
@@ -182,10 +197,10 @@ async fn run_legacy(
     args: &[OsString],
     stdin: &[u8],
 ) -> Result<u8> {
-    if EnvVars.is_set(EnvVars::PREK_RUNNING_LEGACY) {
+    if EnvVars::PREK_RUNNING_LEGACY.is_set() {
         anyhow::bail!(
             "prek's Git shim is installed in migration mode\n\
-            run `prek install -f --hook-type {hook_type}` to reinstall the shim"
+            run `prek install --scope repo --force --hook-type {hook_type}` to reinstall the shim"
         );
     }
 
@@ -218,7 +233,7 @@ async fn run_legacy(
         return Ok(0);
     }
 
-    let entry = resolve_command(vec![legacy_hook.into_os_string()], None);
+    let entry = resolve_command(vec![legacy_hook.into_os_string()], None, &CWD);
     let mut cmd = Cmd::new(&entry[0]);
     cmd.check(false).args(&entry[1..]).args(args);
     cmd.env(EnvVars::PREK_RUNNING_LEGACY, "1");
@@ -228,9 +243,12 @@ async fn run_legacy(
     } else {
         cmd.stdin(Stdio::piped());
         let mut child = cmd.spawn()?;
-        if let Some(mut child_stdin) = child.stdin.take() {
-            child_stdin.write_all(stdin).await?;
-        }
+        child
+            .stdin
+            .take()
+            .expect("stdin was configured as piped")
+            .write_all(stdin)
+            .await?;
         child.wait().await?
     };
 
@@ -240,7 +258,7 @@ async fn run_legacy(
         .unwrap_or(1))
 }
 
-async fn to_run_args(
+async fn hook_run_options(
     hook_type: HookType,
     args: &[OsString],
     stdin: &[u8],
@@ -249,20 +267,22 @@ async fn to_run_args(
 
     match hook_type {
         HookType::PrePush => {
-            // https://git-scm.com/docs/githooks#_pre_push
-            run_args.extra.remote_name = Some(args[0].to_string_lossy().into_owned());
-            run_args.extra.remote_url = Some(args[1].to_string_lossy().into_owned());
+            let remote_name = args[0].to_string_lossy();
+            let remote_url = args[1].to_string_lossy();
+            let buffer = String::from_utf8_lossy(stdin);
 
-            if let Some(push_info) = parse_pre_push_info(&args[0].to_string_lossy(), stdin).await? {
-                run_args.from_ref = push_info.from_ref;
-                run_args.to_ref = push_info.to_ref;
-                run_args.all_files = push_info.all_files;
-                run_args.extra.remote_branch = push_info.remote_branch;
-                run_args.extra.local_branch = push_info.local_branch;
-            } else {
-                // Nothing to push
-                return Ok(None);
+            // Deliberately use only the first ref with commits to check, matching pre-commit.
+            // Hooks read the current working tree, so running them for each ref would
+            // reuse the same files rather than check each ref's contents.
+            // https://github.com/pre-commit/pre-commit/issues/1908#issuecomment-860720922
+            for push in parse_pre_push_info(&buffer) {
+                if let Some(run_args) =
+                    pre_push_run_options(&remote_name, &remote_url, push).await?
+                {
+                    return Ok(Some(run_args));
+                }
             }
+            return Ok(None);
         }
         HookType::CommitMsg => {
             run_args.extra.commit_msg_filename = Some(args[0].to_string_lossy().into_owned());
@@ -278,11 +298,13 @@ async fn to_run_args(
             }
         }
         HookType::PostCheckout => {
-            run_args.from_ref = Some(args[0].to_string_lossy().into_owned());
-            run_args.to_ref = Some(args[1].to_string_lossy().into_owned());
+            run_args.file_selection.from_ref = Some(args[0].to_string_lossy().into_owned());
+            run_args.file_selection.to_ref = Some(args[1].to_string_lossy().into_owned());
             run_args.extra.checkout_type = Some(args[2].to_string_lossy().into_owned());
         }
-        HookType::PostMerge => run_args.extra.is_squash_merge = args[0] == "1",
+        HookType::PostMerge => {
+            run_args.extra.is_squash_merge = Some(args[0].to_string_lossy().into_owned());
+        }
         HookType::PostRewrite => {
             run_args.extra.rewrite_command = Some(args[0].to_string_lossy().into_owned());
         }
@@ -298,97 +320,78 @@ async fn to_run_args(
     Ok(Some(run_args))
 }
 
-#[derive(Debug)]
-struct PushInfo {
-    from_ref: Option<String>,
-    to_ref: Option<String>,
-    all_files: bool,
-    remote_branch: Option<String>,
-    local_branch: Option<String>,
+struct PushInfo<'a> {
+    local_ref: &'a str,
+    local_sha: &'a str,
+    remote_ref: &'a str,
+    remote_sha: &'a str,
 }
 
-async fn parse_pre_push_info(remote_name: &str, stdin: &[u8]) -> Result<Option<PushInfo>> {
-    let buffer = String::from_utf8_lossy(stdin);
+/// Parse all well-formed ref updates in Git's pre-push input order.
+// https://git-scm.com/docs/githooks#_pre_push
+fn parse_pre_push_info(stdin: &str) -> impl Iterator<Item = PushInfo<'_>> {
+    stdin.lines().filter_map(|line| {
+        let (remote_sha, remote_ref, local_sha, local_ref) =
+            line.rsplitn(4, ' ').collect_tuple()?;
+        Some(PushInfo {
+            local_ref,
+            local_sha,
+            remote_ref,
+            remote_sha,
+        })
+    })
+}
 
-    for line in buffer.lines() {
-        let parts: Vec<&str> = line.rsplitn(4, ' ').collect();
-        if parts.len() != 4 {
-            // Ignore malformed lines from stdin; a later valid line may still describe a push.
-            continue;
-        }
+async fn pre_push_run_options(
+    remote_name: &str,
+    remote_url: &str,
+    push: PushInfo<'_>,
+) -> Result<Option<RunOptions>> {
+    let PushInfo {
+        local_ref,
+        local_sha,
+        remote_ref,
+        remote_sha,
+    } = push;
 
-        let local_branch = parts[3];
-        let local_sha = parts[2];
-        let remote_branch = parts[1];
-        let remote_sha = parts[0];
-
-        // A zero local SHA means this push deletes the remote ref. There is no local
-        // target commit to diff, so it contributes no files to check.
-        if local_sha.bytes().all(|b| b == b'0') {
-            continue;
-        }
-
-        if !remote_sha.bytes().all(|b| b == b'0') && git::rev_exists(remote_sha).await? {
-            if git::is_ancestor(remote_sha, local_sha).await? {
-                // Normal update to an existing remote ref: the previous remote tip is
-                // an ancestor of the new local tip, so diff exactly the newly pushed range.
-                return Ok(Some(PushInfo {
-                    from_ref: Some(remote_sha.to_string()),
-                    to_ref: Some(local_sha.to_string()),
-                    all_files: false,
-                    remote_branch: Some(remote_branch.to_string()),
-                    local_branch: Some(local_branch.to_string()),
-                }));
-            }
-
-            // The old remote tip exists locally but is not in the new local history,
-            // which is the usual rebase/force-push shape. Do not diff against it:
-            // fall through to the new-branch logic below to derive a PR-like base.
-        }
-
-        // New remote ref, missing old remote object, or rebased force-push: find the
-        // commits reachable from the local tip that this remote cannot already reach.
-        let ancestors = git::get_ancestors_not_in_remote(local_sha, remote_name).await?;
-        if ancestors.is_empty() {
-            // The local tip is already reachable from the remote, so this line does
-            // not introduce files that need pre-push checks.
-            continue;
-        }
-
-        let first_ancestor = &ancestors[0];
-        let roots = git::get_root_commits(local_sha).await?;
-
-        if roots.contains(first_ancestor) {
-            // The first commit being pushed is a root commit. There is no parent to
-            // use as from_ref, so run hooks over the full tracked tree.
-            return Ok(Some(PushInfo {
-                from_ref: None,
-                to_ref: Some(local_sha.to_string()),
-                all_files: true,
-                remote_branch: Some(remote_branch.to_string()),
-                local_branch: Some(local_branch.to_string()),
-            }));
-        }
-
-        // Use the parent of the first remote-unknown commit as the diff base. For
-        // rebased force-pushes, this usually resolves to the updated default branch
-        // base, matching the files a pull request would show.
-        if let Some(source) = git::get_parent_commit(first_ancestor).await? {
-            return Ok(Some(PushInfo {
-                from_ref: Some(source),
-                to_ref: Some(local_sha.to_string()),
-                all_files: false,
-                remote_branch: Some(remote_branch.to_string()),
-                local_branch: Some(local_branch.to_string()),
-            }));
-        }
-
-        // A non-root commit should have a parent. If Git cannot provide one, ignore
-        // this line and allow any later pushed ref line to determine the hook range.
+    // A zero local SHA means this push deletes the remote ref. There is no local
+    // target commit to diff, so it contributes no files to check.
+    if local_sha.bytes().all(|b| b == b'0') {
+        return Ok(None);
     }
 
-    // Nothing to push
-    Ok(None)
+    let from_ref = if !remote_sha.bytes().all(|b| b == b'0')
+        && git::rev_exists(remote_sha).await?
+        && git::is_ancestor(remote_sha, local_sha).await?
+    {
+        Some(remote_sha.to_string())
+    } else {
+        // Exclude commits already on the remote, including upstream changes in a rebased branch.
+        let output = git::git_cmd()?
+            .args(["rev-list", "--topo-order", "--parents", local_sha, "--not"])
+            .arg(format!("--remotes={remote_name}"))
+            .output()
+            .await?;
+
+        // Git lists children before parents. The last outgoing commit's first parent
+        // is the diff base. A root has no parent, so the hook checks the full tree.
+        let commits = str::from_utf8(&output.stdout)?;
+        let Some(oldest_outgoing) = commits.lines().next_back() else {
+            return Ok(None);
+        };
+        let first_parent = oldest_outgoing.split_ascii_whitespace().nth(1);
+        first_parent.map(str::to_owned)
+    };
+
+    let mut run_args = RunOptions::default();
+    run_args.file_selection.all_files = from_ref.is_none();
+    run_args.file_selection.from_ref = from_ref;
+    run_args.file_selection.to_ref = Some(local_sha.to_string());
+    run_args.extra.remote_branch = Some(remote_ref.to_string());
+    run_args.extra.local_branch = Some(local_ref.to_string());
+    run_args.extra.remote_name = Some(remote_name.to_string());
+    run_args.extra.remote_url = Some(remote_url.to_string());
+    Ok(Some(run_args))
 }
 
 fn format_expected_args(range: RangeInclusive<usize>) -> String {

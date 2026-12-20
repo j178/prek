@@ -1,15 +1,15 @@
 use std::borrow::Cow;
 use std::fmt::Display;
+use std::fs::DirEntry;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use anyhow::Result;
-use ignore::WalkState;
-use itertools::zip_eq;
 use owo_colors::OwoColorize;
 use prek_consts::CONFIG_FILENAMES;
+use prek_ignore::WalkState;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -17,11 +17,10 @@ use tracing::{debug, error, instrument, trace};
 
 use crate::cli::run::{ConfiguredHook, GroupFilters, Selectors};
 use crate::config::{self, Config, read_config};
-use crate::fs::Simplified;
-use crate::git::GIT_ROOT;
+use crate::fs::{PathClean, Simplified};
 use crate::hook::HookSpec;
-use crate::hook::{self, Hook, HookBuilder, Repo};
-use crate::store::{CacheBucket, Store};
+use crate::hook::{self, Hook, Repo};
+use crate::store::{CacheBucket, Store, StoreWriteGuard};
 use crate::{git, store, warn_user};
 
 #[derive(Error, Debug)]
@@ -36,12 +35,14 @@ pub(crate) enum Error {
     Git(#[from] anyhow::Error),
 
     #[error(
-        "No `prek.toml` or `.pre-commit-config.yaml` found in the current directory or parent directories.\n\n{} If you just added one, rerun your command with the `--refresh` flag to rescan the workspace.",
+        "No prek configuration found in the current directory or parent directories.\n\n{} If you just added a configuration, rerun your command with the `--refresh` flag to rescan the workspace.",
         "hint:".yellow().bold(),
     )]
     MissingConfigFile,
 
-    #[error("Hook `{hook}` not present in repo `{repo}`")]
+    #[error(
+        "Hook `{hook}` was not found in repository `{repo}`. Check the hook ID or choose a `rev` that includes it"
+    )]
     HookNotFound { hook: String, repo: String },
 
     #[error(transparent)]
@@ -104,105 +105,128 @@ impl<'a> HookInitFilters<'a> {
     }
 }
 
-/// Plan per-config-entry initialization while collecting each kept remote key once for cloning.
-fn plan_project_repo_init<'a>(
-    project: &'a Project,
-    filters: HookInitFilters<'_>,
-    remote_keys_to_clone: &mut FxHashSet<config::RemoteRepoKey<'a>>,
-    remote_configs: &mut Vec<&'a config::RemoteRepo>,
-) -> Vec<bool> {
-    let mut repo_entries_to_init = Vec::with_capacity(project.config.repos.len());
+/// Repository entries to initialize for one project, in configuration order.
+struct ProjectInitPlan<'a> {
+    project: &'a Arc<Project>,
+    repo_configs: Vec<&'a config::Repo>,
+}
 
-    for repo in &project.config.repos {
-        match repo {
-            config::Repo::Remote(repo) => {
-                let keep = filters.keeps_remote_repo(project, repo);
-                repo_entries_to_init.push(keep);
-
-                if keep && remote_keys_to_clone.insert(repo.key()) {
-                    remote_configs.push(repo);
-                }
+impl<'a> ProjectInitPlan<'a> {
+    fn new(project: &'a Arc<Project>, filters: HookInitFilters<'_>) -> Self {
+        let mut repo_configs = Vec::with_capacity(project.config.repos.len());
+        for repo in &project.config.repos {
+            if let config::Repo::Remote(remote) = repo
+                && !filters.keeps_remote_repo(project, remote)
+            {
+                continue;
             }
-            config::Repo::Local(_) | config::Repo::Meta(_) | config::Repo::Builtin(_) => {
-                repo_entries_to_init.push(true);
-            }
+            repo_configs.push(repo);
+        }
+        Self {
+            project,
+            repo_configs,
         }
     }
 
-    repo_entries_to_init
-}
-
-fn build_project_repo_slots(
-    project: &Project,
-    repo_entries_to_init: Vec<bool>,
-    remote_repos: &FxHashMap<config::RemoteRepoKey<'_>, Arc<Repo>>,
-) -> ProjectRepoSlots {
-    let mut repos = Vec::with_capacity(project.config.repos.len());
-
-    for (repo, keep) in zip_eq(&project.config.repos, repo_entries_to_init) {
-        match repo {
-            config::Repo::Remote(repo) => {
-                if !keep {
-                    repos.push(None);
-                    continue;
-                }
-                let key = repo.key();
-                let repo = remote_repos.get(&key).expect("repo not found");
-                repos.push(Some(repo.clone()));
-            }
-            config::Repo::Local(repo) => {
-                let repo = Repo::local(repo.hooks.clone());
-                repos.push(Some(Arc::new(repo)));
-            }
-            config::Repo::Meta(repo) => {
-                let repo = Repo::meta(repo.hooks.clone());
-                repos.push(Some(Arc::new(repo)));
-            }
-            config::Repo::Builtin(repo) => {
-                let repo = Repo::builtin(repo.hooks.clone());
-                repos.push(Some(Arc::new(repo)));
-            }
-        }
-    }
-
-    ProjectRepoSlots { repos }
-}
-
-async fn init_remote_repos<'a>(
-    store: &Store,
-    remote_configs: Vec<&'a config::RemoteRepo>,
-    reporter: Option<&dyn HookInitReporter>,
-) -> Result<FxHashMap<config::RemoteRepoKey<'a>, Arc<Repo>>, Error> {
-    let cloned_repos = store.clone_repos(remote_configs, reporter).await?;
-
-    cloned_repos
-        .into_iter()
-        .map(|(key, path)| {
-            let repo = Arc::new(Repo::remote(
-                key.source().to_string(),
-                key.rev().to_string(),
-                path,
-            )?);
-            Ok((key, repo))
+    fn remote_repos(&self) -> impl Iterator<Item = &'a config::RemoteRepo> + '_ {
+        self.repo_configs.iter().filter_map(|repo| match repo {
+            config::Repo::Remote(remote) => Some(remote),
+            _ => None,
         })
-        .collect()
-}
-
-/// Initialized repo slots aligned with the configured repo entries in a project.
-///
-/// A `None` slot means the corresponding remote repo entry was fully excluded by
-/// filters known before cloning, so hook construction should skip that entry.
-struct ProjectRepoSlots {
-    repos: Vec<Option<Arc<Repo>>>,
-}
-
-impl IntoIterator for ProjectRepoSlots {
-    type Item = Option<Arc<Repo>>;
-    type IntoIter = std::vec::IntoIter<Self::Item>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.repos.into_iter()
     }
+
+    fn resolve_hooks(
+        &self,
+        remotes: &FxHashMap<config::RemoteRepoKey<'_>, Arc<Repo>>,
+        mut on_hook: impl FnMut(Hook),
+    ) -> Result<(), Error> {
+        let mut idx = 0;
+        let mut build = |repo: &Arc<Repo>, spec: HookSpec| {
+            let hook = Hook::from_spec(Arc::clone(self.project), Arc::clone(repo), spec, idx)?;
+            on_hook(hook);
+            idx += 1;
+            Ok::<_, Error>(())
+        };
+
+        for &config in &self.repo_configs {
+            match config {
+                config::Repo::Remote(config) => {
+                    let Some(repo) = remotes.get(&config.key()) else {
+                        debug!(repo = %config, "Skipping uncached repository");
+                        continue;
+                    };
+                    for hook in &config.hooks {
+                        let Some(spec) = repo.hook_spec(hook) else {
+                            return Err(Error::HookNotFound {
+                                hook: hook.id.clone(),
+                                repo: repo.to_string(),
+                            });
+                        };
+                        build(repo, spec)?;
+                    }
+                }
+                config::Repo::Local(config) => {
+                    let repo = Arc::new(Repo::Local);
+                    for hook in &config.hooks {
+                        build(&repo, hook.clone().into())?;
+                    }
+                }
+                config::Repo::Meta(config) => {
+                    let repo = Arc::new(Repo::Meta);
+                    for hook in &config.hooks {
+                        build(&repo, hook.clone().into())?;
+                    }
+                }
+                config::Repo::Builtin(config) => {
+                    let repo = Arc::new(Repo::Builtin);
+                    for hook in &config.hooks {
+                        build(&repo, hook.clone().into())?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Visit the effective hooks in configuration order using the available checkouts.
+fn resolve_project_hooks<'a>(
+    plans: impl IntoIterator<Item = ProjectInitPlan<'a>>,
+    checkouts: FxHashMap<config::RemoteRepoKey<'_>, PathBuf>,
+    mut on_hook: impl FnMut(Hook),
+) -> Result<(), Error> {
+    let mut remotes = FxHashMap::default();
+    for (key, path) in checkouts {
+        remotes.insert(key, Arc::new(Repo::remote(key, path)?));
+    }
+    for plan in plans {
+        plan.resolve_hooks(&remotes, &mut on_hook)?;
+    }
+    Ok(())
+}
+
+async fn init_project_hooks(
+    projects: &[Arc<Project>],
+    store: &StoreWriteGuard<'_>,
+    filters: HookInitFilters<'_>,
+    reporter: Option<&dyn HookInitReporter>,
+) -> Result<Vec<Hook>, Error> {
+    let plans: Vec<_> = projects
+        .iter()
+        .map(|project| ProjectInitPlan::new(project, filters))
+        .collect();
+    let requested = plans.iter().flat_map(ProjectInitPlan::remote_repos);
+    let checkouts = store.clone_repos(requested, reporter).await?;
+
+    let mut hooks = Vec::new();
+    resolve_project_hooks(plans, checkouts, |hook| hooks.push(hook))?;
+    for hook in &mut hooks {
+        hook.load_metadata().await;
+    }
+    if let Some(reporter) = reporter {
+        reporter.on_complete();
+    }
+    Ok(hooks)
 }
 
 pub(crate) struct Project {
@@ -263,6 +287,7 @@ impl Project {
             "Loading project configuration"
         );
 
+        let config_path = std::path::absolute(config_path).map_err(config::Error::from)?;
         let config = read_config(&config_path)?;
 
         let config_dir = config_path
@@ -274,36 +299,79 @@ impl Project {
         Ok(Self {
             root,
             config,
-            config_path: config_path.into_owned(),
+            config_path,
             idx: 0,
             relative_path: PathBuf::new(),
         })
     }
 
-    fn find_config(path: &Path) -> Option<PathBuf> {
-        for name in CONFIG_FILENAMES {
-            let file = path.join(name);
-            if file.is_file() {
-                return Some(file);
-            }
-        }
-        None
+    pub(crate) fn find_config(path: &Path) -> Option<PathBuf> {
+        Self::find_configs(path, None).next().map(|(_, path)| path)
     }
 
-    fn find_all_configs(path: &Path) -> Vec<(&'static str, PathBuf)> {
-        let mut configs = Vec::new();
-        for &name in CONFIG_FILENAMES {
-            let file = path.join(name);
-            if file.is_file() {
-                configs.push((name, file));
+    fn find_configs<'a>(
+        path: &'a Path,
+        entries: Option<&[DirEntry]>,
+    ) -> impl Iterator<Item = (&'static str, PathBuf)> + 'a {
+        #[derive(Clone, Copy)]
+        enum Candidate {
+            Absent,
+            File,
+            Probe,
+        }
+
+        let mut candidates = [Candidate::Probe; CONFIG_FILENAMES.len()];
+        if let Some(entries) = entries {
+            candidates.fill(Candidate::Absent);
+            for entry in entries {
+                let name = entry.file_name();
+                let name = name.as_encoded_bytes();
+                for (&config, candidate) in CONFIG_FILENAMES.iter().zip(&mut candidates) {
+                    if !name.eq_ignore_ascii_case(config.as_bytes()) {
+                        continue;
+                    }
+                    if name == config.as_bytes() {
+                        *candidate = match entry.file_type() {
+                            Ok(file_type) if file_type.is_file() => Candidate::File,
+                            Ok(file_type) if !file_type.is_symlink() => Candidate::Absent,
+                            _ => Candidate::Probe,
+                        };
+                    } else if matches!(candidate, Candidate::Absent) {
+                        // Let the filesystem decide whether differently cased names match.
+                        *candidate = Candidate::Probe;
+                    }
+                }
             }
         }
-        configs
+
+        CONFIG_FILENAMES
+            .iter()
+            .zip(candidates)
+            .filter_map(move |(&name, candidate)| {
+                if matches!(candidate, Candidate::Absent) {
+                    return None;
+                }
+                let file = path.join(name);
+                if (matches!(candidate, Candidate::File) || file.is_file())
+                    && config::has_project_config(&file).unwrap_or(false)
+                {
+                    Some((name, file))
+                } else {
+                    None
+                }
+            })
     }
 
     /// Find the configuration file in the given path.
     pub(crate) fn from_directory(path: &Path) -> Result<Self, Error> {
-        let present = Self::find_all_configs(path);
+        Self::from_directory_with_entries(path, None)
+    }
+
+    fn from_directory_with_entries(
+        path: &Path,
+        entries: Option<&[DirEntry]>,
+    ) -> Result<Self, Error> {
+        let present = Self::find_configs(path, entries).collect::<Vec<_>>();
 
         let Some((_, selected)) = present.first() else {
             return Err(Error::MissingConfigFile);
@@ -327,10 +395,10 @@ impl Project {
 
     /// Discover a project from the give path or search from the given path to the git root.
     pub(crate) fn discover(config_file: Option<&Path>, dir: &Path) -> Result<Project, Error> {
-        let git_root = GIT_ROOT.as_ref().map_err(|e| Error::Git(e.into()))?;
+        let git_root = git::root().map_err(|e| Error::Git(e.into()))?;
 
         if let Some(config) = config_file {
-            return Project::from_config_file(config.into(), Some(git_root.clone()));
+            return Project::from_config_file(config.into(), Some(git_root.to_path_buf()));
         }
 
         let workspace_root = Workspace::find_root(None, dir)?;
@@ -357,6 +425,13 @@ impl Project {
         &self.config_path
     }
 
+    /// With an explicit `--config`, this directory can differ from the project root.
+    pub(crate) fn config_dir(&self) -> &Path {
+        self.config_path
+            .parent()
+            .expect("a config file has a parent")
+    }
+
     /// Get the path to the project directory.
     pub(crate) fn path(&self) -> &Path {
         &self.root
@@ -371,7 +446,7 @@ impl Project {
     }
 
     pub(crate) fn is_root(&self) -> bool {
-        self.relative_path.as_os_str().is_empty()
+        self.relative_path.is_empty()
     }
 
     pub(crate) fn display_name(&self) -> String {
@@ -390,107 +465,23 @@ impl Project {
         self.idx
     }
 
-    /// Initialize the project, cloning the repository and preparing hooks.
-    pub(crate) async fn init_hooks(
+    pub(crate) async fn init_hooks(self, store: &StoreWriteGuard<'_>) -> Result<Vec<Hook>, Error> {
+        init_project_hooks(&[Arc::new(self)], store, HookInitFilters::none(), None).await
+    }
+
+    /// Check the effective hook configurations and return the number of uncached revisions skipped.
+    pub(crate) async fn validate_hooks(
         self,
         store: &Store,
-        filters: HookInitFilters<'_>,
-        reporter: Option<&dyn HookInitReporter>,
-    ) -> Result<Vec<Hook>, Error> {
-        let repos = self.init_repos(store, filters, reporter).await?;
-
+        clone_missing: bool,
+    ) -> Result<usize, Error> {
         let project = Arc::new(self);
-        let hooks = Project::build_hooks(project, repos).await?;
-
-        Ok(hooks)
-    }
-
-    /// Initialize remote repositories for the project.
-    async fn init_repos(
-        &self,
-        store: &Store,
-        filters: HookInitFilters<'_>,
-        reporter: Option<&dyn HookInitReporter>,
-    ) -> Result<ProjectRepoSlots, Error> {
-        let mut remote_keys_to_clone = FxHashSet::default();
-        let mut remote_configs = Vec::new();
-        let repo_entries_to_init = plan_project_repo_init(
-            self,
-            filters,
-            &mut remote_keys_to_clone,
-            &mut remote_configs,
-        );
-
-        let remote_repos = init_remote_repos(store, remote_configs, reporter).await?;
-
-        Ok(build_project_repo_slots(
-            self,
-            repo_entries_to_init,
-            &remote_repos,
-        ))
-    }
-
-    /// Load and prepare hooks for the project.
-    async fn build_hooks(
-        project: Arc<Project>,
-        repos: ProjectRepoSlots,
-    ) -> Result<Vec<Hook>, Error> {
-        let mut hooks = Vec::new();
-        let mut push_hook = async |repo: &Arc<Repo>, hook_spec: HookSpec| {
-            let builder = HookBuilder::new(
-                Arc::clone(&project),
-                Arc::clone(repo),
-                hook_spec,
-                hooks.len(),
-            );
-            let hook = builder.build().await?;
-            hooks.push(hook);
-            Ok::<_, Error>(())
-        };
-
-        for (repo_config, repo) in zip_eq(project.config.repos.iter(), repos) {
-            let Some(repo) = repo else {
-                continue;
-            };
-            match repo_config {
-                config::Repo::Remote(repo_config) => {
-                    for hook_config in &repo_config.hooks {
-                        // Check hook id is valid.
-                        let Some(manifest_hook) = repo.get_hook(&hook_config.id) else {
-                            return Err(Error::HookNotFound {
-                                hook: hook_config.id.clone(),
-                                repo: repo.to_string(),
-                            });
-                        };
-
-                        let mut hook_spec = manifest_hook.clone();
-                        hook_spec.apply_remote_hook_overrides(hook_config);
-
-                        push_hook(&repo, hook_spec).await?;
-                    }
-                }
-                config::Repo::Local(repo_config) => {
-                    for hook_config in &repo_config.hooks {
-                        let hook_spec = HookSpec::from(hook_config.clone());
-                        push_hook(&repo, hook_spec).await?;
-                    }
-                }
-                config::Repo::Meta(repo_config) => {
-                    for hook_config in &repo_config.hooks {
-                        let hook_spec = HookSpec::from(hook_config.clone());
-                        push_hook(&repo, hook_spec).await?;
-                    }
-                }
-                config::Repo::Builtin(repo_config) => {
-                    for hook_config in &repo_config.hooks {
-                        let hook_spec = HookSpec::from(hook_config.clone());
-                        push_hook(&repo, hook_spec).await?;
-                    }
-                }
-            }
-        }
-
-        Ok(hooks)
+        let plan = ProjectInitPlan::new(&project, HookInitFilters::none());
+        let checkouts = store
+            .resolve_repos(plan.remote_repos(), clone_missing)
+            .await?;
+        resolve_project_hooks([plan], checkouts.cached, drop)?;
+        Ok(checkouts.missing.len())
     }
 }
 
@@ -519,7 +510,7 @@ pub(crate) struct WorkspaceCache {
 }
 
 impl WorkspaceCache {
-    const CURRENT_VERSION: u32 = 1;
+    const CURRENT_VERSION: u32 = 2;
     /// Maximum cache age before forcing rediscovery (1 hour)
     const MAX_CACHE_AGE: u64 = 60 * 60;
 
@@ -652,66 +643,6 @@ impl WorkspaceCache {
         fs_err::write(&cache_path, content)?;
         Ok(())
     }
-
-    /// Best-effort source of config paths for bootstrapping config tracking.
-    ///
-    /// This is used on upgrades from older versions that didn't track configs yet.
-    /// It reads all cached workspace discovery entries under `cache/prek/workspace/*`
-    /// and collects any config file paths they mention.
-    pub(crate) fn cached_config_paths(store: &Store) -> FxHashSet<PathBuf> {
-        let mut paths: FxHashSet<PathBuf> = FxHashSet::default();
-
-        let workspace_cache_root = store.cache_path(CacheBucket::Prek).join("workspace");
-        let entries = match fs_err::read_dir(&workspace_cache_root) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return paths,
-            Err(err) => {
-                debug!(path = %workspace_cache_root.display(), %err, "Failed to read workspace cache directory for tracking bootstrap");
-                return paths;
-            }
-        };
-
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(err) => {
-                    debug!(%err, "Failed to read workspace cache entry for tracking bootstrap");
-                    continue;
-                }
-            };
-
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-
-            let content = match fs_err::read_to_string(&path) {
-                Ok(content) => content,
-                Err(err) => {
-                    debug!(path = %path.display(), %err, "Failed to read workspace cache file for tracking bootstrap");
-                    continue;
-                }
-            };
-
-            let cache: WorkspaceCache = match serde_json::from_str(&content) {
-                Ok(cache) => cache,
-                Err(err) => {
-                    debug!(path = %path.display(), %err, "Failed to parse workspace cache file for tracking bootstrap");
-                    continue;
-                }
-            };
-
-            if cache.version != WorkspaceCache::CURRENT_VERSION {
-                continue;
-            }
-
-            for file in cache.config_files {
-                paths.insert(file.path);
-            }
-        }
-
-        paths
-    }
 }
 
 pub(crate) struct Workspace {
@@ -721,14 +652,23 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
+    pub(crate) fn invalidate_cache(store: &Store, root: &Path) -> Result<()> {
+        let cache_path = WorkspaceCache::cache_path(store, root);
+        match fs_err::remove_file(cache_path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
     /// Find the workspace root.
     /// `dir` must be an absolute path.
     pub(crate) fn find_root(config_file: Option<&Path>, dir: &Path) -> Result<PathBuf, Error> {
-        let git_root = GIT_ROOT.as_ref().map_err(|e| Error::Git(e.into()))?;
+        let git_root = git::root().map_err(|e| Error::Git(e.into()))?;
 
         if config_file.is_some() {
             // For `--config <path>`, the workspace root is the git root.
-            return Ok(git_root.clone());
+            return Ok(git_root.to_path_buf());
         }
 
         // Walk from the given path up to the git root, to find the workspace root.
@@ -774,9 +714,8 @@ impl Workspace {
                     |config_file| match Project::from_config_file(config_file.path.into(), None) {
                         Ok(mut project) => {
                             let relative_path = project
-                                .config_file()
-                                .parent()
-                                .and_then(|p| p.strip_prefix(&root).ok())
+                                .config_dir()
+                                .strip_prefix(&root)
                                 .expect("Entry path should be relative to the root")
                                 .to_path_buf();
                             project.with_relative_path(relative_path);
@@ -848,91 +787,77 @@ impl Workspace {
     fn discover_fresh(root: &Path, selectors: Option<&Selectors>) -> Result<Vec<Project>, Error> {
         let projects = Mutex::new(Ok(Vec::new()));
 
-        let git_root = GIT_ROOT.as_ref().map_err(|e| Error::Git(e.into()))?;
+        let git_root = git::root().map_err(|e| Error::Git(e.into()))?;
         let submodules = git::list_submodules(git_root).unwrap_or_else(|e| {
             error!("Failed to list git submodules: {e}");
             Vec::new()
         });
 
-        ignore::WalkBuilder::new(root)
-            .follow_links(false)
-            .add_custom_ignore_filename(".prekignore")
-            .build_parallel()
-            .run(|| {
-                Box::new(|result| {
-                    let Ok(entry) = result else {
-                        return WalkState::Continue;
-                    };
-                    let Some(file_type) = entry.file_type() else {
-                        return WalkState::Continue;
-                    };
-                    if !file_type.is_dir() {
-                        return WalkState::Continue;
-                    }
-
-                    // Skip cookiecutter template directories
-                    if entry.file_name().to_str().is_some_and(|filename| {
-                        filename.starts_with("{{")
-                            && filename.ends_with("}}")
-                            && filename.contains("cookiecutter")
-                    }) {
-                        trace!(
-                            path = %entry.path().user_display(),
-                            "Skipping cookiecutter template directory"
-                        );
-                        return WalkState::Skip;
-                    }
-
-                    // Do not descend into git submodules
-                    if submodules
-                        .iter()
-                        .any(|submodule| entry.path().starts_with(submodule))
-                    {
-                        trace!(
-                            path = %entry.path().user_display(),
-                            "Skipping git submodule"
-                        );
-                        return WalkState::Skip;
-                    }
-
-                    match Project::from_directory(entry.path()) {
-                        Ok(mut project) => {
-                            let relative_path = entry
-                                .into_path()
-                                .strip_prefix(root)
-                                .expect("Entry path should be relative to the root")
-                                .to_path_buf();
-                            project.with_relative_path(relative_path);
-
-                            if let Ok(projects) = projects.lock().unwrap().as_mut() {
-                                projects.push(project);
-                            }
-                        }
-                        Err(Error::MissingConfigFile) => {}
-                        Err(e) => {
-                            // Exit early if the path is selected
-                            if let Some(selectors) = selectors {
-                                let relative_path = entry
-                                    .path()
-                                    .strip_prefix(root)
-                                    .expect("Entry path should be relative to the root");
-                                if selectors.matches_path(relative_path) {
-                                    *projects.lock().unwrap() = Err(e);
-                                    return WalkState::Quit;
-                                }
-                            }
-                            // Otherwise, just log the error and continue
-                            error!(
-                                path = %entry.path().user_display(),
-                                "Skipping project due to error: {e}"
-                            );
-                            return WalkState::Skip;
-                        }
-                    }
-
-                    WalkState::Continue
+        prek_ignore::walk(root, ".prekignore", |path, entries| {
+            // Skip cookiecutter template directories
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|filename| {
+                    filename.starts_with("{{")
+                        && filename.ends_with("}}")
+                        && filename.contains("cookiecutter")
                 })
-            });
+            {
+                trace!(
+                    path = %path.user_display(),
+                    "Skipping cookiecutter template directory"
+                );
+                return WalkState::Skip;
+            }
+
+            // Do not descend into git submodules
+            if submodules
+                .iter()
+                .any(|submodule| path.starts_with(submodule))
+            {
+                trace!(
+                    path = %path.user_display(),
+                    "Skipping git submodule"
+                );
+                return WalkState::Skip;
+            }
+
+            match Project::from_directory_with_entries(path, entries) {
+                Ok(mut project) => {
+                    let relative_path = path
+                        .strip_prefix(root)
+                        .expect("Entry path should be relative to the root")
+                        .to_path_buf();
+                    project.with_relative_path(relative_path);
+
+                    if let Ok(projects) = projects.lock().unwrap().as_mut() {
+                        projects.push(project);
+                    }
+                }
+                Err(Error::MissingConfigFile) => {}
+                Err(e) => {
+                    // Exit early if the path is selected
+                    if let Some(selectors) = selectors {
+                        let relative_path = path
+                            .strip_prefix(root)
+                            .expect("Entry path should be relative to the root");
+                        if selectors.matches_path(relative_path) {
+                            *projects.lock().unwrap() = Err(e);
+                            return WalkState::Quit;
+                        }
+                    }
+                    // Otherwise, just log the error and continue
+                    error!(
+                        path = %path.user_display(),
+                        "Skipping project due to error: {e}"
+                    );
+                    return WalkState::Skip;
+                }
+            }
+
+            WalkState::Continue
+        });
 
         let projects = projects.into_inner().unwrap()?;
         if projects.is_empty() {
@@ -968,95 +893,49 @@ impl Workspace {
         &self.projects
     }
 
-    pub(crate) fn all_projects(&self) -> &[Arc<Project>] {
-        &self.all_projects
+    /// Iterate over configuration files for the selected projects.
+    pub(crate) fn config_files(&self) -> impl Iterator<Item = &Path> {
+        self.projects.iter().map(|project| project.config_file())
     }
 
-    /// Initialize remote repositories for all projects.
-    async fn init_repos(
-        &self,
-        store: &Store,
-        filters: HookInitFilters<'_>,
-        reporter: Option<&dyn HookInitReporter>,
-    ) -> Result<Vec<ProjectRepoSlots>, Error> {
-        let mut remote_keys_to_clone = FxHashSet::default();
-        let mut remote_configs = Vec::new();
-        let project_repo_entries_to_init = self
-            .projects
-            .iter()
-            .map(|project| {
-                plan_project_repo_init(
-                    project,
-                    filters,
-                    &mut remote_keys_to_clone,
-                    &mut remote_configs,
-                )
-            })
-            .collect::<Vec<_>>();
-
-        let remote_repos = init_remote_repos(store, remote_configs, reporter).await?;
-
-        Ok(self
-            .projects
-            .iter()
-            .zip(project_repo_entries_to_init)
-            .map(|(project, repo_entries_to_init)| {
-                build_project_repo_slots(project, repo_entries_to_init, &remote_repos)
-            })
-            .collect())
+    pub(crate) fn all_projects(&self) -> &[Arc<Project>] {
+        &self.all_projects
     }
 
     /// Load and prepare hooks for all projects.
     pub(crate) async fn init_hooks(
         &self,
-        store: &Store,
+        store: &StoreWriteGuard<'_>,
         filters: HookInitFilters<'_>,
         reporter: Option<&dyn HookInitReporter>,
     ) -> Result<Vec<Hook>, Error> {
-        let project_repos = self.init_repos(store, filters, reporter).await?;
-
-        let mut hooks = Vec::new();
-        for (project, repos) in zip_eq(&self.projects, project_repos) {
-            let project_hooks = Project::build_hooks(Arc::clone(project), repos).await?;
-            hooks.extend(project_hooks);
-        }
-
-        reporter.map(HookInitReporter::on_complete);
-
-        Ok(hooks)
+        init_project_hooks(&self.projects, store, filters, reporter).await
     }
 
     /// Check if all configuration files are staged in git.
-    pub(crate) async fn check_configs_staged(&self) -> Result<()> {
+    pub(crate) fn check_configs_staged(&self, unstaged: &[PathBuf]) -> Result<()> {
         let config_files = self
-            .projects
+            .config_files()
+            .map(Path::clean)
+            .collect::<FxHashSet<_>>();
+        let unstaged_configs = unstaged
             .iter()
-            .map(|project| project.config_file())
+            .filter(|path| config_files.contains(*path))
             .collect::<Vec<_>>();
-        let non_staged = git::files_not_staged(&config_files).await?;
-
-        let git_root = GIT_ROOT.as_ref()?;
-        if !non_staged.is_empty() {
-            let non_staged = non_staged
-                .into_iter()
-                .map(|p| git_root.join(p))
-                .collect::<Vec<_>>();
-            match non_staged.as_slice() {
-                [filename] => anyhow::bail!(
-                    "prek configuration file is not staged, run `{}` to stage it",
-                    format!("git add {}", filename.user_display()).cyan()
-                ),
-                _ => anyhow::bail!(
-                    "The following configuration files are not staged, `git add` them first:\n{}",
-                    non_staged
-                        .iter()
-                        .map(|p| format!("  {}", p.user_display()))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ),
-            }
+        match unstaged_configs.as_slice() {
+            [] => Ok(()),
+            [filename] => anyhow::bail!(
+                "Configuration file `{}` is not staged. Stage it with `git add` and try again",
+                filename.user_display().cyan()
+            ),
+            filenames => anyhow::bail!(
+                "The following configuration files are not staged. Stage them with `git add` and try again:\n{}",
+                filenames
+                    .iter()
+                    .map(|p| format!("  - `{}`", p.user_display()))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
         }
-
-        Ok(())
     }
 }

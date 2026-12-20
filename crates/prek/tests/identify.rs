@@ -1,21 +1,14 @@
 #[cfg(unix)]
-use crate::common::{TestContext, cmd_snapshot};
+use crate::common::{TestEnv, cmd_snapshot};
 #[cfg(unix)]
-use assert_fs::fixture::{FileWriteStr, PathChild};
-
 mod common;
 
 #[cfg(unix)] // "executable" tag is different on Windows
 #[test]
-fn identify_text_with_missing_paths() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    context
-        .work_dir()
-        .child("hello.py")
-        .write_str("print('hi')\n")?;
+fn identify_text_with_missing_paths() {
+    let context = TestEnv::new().with_file("hello.py", "print('hi')\n");
 
-    cmd_snapshot!(
-        context.filters(),
+    cmd_snapshot!(context,
         context
             .command()
             .arg("util")
@@ -23,7 +16,7 @@ fn identify_text_with_missing_paths() -> anyhow::Result<()> {
             .arg(".")
             .arg("hello.py")
             .arg("missing.py"),
-        @"
+        @r#"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -31,24 +24,17 @@ fn identify_text_with_missing_paths() -> anyhow::Result<()> {
     hello.py: file, non-executable, python, text
 
     ----- stderr -----
-    error: missing.py: failed to query metadata of symlink `missing.py`: No such file or directory (os error 2)
-    "
+    error: missing.py: failed to query raw metadata `missing.py`: No such file or directory (os error 2)
+    "#
     );
-
-    Ok(())
 }
 
 #[cfg(unix)] // "executable" tag is different on Windows
 #[test]
-fn identify_json_with_missing_paths() -> anyhow::Result<()> {
-    let context = TestContext::new();
-    context
-        .work_dir()
-        .child("hello.py")
-        .write_str("print('hi')\n")?;
+fn identify_json_with_missing_paths() {
+    let context = TestEnv::new().with_file("hello.py", "print('hi')\n");
 
-    cmd_snapshot!(
-        context.filters(),
+    cmd_snapshot!(context,
         context
             .command()
             .arg("util")
@@ -81,8 +67,6 @@ fn identify_json_with_missing_paths() -> anyhow::Result<()> {
     ]
 
     ----- stderr -----
-    error: missing.py: failed to query metadata of symlink `missing.py`: No such file or directory (os error 2)
+    error: missing.py: failed to query raw metadata `missing.py`: No such file or directory (os error 2)
     "#);
-
-    Ok(())
 }

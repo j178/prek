@@ -1,0 +1,164 @@
+use std::borrow::Cow;
+
+use super::{Error, ErrorKind, Parser, Syntax};
+
+impl<'a, S: Syntax> Parser<'a, S> {
+    // Validation can skip decoding string values. Keys and formatted strings
+    // borrow the original text when no escape needs to be expanded.
+    pub(super) fn string(&mut self, decode: bool) -> Result<Cow<'a, str>, Error> {
+        let quote = self.input.as_bytes()[self.pos];
+        self.pos += 1;
+        let start = self.pos;
+        let mut part = start;
+        let mut decoded = String::new();
+        loop {
+            let bytes = &self.input.as_bytes()[self.pos..];
+            let Some(len) = next_special(bytes, quote) else {
+                return Err(self.error(ErrorKind::UnterminatedString, self.input.len()));
+            };
+            self.pos += len;
+            match bytes[len] {
+                b if b == quote => {
+                    let last = &self.input[part..self.pos];
+                    self.pos += 1;
+                    if part == start {
+                        return Ok(Cow::Borrowed(last));
+                    }
+                    decoded.push_str(last);
+                    return Ok(Cow::Owned(decoded));
+                }
+                b'\\' => {
+                    let end = self.pos;
+                    let ch = self.escape()?;
+                    if decode {
+                        decoded.push_str(&self.input[part..end]);
+                        if let Some(ch) = ch {
+                            decoded.push(ch);
+                        }
+                        part = self.pos;
+                    }
+                }
+                b if S::JSON5 && !matches!(b, b'\r' | b'\n') => self.pos += 1,
+                _ => return Err(self.error(ErrorKind::ControlCharacter, self.pos)),
+            }
+        }
+    }
+
+    fn escape(&mut self) -> Result<Option<char>, Error> {
+        let start = self.pos;
+        self.pos += 1;
+        let ch = match self.peek() {
+            Some(byte @ (b'"' | b'\\' | b'/')) => char::from(byte),
+            Some(b'b') => '\x08',
+            Some(b'f') => '\x0c',
+            Some(b'n') => '\n',
+            Some(b'r') => '\r',
+            Some(b't') => '\t',
+            Some(b'u') => {
+                self.pos += 1;
+                return self.unicode_escape(start).map(Some);
+            }
+            Some(_) if S::JSON5 => return self.json5_escape(start),
+            _ => return Err(self.error(ErrorKind::InvalidEscape, start)),
+        };
+        self.pos += 1;
+        Ok(Some(ch))
+    }
+
+    // A line continuation contributes no character, including to a quoted key.
+    fn json5_escape(&mut self, start: usize) -> Result<Option<char>, Error> {
+        let Some(ch) = self.input[self.pos..].chars().next() else {
+            return Err(self.error(ErrorKind::InvalidEscape, start));
+        };
+        self.pos += ch.len_utf8();
+        match ch {
+            '\r' => {
+                self.eat(b'\n');
+                Ok(None)
+            }
+            '\n' | '\u{2028}' | '\u{2029}' => Ok(None),
+            'v' => Ok(Some('\x0b')),
+            'x' => Ok(char::from_u32(self.hex_digits(2)?)),
+            '0' if !matches!(self.peek(), Some(b'0'..=b'9')) => Ok(Some('\0')),
+            '0'..='9' => Err(self.error(ErrorKind::InvalidEscape, start)),
+            _ => Ok(Some(ch)),
+        }
+    }
+
+    pub(super) fn unicode_escape(&mut self, start: usize) -> Result<char, Error> {
+        let mut code = self.hex_digits(4)?;
+        if (0xd800..=0xdbff).contains(&code) {
+            if !self.eat(b'\\') || !self.eat(b'u') {
+                return Err(self.error(ErrorKind::InvalidUnicode, start));
+            }
+            let low = self.hex_digits(4)?;
+            if !(0xdc00..=0xdfff).contains(&low) {
+                return Err(self.error(ErrorKind::InvalidUnicode, start));
+            }
+            code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+        }
+        char::from_u32(code).ok_or_else(|| self.error(ErrorKind::InvalidUnicode, start))
+    }
+
+    fn hex_digits(&mut self, count: usize) -> Result<u32, Error> {
+        let mut value = 0;
+        for _ in 0..count {
+            let Some(digit) = self.peek().and_then(|b| char::from(b).to_digit(16)) else {
+                return Err(self.error(ErrorKind::InvalidUnicode, self.pos));
+            };
+            self.pos += 1;
+            value = (value << 4) | digit;
+        }
+        Ok(value)
+    }
+}
+
+// A string can end, contain an escape, or contain an unescaped control
+// character. Check for all three in the same pass over long UTF-8 strings.
+fn next_special(bytes: &[u8], delimiter: u8) -> Option<usize> {
+    const fn repeat(byte: u8) -> u64 {
+        u64::from_le_bytes([byte; 8])
+    }
+
+    let (words, tail) = bytes.as_chunks::<8>();
+    for (i, word) in words.iter().enumerate() {
+        let word = u64::from_le_bytes(*word);
+        // Subtracting one sets the high bit of a zero byte. XOR turns
+        // matches into zeros. Subtracting 32 also catches bytes below 32.
+        // Borrows can only affect bytes after the first match in LE order.
+        let quote = (word ^ repeat(delimiter)).wrapping_sub(repeat(1));
+        let escape = (word ^ repeat(b'\\')).wrapping_sub(repeat(1));
+        let control = word.wrapping_sub(repeat(32));
+        let mask = (quote | escape | control) & !word & repeat(0x80);
+        if mask != 0 {
+            return Some(i * 8 + mask.trailing_zeros() as usize / 8);
+        }
+    }
+    tail.iter()
+        .position(|&b| b == delimiter || matches!(b, b'\\' | 0..=31))
+        .map(|i| words.len() * 8 + i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_special;
+
+    // A borrow from one byte may set extra bits in the next byte. Check
+    // the first match against a scalar scan at every alignment and tail.
+    #[test]
+    fn first_special_byte_matches_scalar_scan() {
+        for padding in 0..16 {
+            for byte in 0..=255 {
+                let mut bytes = vec![b' '; padding];
+                bytes.extend([byte, 0xff, 0x80, b'!', b'#', b']', b' ', b'"']);
+                for end in padding..=bytes.len() {
+                    let slice = &bytes[..end];
+                    let expected = slice
+                        .iter()
+                        .position(|&b| b < 32 || b == b'"' || b == b'\\');
+                    assert_eq!(next_special(slice, b'"'), expected, "{slice:?}");
+                }
+            }
+        }
+    }
+}

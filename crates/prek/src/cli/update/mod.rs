@@ -1,23 +1,26 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use futures_util::{StreamExt, TryStreamExt};
 use globset::Glob;
+use itertools::Itertools;
+use owo_colors::OwoColorize;
 use rustc_hash::{FxHashMap, FxHashSet};
 use semver::Version;
 
 use crate::cli::reporter::UpdateReporter;
 use crate::cli::run::Selectors;
 use crate::cli::update::config::write_new_config;
-use crate::cli::update::display::{apply_repo_updates, warn_frozen_mismatches};
+use crate::cli::update::display::{apply_repo_updates, warn_pin_issues};
 use crate::cli::update::source::{collect_repo_sources, evaluate_repo_source};
 use crate::cli::{ExitStatus, RepoTagPattern};
+use crate::concurrency::INTERNAL_CONCURRENCY;
 use crate::config::{GlobPatterns, Repo};
 use crate::fs::{CWD, Simplified};
 use crate::printer::Printer;
-use crate::run::INTERNAL_CONCURRENCY;
 use crate::settings::{CliTagFilterOptions, FilesystemOptions, TagFilterOptions};
 use crate::store::Store;
 use crate::warn_user;
@@ -89,17 +92,6 @@ enum FrozenMismatchAction {
     NoReplacement,
 }
 
-/// Whether the pinned SHA is available from the refs fetched for `prek update`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum CommitPresence {
-    /// The commit is present in the fetched repository view.
-    Present,
-    /// The commit is not present in the fetched repository view.
-    Absent,
-    /// The current Git cannot disable lazy fetch, so presence could not be checked safely.
-    Unknown,
-}
-
 /// Why an existing `# frozen:` comment no longer matches the configured `rev`.
 enum FrozenMismatchReason {
     /// The frozen reference resolves successfully, but to a different commit than `rev`.
@@ -124,10 +116,16 @@ struct FrozenMismatch<'a> {
     frozen_site: Option<FrozenCommentSite>,
     /// Why the existing frozen reference is stale.
     reason: FrozenMismatchReason,
-    /// Whether the pinned SHA is available in the fetched repository view.
-    current_rev_presence: CommitPresence,
     /// The action to take for this stale comment.
     action: FrozenMismatchAction,
+}
+
+/// Findings for a pinned revision, shared by all config entries using this target.
+#[derive(Default)]
+struct PinCheck<'a> {
+    /// The pinned commit is known to be unreachable from upstream HEAD and tags.
+    missing_commit: bool,
+    frozen_mismatches: Vec<FrozenMismatch<'a>>,
 }
 
 /// The source location of a `# frozen:` comment value within a config line.
@@ -241,18 +239,11 @@ fn project_has_repo(project: &Project, repo: &str) -> bool {
     )
 }
 
-fn warn_missing_cli_repos(
+fn warn_missing_tag_filter_repos(
     configured_repos: &FxHashSet<&str>,
-    filter_repos: &[String],
     cli_tag_filters: &CliTagFilterOptions,
 ) {
     let mut missing_selectors = BTreeSet::new();
-    missing_selectors.extend(
-        filter_repos
-            .iter()
-            .filter(|repo| !configured_repos.contains(repo.as_str()))
-            .map(|repo| (0, format!("--repo={repo}"))),
-    );
     for (order, option, patterns_by_repo) in [
         (1, "--repo-include-tag", &cli_tag_filters.repo_include),
         (2, "--repo-exclude-tag", &cli_tag_filters.repo_exclude),
@@ -316,29 +307,13 @@ fn warn_missing_project_repos(workspace: &Workspace) {
     }
 }
 
-fn warn_missing_repos(
-    workspace: &Workspace,
-    repo_sources: &[RepoSource<'_>],
-    filter_repos: &[String],
-    cli_tag_filters: &CliTagFilterOptions,
-) {
-    let configured_repos = repo_sources
-        .iter()
-        .flat_map(|repo_source| repo_source.targets.iter().map(|target| target.repo))
-        .collect::<FxHashSet<_>>();
-
-    warn_missing_cli_repos(&configured_repos, filter_repos, cli_tag_filters);
-    warn_missing_project_repos(workspace);
-}
-
 /// The successful result of evaluating one configured `repo + rev + hook set` target.
 struct ResolvedRepoUpdate<'a> {
     /// The revision data that may be written back to config.
     revision: Revision,
     /// A candidate revision that was not selected because it would move backward.
     skipped_downgrade: Option<SkippedDowngrade>,
-    /// Any stale `# frozen:` comments found for this target's usages.
-    frozen_mismatches: Vec<FrozenMismatch<'a>>,
+    pin_check: PinCheck<'a>,
 }
 
 /// The final outcome for one configured `repo + rev + hook set` target.
@@ -373,7 +348,7 @@ type ProjectUpdates<'a> = FxHashMap<ProjectUpdateKey<'a>, Vec<Option<Revision>>>
 
 struct ApplyRepoUpdatesResult {
     failure: bool,
-    has_updates: bool,
+    check_failed: bool,
 }
 
 enum DisplayEventKind {
@@ -414,14 +389,6 @@ struct DisplayEvent<'a> {
     remote_index: usize,
     line_number: usize,
     kind: DisplayEventKind,
-}
-
-struct FrozenWarningEvent<'a> {
-    project: &'a Project,
-    repo: &'a str,
-    current_rev: &'a str,
-    remote_index: usize,
-    mismatch: &'a FrozenMismatch<'a>,
 }
 
 type RepoOccurrences<'a> = FxHashMap<(&'a Path, &'a str), usize>;
@@ -473,7 +440,26 @@ pub(crate) async fn update(
         &cli_tag_filters,
         filesystem.as_ref(),
     )?;
-    warn_missing_repos(&workspace, &repo_sources, &filter_repos, &cli_tag_filters);
+    let configured_repos = repo_sources
+        .iter()
+        .flat_map(|source| source.targets.iter().map(|target| target.repo))
+        .collect::<FxHashSet<_>>();
+    let missing_repos = filter_repos
+        .iter()
+        .map(String::as_str)
+        .filter(|repo| !configured_repos.contains(*repo))
+        .collect::<BTreeSet<_>>();
+    if !missing_repos.is_empty() {
+        writeln!(
+            printer.stderr(),
+            "{}: Unknown repositories passed to `--repo`: `{}`",
+            "error".red().bold(),
+            missing_repos.iter().format("`, `"),
+        )?;
+        return Ok(ExitStatus::Failure);
+    }
+    warn_missing_tag_filter_repos(&configured_repos, &cli_tag_filters);
+    warn_missing_project_repos(&workspace);
 
     for repo_source in &mut repo_sources {
         repo_source.targets.retain(|target| {
@@ -490,7 +476,7 @@ pub(crate) async fn update(
                 .first()
                 .map_or(repo_source.source, |target| target.repo);
             let progress = reporter.on_update_start(display_repo);
-            let result = evaluate_repo_source(repo_source, bleeding_edge).await;
+            let result = evaluate_repo_source(repo_source, bleeding_edge, store).await;
             reporter.on_update_complete(progress);
             result
         })
@@ -503,7 +489,7 @@ pub(crate) async fn update(
 
     reporter.on_complete();
 
-    warn_frozen_mismatches(&outcomes, printer)?;
+    warn_pin_issues(&outcomes, printer)?;
 
     // Group results by project config file
     let mut project_updates: ProjectUpdates<'_> = FxHashMap::default();
@@ -518,7 +504,7 @@ pub(crate) async fn update(
         }
     }
 
-    if apply_result.failure || (exit_code && apply_result.has_updates) {
+    if apply_result.failure || (exit_code && apply_result.check_failed) {
         return Ok(ExitStatus::Failure);
     }
     Ok(ExitStatus::Success)

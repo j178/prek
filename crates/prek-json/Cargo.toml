@@ -1,0 +1,17 @@
+[package]
+name = "prek-json"
+description = "JSON formatting and JSON, JSONC, and JSON5 validation for prek"
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+repository = { workspace = true }
+license = { workspace = true }
+
+[dependencies]
+icu_properties = { workspace = true }
+memchr = { workspace = true }
+rustc-hash = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

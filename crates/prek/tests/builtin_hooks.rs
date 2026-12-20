@@ -1,33 +1,30 @@
+use prek_consts::env_vars::EnvVars;
 #[cfg(unix)]
-use prek_consts::env_vars::{EnvVars, EnvVarsRead};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use assert_cmd::assert::OutputAssertExt;
 use assert_fs::prelude::*;
 use insta::assert_snapshot;
-use prek_consts::PRE_COMMIT_CONFIG_YAML;
 
-use crate::common::{TestContext, cmd_snapshot, git_cmd};
+use crate::common::{TestEnv, cmd_snapshot, make_executable};
 
 mod common;
 
 /// Tests that `repo: builtin` hooks doesn't create hook env.
 #[test]
 fn builtin_hooks_not_create_env() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: end-of-file-fixer
-    "});
-    context.git_add(".");
+    "})
+        .init_git();
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -49,18 +46,16 @@ fn builtin_hooks_not_create_env() {
 
 #[test]
 fn builtin_hooks_unknown_hook() {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: this-hook-does-not-exist
-    "});
-    context.git_add(".");
+    "})
+        .init_git();
 
-    cmd_snapshot!(context.filters(), context.run(), @"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 2
     ----- stdout -----
@@ -74,45 +69,661 @@ fn builtin_hooks_unknown_hook() {
     3 |     hooks:
     4 |       - id: this-hook-does-not-exist
       |         ^ unknown builtin hook id `this-hook-does-not-exist`
+    "#);
+}
+
+/// Text fixers must preserve BOM-marked documents and files with a NUL in the prefix.
+#[test]
+fn fixers_preserve_binary_and_wide_text_files() -> Result<()> {
+    // Both encodings contain apparent LF and tab bytes but no NUL.
+    let text = "\u{feff}ऊपर";
+    let utf16_le: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let utf16_be: Vec<_> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+
+    // All fixers should skip a file with a NUL in the last byte of the probe.
+    let mut embedded_nul = vec![b'a'; 8191];
+    embedded_nul.extend_from_slice(b"\0tail ");
+    let files: [(&str, &[u8]); 6] = [
+        ("settings.ini", b"\xff\xfea\0=\x001\0"),
+        ("little-endian.txt", &utf16_le),
+        ("big-endian.txt", &utf16_be),
+        ("requirements.txt", b"\xff\xfe\0\0a\0\0\0"),
+        ("note.txt", b"\0\0\xfe\xff\0\0\0a\0\0\0 "),
+        ("requirements-export.txt", &embedded_nul),
+    ];
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: builtin
+                hooks:
+                  - id: end-of-file-fixer
+                  - id: trailing-whitespace
+                  - id: mixed-line-ending
+                    args: [--fix=crlf]
+                  - id: normalize-indentation
+                  - id: file-contents-sorter
+                    files: '.'
+                  - id: requirements-txt-fixer
+                  - id: replace-pattern
+                    args: ['a', 'b']
+        "})
+        .with_files(files)
+        .init_git();
+
+    context
+        .run()
+        .arg("--files")
+        .args(files.map(|(name, _)| name))
+        .assert()
+        .success();
+    for (name, contents) in files {
+        assert_eq!(fs_err::read(context.child(name))?, contents, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn deny_filename_pattern_hook_matches_only_basename() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: deny-filename-pattern
+                args: [--ignore-case, 'readme']
+                files: '\.md$'
+    "})
+        .with_files([
+            ("docs/README.md", ""),
+            ("README/guide.md", ""),
+            ("docs/guide.md", ""),
+        ])
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @r"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    deny filename patterns...................................................Failed
+    - hook id: deny-filename-pattern
+    - description: Fails if any selected filename matches a regular expression
+    - exit code: 1
+
+      docs/README.md: filename matches a denied pattern
+
+    ----- stderr -----
     ");
 }
 
 #[test]
-fn end_of_file_fixer_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
+fn deny_pattern_hook_reports_matching_lines() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: deny-pattern
+                args:
+                  - --ignore-case
+                  - '\btodo\b'
+                  - 'remove'
+                  - '^#import\s+.+:\s+\*$'
+                files: '\.typ$'
+    "})
+        .with_file(
+            "policy.typ",
+            indoc::indoc! {"
+        permitted content
+        TODO: remove this
+        #import package: *
+    "},
+        )
+        .with_file("ignored.txt", "TODO: ignored by files filter\n")
+        .init_git();
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    cmd_snapshot!(context, context.run(), @r"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    deny patterns............................................................Failed
+    - hook id: deny-pattern
+    - description: Fails if any file contains a matching regular expression
+    - exit code: 1
+
+      policy.typ:2:TODO: remove this
+      policy.typ:3:#import package: *
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn pattern_hooks_support_lookaround() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        files: '\.txt$'
+        repos:
+          - repo: builtin
+            hooks:
+              - id: deny-pattern
+                args: ['(?<!allow: )TODO(?!\(tracked\))']
+              - id: require-pattern
+                args: ['(?<=license: )MIT$']
+              - id: deny-filename-pattern
+                args: ['(?<!public)\.txt$']
+              - id: require-filename-pattern
+                args: ['^public(?=\.txt$)']
+    "})
+        .with_files([
+            (
+                "public.txt",
+                "license: MIT\r\nallow: TODO\r\nTODO(tracked)\r\n",
+            ),
+            ("private.txt", "license: Apache-2.0\r\nTODO: fix\r\n"),
+        ])
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    deny patterns............................................................Failed
+    - hook id: deny-pattern
+    - description: Fails if any file contains a matching regular expression
+    - exit code: 1
+
+      private.txt:2:TODO: fix
+    require patterns.........................................................Failed
+    - hook id: require-pattern
+    - description: Fails if any file does not contain a matching regular expression
+    - exit code: 1
+
+      private.txt: file does not match any required pattern
+    deny filename patterns...................................................Failed
+    - hook id: deny-filename-pattern
+    - description: Fails if any selected filename matches a regular expression
+    - exit code: 1
+
+      private.txt: filename matches a denied pattern
+    require filename patterns................................................Failed
+    - hook id: require-filename-pattern
+    - description: Fails if any selected filename does not match a regular expression
+    - exit code: 1
+
+      private.txt: filename does not match any required pattern
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn pattern_hooks_report_runtime_errors() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: deny-pattern
+                args: ['^(a|aa)+(?=b)$']
+                files: '\.txt$'
+              - id: require-pattern
+                args: [--multiline, '^(a|aa)+(?=b)$']
+                files: '\.txt$'
+    "})
+        .with_file("file.txt", "a".repeat(40))
+        .init_git();
+
+    cmd_snapshot!(context, context.run().arg("deny-pattern"), @r#"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to run hook `deny-pattern`
+      caused by: Failed to match patterns in `file.txt:1`
+      caused by: Error executing regex: Max limit for backtracking count exceeded
+    "#);
+    cmd_snapshot!(context, context.run().arg("require-pattern"), @r#"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to run hook `require-pattern`
+      caused by: Failed to match patterns in `file.txt`
+      caused by: Error executing regex: Max limit for backtracking count exceeded
+    "#);
+}
+
+#[test]
+fn deny_pattern_hook_rejects_invalid_regex() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: deny-pattern
+                args: ['*invalid-pattern*']
+    "})
+        .with_file("file.txt", "content\n")
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @r#"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to run hook `deny-pattern`
+      caused by: Failed to compile regex patterns `*invalid-pattern*`
+      caused by: Parsing error at position 0: Target of repeat operator is invalid
+    "#);
+}
+
+#[test]
+fn deny_pattern_hook_reports_earliest_multiline_match() {
+    let context = TestEnv::new().init_git();
+
+    // Each backreference belongs to its own pattern. The second pattern starts
+    // earlier than the first, and wins the tie with the shorter third pattern.
+    let context = context
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: deny-pattern
+                args: [-m, '(END)\1', '(BEGIN).*\1', 'BEGIN']
+                files: '\.txt$'
+    "})
+        .with_file(
+            "block.txt",
+            indoc::indoc! {"
+        before
+        BEGIN
+        middle
+        BEGIN
+        ENDEND
+        after
+    "},
+        );
+
+    context.git().add(".");
+
+    cmd_snapshot!(context, context.run(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    deny patterns............................................................Failed
+    - hook id: deny-pattern
+    - description: Fails if any file contains a matching regular expression
+    - exit code: 1
+
+      block.txt:2:BEGIN
+      middle
+      BEGIN
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn require_filename_pattern_hook_accepts_any_pattern_for_basename() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: require-filename-pattern
+                args:
+                  - '^test_.*\.py$'
+                  - '^__init__\.py$'
+                  - '^conftest\.py$'
+                files: '(^|/)tests/.+\.py$'
+    "})
+        .with_files([
+            ("tests/unit/test_parser.py", ""),
+            ("tests/unit/parser_test.py", ""),
+            ("tests/unit/__init__.py", ""),
+            ("tests/unit/conftest.py", ""),
+            ("tests/test_unit/parser.py", ""),
+        ])
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @r"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    require filename patterns................................................Failed
+    - hook id: require-filename-pattern
+    - description: Fails if any selected filename does not match a regular expression
+    - exit code: 1
+
+      tests/test_unit/parser.py: filename does not match any required pattern
+      tests/unit/parser_test.py: filename does not match any required pattern
+
+    ----- stderr -----
+    ");
+}
+
+/// Check mode reports only changed lines without writing; normalized matches pass.
+#[test]
+fn replace_pattern_hook_check_and_fix() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: replace-pattern
+                args: [--check, --ignore-case, '\bfoobar\b', FOOBAR]
+                files: '\.txt$'
+    "})
+        .with_files([
+            ("mixed.txt", "foobar FooBar\r\nFOOBAR\nfoobar"),
+            ("normalized.txt", "FOOBAR\n"),
+        ])
+        .init_git();
+
+    cmd_snapshot!(context, context.run().arg("--all-files"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    replace patterns.........................................................Failed
+    - hook id: replace-pattern
+    - description: Replaces regular expression matches in text files
+    - exit code: 1
+
+      mixed.txt:1: matching text would be replaced
+      mixed.txt:3: matching text would be replaced
+
+    ----- stderr -----
+    ");
+    assert_eq!(context.read("mixed.txt"), "foobar FooBar\r\nFOOBAR\nfoobar");
+
+    context.write_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: replace-pattern
+                args: [--ignore-case, '\bfoobar\b', FOOBAR]
+                files: '\.txt$'
+    "});
+    cmd_snapshot!(context, context.run().arg("--all-files"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    replace patterns.........................................................Failed
+    - hook id: replace-pattern
+    - description: Replaces regular expression matches in text files
+    - exit code: 1
+    - files were modified by this hook
+
+      Fixing mixed.txt
+
+    ----- stderr -----
+    ");
+    assert_eq!(context.read("mixed.txt"), "FOOBAR FOOBAR\r\nFOOBAR\nFOOBAR");
+
+    cmd_snapshot!(context, context.run().arg("--all-files"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    replace patterns.........................................................Passed
+
+    ----- stderr -----
+    ");
+    context.write_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: replace-pattern
+                args: [--check, --ignore-case, '\bfoobar\b', FOOBAR]
+                files: '\.txt$'
+    "});
+    cmd_snapshot!(context, context.run().arg("--all-files"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    replace patterns.........................................................Passed
+
+    ----- stderr -----
+    ");
+}
+
+/// Multiline diagnostics locate the first changed block, skipping already normalized matches.
+#[test]
+fn replace_pattern_hook_check_reports_multiline_match() {
+    let contents = "BEGIN\nEND\n\nbegin\nend\nbegin\nend\n";
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: replace-pattern
+                args: [--check, --ignore-case, --multiline, '^begin.*?end$', "BEGIN\nEND"]
+                files: '\.txt$'
+    "#})
+        .with_file("file.txt", contents)
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    replace patterns.........................................................Failed
+    - hook id: replace-pattern
+    - description: Replaces regular expression matches in text files
+    - exit code: 1
+
+      file.txt:4: matching text would be replaced
+
+    ----- stderr -----
+    ");
+    assert_eq!(context.read("file.txt"), contents);
+}
+
+/// Invalid references must fail before writing, even when a pattern never matches.
+#[test]
+fn replace_pattern_hook_rejects_unknown_capture() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: replace-pattern
+                args: ['(?P<name>foo)', '${typo}']
+                files: '\.txt$'
+    "})
+        .with_file("file.txt", "no match\n")
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to run hook `replace-pattern`
+      caused by: Invalid replacement template `${typo}`
+      caused by: Unknown capture group `typo`
+    ");
+    assert_eq!(context.read("file.txt"), "no match\n");
+}
+
+/// A backtracking error after an earlier replacement must leave the whole file intact.
+#[test]
+fn replace_pattern_hook_runtime_error_does_not_write() {
+    let contents = format!("foo\n{}", "a".repeat(40));
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: replace-pattern
+                args: ['foo|^(a|aa)+(?=b)$', bar]
+                files: '\.txt$'
+    "})
+        .with_file("file.txt", &contents)
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to run hook `replace-pattern`
+      caused by: Failed to replace pattern in `file.txt:2`
+      caused by: Error executing regex: Max limit for backtracking count exceeded
+    ");
+    assert_eq!(context.read("file.txt"), contents);
+}
+
+#[test]
+fn require_pattern_hook_reports_files_without_any_match() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: require-pattern
+                args: [--ignore-case, --multiline, 'begin.*end', 'copyright']
+                files: '\.txt$'
+    "})
+        .with_file("block.txt", "BEGIN\nmiddle\nEND\n")
+        .with_file("copyright.txt", "Copyright 2026\n")
+        .with_file("missing.txt", "No required marker\n")
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    require patterns.........................................................Failed
+    - hook id: require-pattern
+    - description: Fails if any file does not contain a matching regular expression
+    - exit code: 1
+
+      missing.txt: file does not match any required pattern
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn trailing_whitespace_empty_chars() {
+    let files = [("plain.txt", "hello \t\n"), ("doc.md", "hello   \r\n  \n")];
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: trailing-whitespace
+                args: ['--chars=', --markdown-linebreak-ext=md]
+    "})
+        .with_files(files)
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    trim trailing whitespace.................................................Passed
+
+    ----- stderr -----
+    "#);
+
+    for (name, contents) in files {
+        assert_eq!(context.read(name), contents);
+    }
+}
+
+#[test]
+fn trailing_whitespace_check() -> Result<()> {
+    let files = [
+        ("extra.md", "trim   \r\n"),
+        ("extra.txt", "trim \n"),
+        ("clean.md", "keep  \r\n"),
+        ("clean.txt", "keep\t\n"),
+        ("empty.txt", ""),
+    ];
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r#"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: trailing-whitespace
+                args: [--check, --markdown-linebreak-ext=md, "--chars= "]
+    "#})
+        .with_files(files)
+        .init_git();
+
+    let mut modified = Vec::new();
+    for (name, _) in files {
+        let path = context.child(name);
+        #[cfg(unix)]
+        fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o444))?;
+        modified.push(fs_err::metadata(&path)?.modified()?);
+    }
+
+    cmd_snapshot!(context, context.run(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    trim trailing whitespace.................................................Failed
+    - hook id: trailing-whitespace
+    - description: Trims trailing whitespace
+    - exit code: 1
+
+      Would fix extra.txt
+      Would fix extra.md
+
+    ----- stderr -----
+    "#);
+    cmd_snapshot!(context, context.run().arg("--files").args(["clean.md", "clean.txt", "empty.txt"]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    trim trailing whitespace.................................................Passed
+
+    ----- stderr -----
+    "#);
+
+    for ((name, contents), modified) in files.into_iter().zip(modified) {
+        assert_eq!(context.read(name), contents);
+        assert_eq!(fs_err::metadata(context.child(name))?.modified()?, modified);
+    }
+    Ok(())
+}
+
+#[test]
+fn end_of_file_fixer_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: end-of-file-fixer
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files
-    cwd.child("correct_lf.txt").write_str("Hello World\n")?;
-    cwd.child("correct_crlf.txt").write_str("Hello World\r\n")?;
-    cwd.child("no_newline.txt")
-        .write_str("No trailing newline")?;
-    cwd.child("multiple_lf.txt")
-        .write_str("Multiple newlines\n\n\n")?;
-    cwd.child("multiple_crlf.txt")
-        .write_str("Multiple newlines\r\n\r\n")?;
-    cwd.child("empty.txt").touch()?;
-    cwd.child("only_newlines.txt").write_str("\n\n")?;
-    cwd.child("only_win_newlines.txt").write_str("\r\n\r\n")?;
-
-    context.git_add(".");
+    "})
+        .with_files([
+            ("correct_lf.txt", "Hello World\n"),
+            ("correct_crlf.txt", "Hello World\r\n"),
+            ("no_newline.txt", "No trailing newline"),
+            ("multiple_lf.txt", "Multiple newlines\n\n\n"),
+            ("multiple_crlf.txt", "Multiple newlines\r\n\r\n"),
+            ("empty.txt", ""),
+            ("only_newlines.txt", "\n\n"),
+            ("only_win_newlines.txt", "\r\n\r\n"),
+        ])
+        .init_git();
 
     // First run: hooks should fail and fix the files
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     fix end of files.........................................................Failed
     - hook id: end-of-file-fixer
+    - description: Ensures that a file is either empty, or ends with one newline
     - exit code: 1
     - files were modified by this hook
 
@@ -135,10 +746,10 @@ fn end_of_file_fixer_hook() -> Result<()> {
     assert_snapshot!(context.read("only_newlines.txt"), @"");
     assert_snapshot!(context.read("only_win_newlines.txt"), @"");
 
-    context.git_add(".");
+    context.git().add(".");
 
     // Second run: hooks should now pass. The output will be stable.
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -146,37 +757,89 @@ fn end_of_file_fixer_hook() -> Result<()> {
 
     ----- stderr -----
     ");
+}
 
+#[test]
+fn end_of_file_fixer_check() -> Result<()> {
+    let files = [
+        ("missing.txt", "no newline"),
+        ("extra.txt", "extra\r\n\r\n"),
+        ("only_newlines.txt", "\n\n"),
+        ("clean.txt", "keep\r\n"),
+        ("empty.txt", ""),
+    ];
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: end-of-file-fixer
+                args: [--check]
+    "})
+        .with_files(files)
+        .init_git();
+
+    let mut modified = Vec::new();
+    for (name, _) in files {
+        let path = context.child(name);
+        #[cfg(unix)]
+        fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o444))?;
+        modified.push(fs_err::metadata(&path)?.modified()?);
+    }
+
+    cmd_snapshot!(context, context.run(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    fix end of files.........................................................Failed
+    - hook id: end-of-file-fixer
+    - description: Ensures that a file is either empty, or ends with one newline
+    - exit code: 1
+
+      Would fix only_newlines.txt
+      Would fix extra.txt
+      Would fix missing.txt
+
+    ----- stderr -----
+    "#);
+    cmd_snapshot!(context, context.run().arg("--files").args(["clean.txt", "empty.txt"]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    fix end of files.........................................................Passed
+
+    ----- stderr -----
+    "#);
+
+    for ((name, contents), modified) in files.into_iter().zip(modified) {
+        assert_eq!(context.read(name), contents);
+        assert_eq!(fs_err::metadata(context.child(name))?.modified()?, modified);
+    }
     Ok(())
 }
 
 #[test]
-fn file_contents_sorter_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn file_contents_sorter_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: file-contents-sorter
                 files: ^allowlist\.txt$
                 args: [--ignore-case]
-    "});
+    "})
+        .with_file("allowlist.txt", "Banana\n\napple\nApricot\n")
+        .with_file("ignored.txt", "zebra\nant\n")
+        .init_git();
 
-    let cwd = context.work_dir();
-    cwd.child("allowlist.txt")
-        .write_str("Banana\n\napple\nApricot\n")?;
-    cwd.child("ignored.txt").write_str("zebra\nant\n")?;
-
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     file contents sorter.....................................................Failed
     - hook id: file-contents-sorter
+    - description: Sorts the lines in specified files (defaults to alphabetical)
     - exit code: 1
     - files were modified by this hook
 
@@ -195,9 +858,9 @@ fn file_contents_sorter_hook() -> Result<()> {
     ant
     ");
 
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -205,66 +868,302 @@ fn file_contents_sorter_hook() -> Result<()> {
 
     ----- stderr -----
     ");
+}
 
+#[test]
+fn builtin_hook_checks_filename_from_args_after_options() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: file-contents-sorter
+                args: [--ignore-case, configured.txt, configured.txt, selected.txt]
+                files: ^selected\.txt$
+    "})
+        .with_file("configured.txt", "beta\nAlpha\n")
+        .with_file("selected.txt", "Beta\nalpha\n")
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @r"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    file contents sorter.....................................................Failed
+    - hook id: file-contents-sorter
+    - description: Sorts the lines in specified files (defaults to alphabetical)
+    - exit code: 1
+    - files were modified by this hook
+
+      Sorting configured.txt
+      Sorting selected.txt
+
+    ----- stderr -----
+    ");
+
+    assert_eq!(context.read("configured.txt"), "Alpha\nbeta\n");
+    assert_eq!(context.read("selected.txt"), "alpha\nBeta\n");
+}
+
+#[test]
+fn file_contents_sorter_check() -> Result<()> {
+    let files = [
+        ("case-dirty.txt", "Banana\napple\n"),
+        ("case-clean.txt", "apple\nBanana\n"),
+        ("unique-dirty.txt", "alpha\nalpha\nbeta\n"),
+        ("unique-clean.txt", "alpha\nbeta\n"),
+        ("unique-crlf.txt", "alpha\r\nbeta\r\n"),
+        ("unique-empty.txt", ""),
+    ];
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: file-contents-sorter
+                name: case-insensitive sorter
+                files: ^case-.*\.txt$
+                args: [--check, --ignore-case]
+              - id: file-contents-sorter
+                name: unique sorter
+                files: ^unique-.*\.txt$
+                args: [--check, --unique]
+    "})
+        .with_files(files)
+        .init_git();
+
+    let mut modified = Vec::new();
+    for (name, _) in files {
+        let path = context.child(name);
+        #[cfg(unix)]
+        fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o444))?;
+        modified.push(fs_err::metadata(&path)?.modified()?);
+    }
+
+    cmd_snapshot!(context, context.run(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    case-insensitive sorter..................................................Failed
+    - hook id: file-contents-sorter
+    - description: Sorts the lines in specified files (defaults to alphabetical)
+    - exit code: 1
+
+      Would sort case-dirty.txt
+    unique sorter............................................................Failed
+    - hook id: file-contents-sorter
+    - description: Sorts the lines in specified files (defaults to alphabetical)
+    - exit code: 1
+
+      Would sort unique-crlf.txt
+      Would sort unique-dirty.txt
+
+    ----- stderr -----
+    "#);
+    cmd_snapshot!(context, context.run().arg("--files").args(["case-clean.txt", "unique-clean.txt", "unique-empty.txt"]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    case-insensitive sorter..................................................Passed
+    unique sorter............................................................Passed
+
+    ----- stderr -----
+    "#);
+
+    for ((name, contents), modified) in files.into_iter().zip(modified) {
+        assert_eq!(context.read(name), contents);
+        assert_eq!(fs_err::metadata(context.child(name))?.modified()?, modified);
+    }
     Ok(())
 }
 
 #[test]
-fn forbid_new_submodules_hook_in_workspace_project() -> Result<()> {
-    let context = TestContext::new();
-    let cwd = context.work_dir();
-    context.init_project();
+fn requirements_txt_fixer_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: requirements-txt-fixer
+    "})
+        .with_file(
+            "requirements.txt",
+            indoc::indoc! {"
+        requests==2
+        # Flask is needed by the web application.
+        Flask==3
+        requests==2
+        pkg-resources==0.0.0
+    "},
+        )
+        .with_file("requirements.in", "z-project\na-project\n")
+        .init_git();
 
-    context.write_pre_commit_config("repos: []\n");
-    cwd.child("project2").create_dir_all()?;
-    cwd.child("project2")
-        .child(PRE_COMMIT_CONFIG_YAML)
-        .write_str(indoc::indoc! {r"
+    cmd_snapshot!(context, context.run(), @r"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    fix requirements.txt.....................................................Failed
+    - hook id: requirements-txt-fixer
+    - description: Sorts entries in requirements.txt
+    - exit code: 1
+    - files were modified by this hook
+
+      Sorting requirements.txt
+
+    ----- stderr -----
+    ");
+
+    assert_eq!(
+        context.read("requirements.txt"),
+        indoc::indoc! {"
+            # Flask is needed by the web application.
+            Flask==3
+            requests==2
+        "}
+    );
+    assert_eq!(context.read("requirements.in"), "z-project\na-project\n");
+
+    context.git().add(".");
+    cmd_snapshot!(context, context.run(), @r"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    fix requirements.txt.....................................................Passed
+
+    ----- stderr -----
+    ");
+
+    context.write_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: requirements-txt-fixer
+              - id: check-json
+        "});
+
+    context.write_file("requirements.txt", "flask\n  requests==2\n");
+    context.write_file("valid.json", "{}\n");
+    context.git().add(".");
+
+    cmd_snapshot!(context, context.run(), @r"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    fix requirements.txt.....................................................Failed
+    - hook id: requirements-txt-fixer
+    - description: Sorts entries in requirements.txt
+    - exit code: 1
+
+      requirements.txt:2: requirement entry starts with whitespace
+    check json...............................................................Passed
+
+    ----- stderr -----
+    ");
+
+    assert_eq!(context.read("requirements.txt"), "flask\n  requests==2\n");
+}
+
+#[test]
+fn requirements_txt_fixer_check() -> Result<()> {
+    let files = [
+        (
+            "requirements.txt",
+            "requests==2\nFlask==3\nrequests==2\npkg-resources==0.0.0\n",
+        ),
+        ("requirements-invalid.txt", "flask\n  requests==2\n"),
+        ("constraints.txt", "flask\nrequests\n"),
+        ("requirements-empty.txt", ""),
+    ];
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: requirements-txt-fixer
+                args: [--check]
+    "})
+        .with_files(files)
+        .init_git();
+
+    let mut modified = Vec::new();
+    for (name, _) in files {
+        let path = context.child(name);
+        #[cfg(unix)]
+        fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o444))?;
+        modified.push(fs_err::metadata(&path)?.modified()?);
+    }
+
+    cmd_snapshot!(context, context.run(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    fix requirements.txt.....................................................Failed
+    - hook id: requirements-txt-fixer
+    - description: Sorts entries in requirements.txt
+    - exit code: 1
+
+      Would sort requirements.txt
+      requirements-invalid.txt:2: requirement entry starts with whitespace
+
+    ----- stderr -----
+    "#);
+    cmd_snapshot!(context, context.run().arg("--files").args(["constraints.txt", "requirements-empty.txt"]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    fix requirements.txt.....................................................Passed
+
+    ----- stderr -----
+    "#);
+
+    for ((name, contents), modified) in files.into_iter().zip(modified) {
+        assert_eq!(context.read(name), contents);
+        assert_eq!(fs_err::metadata(context.child(name))?.modified()?, modified);
+    }
+    Ok(())
+}
+
+#[test]
+fn forbid_new_submodules_hook_in_workspace_project() {
+    let context = TestEnv::new()
+        .with_config("repos: []\n")
+        .with_file(
+            "project2/.pre-commit-config.yaml",
+            indoc::indoc! {r"
             repos:
               - repo: builtin
                 hooks:
                   - id: forbid-new-submodules
-        "})?;
+        "},
+        )
+        .init_git();
 
-    context.git_add(".");
-    context.git_commit("Initial commit");
+    context.git().commit("Initial commit");
 
-    let submodule_path = cwd.child("project2/sub module");
-    submodule_path.create_dir_all()?;
-    git_cmd(&submodule_path)
-        .arg("-c")
-        .arg("init.defaultBranch=master")
-        .arg("init")
-        .assert()
-        .success();
-    submodule_path.child("README.md").write_str("submodule\n")?;
-    git_cmd(&submodule_path)
-        .arg("add")
-        .arg("README.md")
-        .assert()
-        .success();
-    git_cmd(&submodule_path)
-        .args(["commit", "-m", "Initial commit"])
-        .assert()
-        .success();
+    let context = context.with_file("project2/sub module/README.md", "submodule\n");
+    let submodule_path = context.child("project2/sub module");
+    context
+        .git_at(&submodule_path)
+        .init()
+        .add("README.md")
+        .commit("Initial commit");
 
-    git_cmd(cwd)
-        .args([
-            "submodule",
-            "add",
-            "./project2/sub module",
-            "project2/sub module",
-        ])
-        .assert()
-        .success();
+    context.git().run([
+        "submodule",
+        "add",
+        "./project2/sub module",
+        "project2/sub module",
+    ]);
 
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     × project2
       forbid new submodules..................................................Failed
       - hook id: forbid-new-submodules
+      - description: Prevents the addition of new Git submodules
       - exit code: 1
 
         sub module: new submodule introduced
@@ -276,64 +1175,47 @@ fn forbid_new_submodules_hook_in_workspace_project() -> Result<()> {
 
     ----- stderr -----
     "#);
-
-    Ok(())
 }
 
 #[test]
-fn check_yaml_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_yaml_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-yaml
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files
-    cwd.child("valid.yaml").write_str("a: 1")?;
-    cwd.child("invalid.yaml").write_str("a: b: c")?;
-    cwd.child("duplicate.yaml").write_str("a: 1\na: 2")?;
-    cwd.child("empty.yaml").touch()?;
-
-    context.git_add(".");
+    "})
+        .with_file("valid.yaml", "a: 1")
+        .with_file("invalid.yaml", "a: b: c")
+        .with_file("duplicate.yaml", "a: 1\na: 2")
+        .with_file("empty.yaml", "")
+        .init_git();
 
     // First run: hooks should fail
-    cmd_snapshot!(context.filters(), context.run(), @"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     check yaml...............................................................Failed
     - hook id: check-yaml
+    - description: Checks YAML files for parseable syntax
     - exit code: 1
 
-      duplicate.yaml: Failed to yaml decode (error: line 2 column 1: duplicate mapping key: a not allowed here
-       --> <input>:2:1
-        |
-      1 | a: 1
-      2 | a: 2
-        | ^ duplicate mapping key: a not allowed here)
-      invalid.yaml: Failed to yaml decode (error: line 1 column 5: mapping values are not allowed in this context
-       --> <input>:1:5
-        |
-      1 | a: b: c
-        |     ^ mapping values are not allowed in this context)
+      duplicate.yaml: Failed to yaml decode (duplicate mapping key `a` is not allowed here at line 2, column 1)
+      invalid.yaml: Failed to yaml decode (mapping values are not allowed in this context at line 1, column 5)
 
     ----- stderr -----
-    ");
+    "#);
 
     // Fix the files
-    cwd.child("invalid.yaml").write_str("a:\n  b: c")?;
-    cwd.child("duplicate.yaml").write_str("a: 1\nb: 2")?;
+    context.write_file("invalid.yaml", "a:\n  b: c");
+    context.write_file("duplicate.yaml", "a: 1\nb: 2");
 
-    context.git_add(".");
+    context.git().add(".");
 
     // Second run: hooks should now pass
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -341,16 +1223,12 @@ fn check_yaml_hook() -> Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn check_yaml_multiple_document() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_yaml_multiple_document() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
@@ -359,73 +1237,89 @@ fn check_yaml_multiple_document() -> Result<()> {
                 args: [ --allow-multiple-documents ]
               - id: check-yaml
                 name: disallow multiple documents
-    "});
-
-    context
-        .work_dir()
-        .child("multiple.yaml")
-        .write_str(indoc::indoc! {r"
+    "})
+        .with_file(
+            "multiple.yaml",
+            indoc::indoc! {r"
         ---
         a: 1
         ---
         b: 2
         "
-        })?;
+            },
+        )
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     allow multiple documents.................................................Passed
     disallow multiple documents..............................................Failed
     - hook id: check-yaml
+    - description: Checks YAML files for parseable syntax
     - exit code: 1
 
-      multiple.yaml: Failed to yaml decode (error: line 4 column 1: only single YAML document expected but multiple found
-       --> <input>:4:1
-        |
-      2 | a: 1
-      3 | ---
-      4 | b: 2
-        | ^ only single YAML document expected but multiple found)
+      multiple.yaml: Failed to yaml decode (only single YAML document expected but multiple found at line 4, column 1)
 
     ----- stderr -----
-    ");
-
-    Ok(())
+    "#);
 }
 
 #[test]
-fn check_vcs_permalinks_builtin() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
+fn check_yaml_disallow_unknown_tags() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-yaml
+                name: allow unknown tags
+              - id: check-yaml
+                name: reject unknown tags
+                args: [ --disallow-unknown-tags ]
+    "})
+        .with_file("tagged.yaml", "foo: !reference [.bar, script]\n")
+        .init_git();
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    cmd_snapshot!(context, context.run(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    allow unknown tags.......................................................Passed
+    reject unknown tags......................................................Failed
+    - hook id: check-yaml
+    - description: Checks YAML files for parseable syntax
+    - exit code: 1
+
+      tagged.yaml: Failed to yaml decode (unsupported tag `!reference` at line 1, column 17)
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn check_vcs_permalinks_builtin() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-vcs-permalinks
                 args: [--additional-github-domain=github.example.com]
-    "});
-
-    context
-        .work_dir()
-        .child("links.md")
-        .write_str(indoc::indoc! {r"
+    "})
+        .with_file("links.md", indoc::indoc! {r"
         See https://github.com/owner/repo/blob/main/file.py#L10 and https://github.example.com/owner/repo/blob/master/src/lib.rs#L5 for context.
         https://github.com/owner/repo/blob/abcdef1234567890abcdef1234567890abcdef12/file.py#L10
-    "})?;
+    "}).init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     check vcs permalinks.....................................................Failed
     - hook id: check-vcs-permalinks
+    - description: Ensures that links to VCS websites are permalinks
     - exit code: 1
 
       Non-permanent github link detected: links.md:1:https://github.com/owner/repo/blob/main/file.py#L10
@@ -433,57 +1327,49 @@ fn check_vcs_permalinks_builtin() -> Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn check_json_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_json_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-json
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files
-    cwd.child("valid.json").write_str(r#"{"a": 1}"#)?;
-    cwd.child("invalid.json").write_str(r#"{"a": 1,}"#)?;
-    cwd.child("duplicate.json")
-        .write_str(r#"{"a": 1, "a": 2}"#)?;
-    cwd.child("empty.json").touch()?;
-
-    context.git_add(".");
+    "})
+        .with_file("valid.json", r#"{"a": 1}"#)
+        .with_file("invalid.json", r#"{"a": 1,}"#)
+        .with_file("duplicate.json", r#"{"a": 1, "a": 2}"#)
+        .with_file("empty.json", "")
+        .init_git();
 
     // First run: hooks should fail
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
     check json...............................................................Failed
     - hook id: check-json
+    - description: Checks JSON files for parseable syntax
     - exit code: 1
 
-      duplicate.json: Failed to json decode (duplicate key `a` at line 1 column 12)
-      invalid.json: Failed to json decode (trailing comma at line 1 column 9)
+      duplicate.json: Failed to json decode (duplicate key `a` at line 1 column 10)
+      empty.json: Failed to json decode (EOF while parsing a value at line 1 column 0)
+      invalid.json: Failed to json decode (trailing comma at line 1 column 8)
 
     ----- stderr -----
     ");
 
     // Fix the files
-    cwd.child("invalid.json").write_str(r#"{"a": 1}"#)?;
-    cwd.child("duplicate.json")
-        .write_str(r#"{"a": 1, "b": 2}"#)?;
+    context.write_file("invalid.json", r#"{"a": 1}"#);
+    context.write_file("duplicate.json", r#"{"a": 1, "b": 2}"#);
+    context.write_file("empty.json", "null");
 
-    context.git_add(".");
+    context.git().add(".");
 
     // Second run: hooks should now pass
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -491,41 +1377,32 @@ fn check_json_hook() -> Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn mixed_line_ending_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn mixed_line_ending_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: mixed-line-ending
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files
-    cwd.child("mixed.txt")
-        .write_str("line1\nline2\r\nline3\r\n")?;
-    cwd.child("only_lf.txt").write_str("line1\nline2\n")?;
-    cwd.child("only_crlf.txt").write_str("line1\r\nline2\r\n")?;
-    cwd.child("no_endings.txt").write_str("hello world")?;
-    cwd.child("empty.txt").touch()?;
-
-    context.git_add(".");
+    "})
+        .with_file("mixed.txt", "line1\nline2\r\nline3\r\n")
+        .with_file("only_lf.txt", "line1\nline2\n")
+        .with_file("only_crlf.txt", "line1\r\nline2\r\n")
+        .with_file("no_endings.txt", "hello world")
+        .with_file("empty.txt", "")
+        .init_git();
 
     // First run: hooks should fail and fix the files
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     mixed line ending........................................................Failed
     - hook id: mixed-line-ending
+    - description: Replaces or checks mixed line endings
     - exit code: 1
     - files were modified by this hook
 
@@ -549,10 +1426,10 @@ fn mixed_line_ending_hook() -> Result<()> {
     line2
     ");
 
-    context.git_add(".");
+    context.git().add(".");
 
     // Second run: hooks should now pass.
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -562,24 +1439,22 @@ fn mixed_line_ending_hook() -> Result<()> {
     ");
 
     // Test with --fix=no
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: mixed-line-ending
                 args: ['--fix=no']
     "});
-    context
-        .work_dir()
-        .child("mixed.txt")
-        .write_str("line1\nline2\r\n")?;
-    context.git_add(".");
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    context.write_file("mixed.txt", "line1\nline2\r\n");
+    context.git().add(".");
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     mixed line ending........................................................Failed
     - hook id: mixed-line-ending
+    - description: Replaces or checks mixed line endings
     - exit code: 1
 
       mixed.txt: mixed line endings
@@ -592,24 +1467,22 @@ fn mixed_line_ending_hook() -> Result<()> {
     ");
 
     // Test with --fix=crlf
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: mixed-line-ending
                 args: ['--fix', 'crlf']
     "});
-    context
-        .work_dir()
-        .child("mixed.txt")
-        .write_str("line1\nline2\r\n")?;
-    context.git_add(".");
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    context.write_file("mixed.txt", "line1\nline2\r\n");
+    context.git().add(".");
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     mixed line ending........................................................Failed
     - hook id: mixed-line-ending
+    - description: Replaces or checks mixed line endings
     - exit code: 1
     - files were modified by this hook
 
@@ -625,19 +1498,16 @@ fn mixed_line_ending_hook() -> Result<()> {
     ");
 
     // Test mixed args with missing value for `--fix`
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: mixed-line-ending
                 args: ['--fix']
     "});
-    context
-        .work_dir()
-        .child("mixed.txt")
-        .write_str("line1\nline2\r\nline3\n")?;
-    context.git_add(".");
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    context.write_file("mixed.txt", "line1\nline2\r\nline3\n");
+    context.git().add(".");
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 2
     ----- stdout -----
@@ -647,43 +1517,167 @@ fn mixed_line_ending_hook() -> Result<()> {
       caused by: error: a value is required for '--fix <FIX>' but none was supplied
       [possible values: auto, no, lf, crlf, cr]
     ");
-
-    Ok(())
 }
 
 #[test]
-fn check_added_large_files_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    // Create an initial commit
-    let cwd = context.work_dir();
-    cwd.child("README.md").write_str("Initial commit")?;
-    context.git_add(".");
-    context.git_commit("Initial commit");
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn normalize_indentation_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
-              - id: check-added-large-files
-                args: ['--maxkb', '1']
+              - id: normalize-indentation
+                files: '\.txt$'
+    "})
+        .with_file("mixed.txt", "\tone\n  \ttwo\n\n\t\n  three\tx\n")
+        .with_file("spaces.txt", "    one\n      two\n")
+        .with_file("empty.txt", "")
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    normalize indentation....................................................Failed
+    - hook id: normalize-indentation
+    - description: Converts leading indentation to spaces or tabs
+    - exit code: 1
+    - files were modified by this hook
+
+      Fixing mixed.txt
+
+    ----- stderr -----
+    ");
+    assert_eq!(
+        context.read("mixed.txt"),
+        "    one\n    two\n\n\t\n  three\tx\n"
+    );
+
+    context.git().add(".");
+    cmd_snapshot!(context, context.run(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    normalize indentation....................................................Passed
+
+    ----- stderr -----
+    ");
+
+    // Tabs with a custom tab size, where partial tab stops keep their spaces.
+    context.write_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: normalize-indentation
+                files: '\.txt$'
+                args: ['--indent=tabs', '--tab-size=2']
     "});
+    context.git().add(".");
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    normalize indentation....................................................Failed
+    - hook id: normalize-indentation
+    - description: Converts leading indentation to spaces or tabs
+    - exit code: 1
+    - files were modified by this hook
 
-    // Create test files
-    cwd.child("small_file.txt").write_str("Hello World\n")?;
-    let large_file = cwd.child("large_file.txt");
-    large_file.write_binary(&[0; 2048])?; // 2KB file
+      Fixing mixed.txt
+      Fixing spaces.txt
 
-    context.git_add(".");
+    ----- stderr -----
+    ");
+    assert_eq!(context.read("spaces.txt"), "\t\tone\n\t\t\ttwo\n");
+}
+
+#[test]
+fn normalize_indentation_check_does_not_modify_files() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: normalize-indentation
+                files: '\.txt$'
+                args: ['--check']
+    "})
+        .with_file("tabs.txt", "\tone\n")
+        .with_file("spaces.txt", "    one\n")
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    normalize indentation....................................................Failed
+    - hook id: normalize-indentation
+    - description: Converts leading indentation to spaces or tabs
+    - exit code: 1
+
+      tabs.txt: indentation needs normalization
+
+    ----- stderr -----
+    ");
+    assert_eq!(context.read("tabs.txt"), "\tone\n");
+}
+
+#[test]
+fn normalize_indentation_rejects_zero_tab_size() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: normalize-indentation
+                files: '\.txt$'
+                args: ['--tab-size=0']
+    "})
+        .with_file("file.txt", "\tone\n")
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to run hook `normalize-indentation`
+      caused by: error: invalid value '0' for '--tab-size <TAB_SIZE>': 0 is not in 1..=255
+
+      caused by: 0 is not in 1..=255
+    ");
+}
+
+#[test]
+fn check_added_large_files_hook() {
+    // Create an initial commit
+    let context = TestEnv::new()
+        .with_file("README.md", "Initial commit")
+        .init_git();
+    context.git().commit("Initial commit");
+
+    let context = context
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: builtin
+                hooks:
+                  - id: check-added-large-files
+                    args: ['--maxkb', '1']
+        "})
+        .with_file("small_file.txt", [0_u8; 1024])
+        .with_file("large_file.txt", [0_u8; 1025]);
+
+    context.git().add(".");
 
     // First run: hook should fail because of the large file
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     check for added large files..............................................Failed
     - hook id: check-added-large-files
+    - description: Prevents giant files from being committed
     - exit code: 1
 
       large_file.txt (2 KB) exceeds 1 KB
@@ -692,15 +1686,13 @@ fn check_added_large_files_hook() -> Result<()> {
     ");
 
     // Commit the files
-    context.git_add(".");
-    context.git_commit("Add large file");
+    context.git().add(".").commit("Add large file");
 
     // Create a new unstaged large file
-    let unstaged_large_file = cwd.child("unstaged_large_file.txt");
-    unstaged_large_file.write_binary(&[0; 2048])?; // 2KB file
-    context.git_add("unstaged_large_file.txt");
+    context.write_file("unstaged_large_file.txt", [0_u8; 2048]);
+    context.git().add("unstaged_large_file.txt");
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
@@ -709,12 +1701,13 @@ fn check_added_large_files_hook() -> Result<()> {
     "});
 
     // Second run: the hook should check all files even if not staged
-    cmd_snapshot!(context.filters(), context.run().arg("--all-files"), @r#"
+    cmd_snapshot!(context, context.run().arg("--all-files"), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     check for added large files..............................................Failed
     - hook id: check-added-large-files
+    - description: Prevents giant files from being committed
     - exit code: 1
 
       large_file.txt (2 KB) exceeds 1 KB
@@ -723,26 +1716,30 @@ fn check_added_large_files_hook() -> Result<()> {
     ----- stderr -----
     "#);
 
-    context.git_rm("unstaged_large_file.txt");
-    context.git_clean();
+    context
+        .git()
+        .rm("unstaged_large_file.txt")
+        .run(["clean", "-fdx"]);
 
     // Test git-lfs integration
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-added-large-files
                 args: ['--maxkb=1']
-    "});
-    cwd.child(".gitattributes")
-        .write_str("*.dat filter=lfs diff=lfs merge=lfs -text")?;
-    context.git_add(".gitattributes");
-    let lfs_file = cwd.child("lfs_file.dat");
-    lfs_file.write_binary(&[0; 2048])?; // 2KB file
-    context.git_add(".");
+        "});
+
+    context.write_file(
+        ".gitattributes",
+        "*.dat filter=lfs diff=lfs merge=lfs -text",
+    );
+    context.git().add(".gitattributes");
+    context.write_file("lfs_file.dat", [0_u8; 2048]);
+    context.git().add(".");
 
     // Third run: hook should pass because the large file is tracked by git-lfs
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -750,39 +1747,65 @@ fn check_added_large_files_hook() -> Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn check_added_large_files_workspace_mode_respects_project_relative_lfs_paths() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
+fn check_added_large_files_zero_limit() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-added-large-files
+                args: ['--maxkb=0']
+                files: '\.bin$'
+    "})
+        .with_file("empty.bin", "")
+        .with_file("nonempty.bin", [0_u8; 1])
+        .init_git();
 
-    context.write_pre_commit_config("repos: []\n");
+    cmd_snapshot!(context, context.run(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check for added large files..............................................Failed
+    - hook id: check-added-large-files
+    - description: Prevents giant files from being committed
+    - exit code: 1
 
+      nonempty.bin (1 KB) exceeds 0 KB
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn check_added_large_files_workspace_mode_respects_project_relative_lfs_paths() {
     // Regression: builtin hooks receive project-relative filenames even in workspace mode.
     // `check-added-large-files` must therefore resolve git-lfs attributes relative to the
     // nested project root, not the workspace root.
-    let app = context.work_dir().child("app");
-    app.create_dir_all()?;
     // Use `--enforce-all` so this regression isolates git-lfs attribute lookup in workspace
     // mode instead of depending on the separate staged-file path filtering behavior.
-    app.child(PRE_COMMIT_CONFIG_YAML)
-        .write_str(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config("repos: []\n")
+        .with_project_config(
+            "app",
+            indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-added-large-files
                 args: ['--maxkb', '1', '--enforce-all']
-    "})?;
-    app.child(".gitattributes")
-        .write_str("*.dat filter=lfs diff=lfs merge=lfs -text")?;
-    app.child("large.dat").write_binary(&[0; 2048])?;
+    "},
+        )
+        .with_file(
+            "app/.gitattributes",
+            "*.dat filter=lfs diff=lfs merge=lfs -text",
+        )
+        .with_file("app/large.dat", [0; 2048])
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -791,74 +1814,60 @@ fn check_added_large_files_workspace_mode_respects_project_relative_lfs_paths() 
 
     ----- stderr -----
     "#);
-
-    Ok(())
 }
 
 #[test]
-fn check_added_large_files_workspace_mode_respects_project_relative_added_files() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config("repos: []\n");
-
-    let app = context.work_dir().child("app");
-    app.create_dir_all()?;
-    app.child(PRE_COMMIT_CONFIG_YAML)
-        .write_str(indoc::indoc! {r"
+fn check_added_large_files_workspace_mode_respects_project_relative_added_files() {
+    let context = TestEnv::new()
+        .with_config("repos: []\n")
+        .with_file(
+            "app/.pre-commit-config.yaml",
+            indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-added-large-files
                 args: ['--maxkb', '1']
-    "})?;
-    app.child("large.bin").write_binary(&[0; 2048])?;
+    "},
+        )
+        .with_file("app/large.bin", [0; 2048])
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     × app
       check for added large files............................................Failed
       - hook id: check-added-large-files
+      - description: Prevents giant files from being committed
       - exit code: 1
 
         large.bin (2 KB) exceeds 1 KB
 
     ----- stderr -----
     "#);
-
-    Ok(())
 }
 
 #[test]
-fn tracked_file_exceeds_large_file_limit() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn tracked_file_exceeds_large_file_limit() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-added-large-files
                 args: ['--maxkb', '1']
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create and commit a large file
-    let large_file = cwd.child("large_file.txt");
-    large_file.write_binary(&[0; 2048])?; // 2KB file
-    context.git_add(".");
-    context.git_commit("Add large file");
+    "})
+        .with_file("large_file.txt", [0; 2048])
+        .init_git(); // 2KB file
+    context.git().add(".").commit("Add large file");
     // Modify the large file
-    large_file.write_binary(&[0; 4096])?; // 4KB file
-    context.git_add(".");
+    context.write_file("large_file.txt", [0; 4096]); // 4KB file
+    context.git().add(".");
 
     // Run the hook: it should pass because the file is already tracked
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -866,27 +1875,20 @@ fn tracked_file_exceeds_large_file_limit() -> Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn builtin_hooks_workspace_mode() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn builtin_hooks_workspace_mode() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: meta
             hooks:
               - id: identity
-    "});
-
-    // Subproject with built-in hooks.
-    let app = context.work_dir().child("app");
-    app.create_dir_all()?;
-    app.child(PRE_COMMIT_CONFIG_YAML)
-        .write_str(indoc::indoc! {r"
+    "})
+        .with_file(
+            "app/.pre-commit-config.yaml",
+            indoc::indoc! {r"
         repos:
           - repo: meta
             hooks:
@@ -900,32 +1902,26 @@ fn builtin_hooks_workspace_mode() -> Result<()> {
               - id: trailing-whitespace
               - id: check-added-large-files
                 args: ['--maxkb', '1']
-    "})?;
-
-    app.child("eof_no_newline.txt")
-        .write_str("No trailing newline")?;
-    app.child("eof_multiple_lf.txt").write_str("Multiple\n\n")?;
-    app.child("mixed.txt").write_str("line1\nline2\r\n")?;
-    app.child("trailing_ws.txt")
-        .write_str("line with trailing space \n")?;
-    app.child("correct.txt").write_str("All good here\n")?;
-
-    app.child("invalid.yaml").write_str("a: b: c")?;
-    app.child("duplicate.yaml").write_str("a: 1\na: 2")?;
-    app.child("empty.yaml").touch()?;
-
-    app.child("invalid.json").write_str(r#"{"a": 1,}"#)?;
-    app.child("duplicate.json")
-        .write_str(r#"{"a": 1, "a": 2}"#)?;
-    app.child("empty.json").touch()?;
-
-    // 2KB file to trigger check-added-large-files (1 KB threshold).
-    app.child("large.bin").write_binary(&[0u8; 2048])?;
-
-    context.git_add(".");
+    "},
+        )
+        .with_files([
+            ("app/eof_no_newline.txt", "No trailing newline"),
+            ("app/eof_multiple_lf.txt", "Multiple\n\n"),
+            ("app/mixed.txt", "line1\nline2\r\n"),
+            ("app/trailing_ws.txt", "line with trailing space \n"),
+            ("app/correct.txt", "All good here\n"),
+            ("app/invalid.yaml", "a: b: c"),
+            ("app/duplicate.yaml", "a: 1\na: 2"),
+            ("app/empty.yaml", ""),
+            ("app/invalid.json", r#"{"a": 1,}"#),
+            ("app/duplicate.json", r#"{"a": 1, "a": 2}"#),
+            ("app/empty.json", ""),
+        ])
+        .with_file("app/large.bin", [0u8; 2048])
+        .init_git();
 
     // First run: expect failures and auto-fixes where applicable.
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -949,6 +1945,7 @@ fn builtin_hooks_workspace_mode() -> Result<()> {
         large.bin
       fix end of files.......................................................Failed
       - hook id: end-of-file-fixer
+      - description: Ensures that a file is either empty, or ends with one newline
       - exit code: 1
       - files were modified by this hook
 
@@ -960,39 +1957,36 @@ fn builtin_hooks_workspace_mode() -> Result<()> {
         Fixing invalid.yaml
       check yaml.............................................................Failed
       - hook id: check-yaml
+      - description: Checks YAML files for parseable syntax
       - exit code: 1
 
-        duplicate.yaml: Failed to yaml decode (error: line 2 column 1: duplicate mapping key: a not allowed here
-         --> <input>:2:1
-          |
-        1 | a: 1
-        2 | a: 2
-          | ^ duplicate mapping key: a not allowed here)
-        invalid.yaml: Failed to yaml decode (error: line 1 column 5: mapping values are not allowed in this context
-         --> <input>:1:5
-          |
-        1 | a: b: c
-          |     ^ mapping values are not allowed in this context)
+        duplicate.yaml: Failed to yaml decode (duplicate mapping key `a` is not allowed here at line 2, column 1)
+        invalid.yaml: Failed to yaml decode (mapping values are not allowed in this context at line 1, column 5)
       check json.............................................................Failed
       - hook id: check-json
+      - description: Checks JSON files for parseable syntax
       - exit code: 1
 
-        duplicate.json: Failed to json decode (duplicate key `a` at line 1 column 12)
-        invalid.json: Failed to json decode (trailing comma at line 1 column 9)
+        duplicate.json: Failed to json decode (duplicate key `a` at line 1 column 10)
+        empty.json: Failed to json decode (EOF while parsing a value at line 1 column 0)
+        invalid.json: Failed to json decode (trailing comma at line 1 column 8)
       mixed line ending......................................................Failed
       - hook id: mixed-line-ending
+      - description: Replaces or checks mixed line endings
       - exit code: 1
       - files were modified by this hook
 
         Fixing mixed.txt
       trim trailing whitespace...............................................Failed
       - hook id: trailing-whitespace
+      - description: Trims trailing whitespace
       - exit code: 1
       - files were modified by this hook
 
         Fixing trailing_ws.txt
       check for added large files............................................Failed
       - hook id: check-added-large-files
+      - description: Prevents giant files from being committed
       - exit code: 1
 
         large.bin (2 KB) exceeds 1 KB
@@ -1017,20 +2011,19 @@ fn builtin_hooks_workspace_mode() -> Result<()> {
         app/trailing_ws.txt
 
     ----- stderr -----
-    "#);
+    ");
 
     // Manually fix the files that can't be auto-fixed.
-    app.child("invalid.yaml").write_str("a:\n  b: c\n")?;
-    app.child("duplicate.yaml").write_str("a: 1\nb: 2\n")?;
-    app.child("invalid.json")
-        .write_str(concat!(r#"{"a": 1}"#, "\n"))?;
-    app.child("duplicate.json")
-        .write_str(concat!(r#"{"a": 1, "b": 2}"#, "\n"))?;
-    app.child("large.bin").write_binary(&[0u8; 100])?;
-    context.git_add(".");
+    context.write_file("app/invalid.yaml", "a:\n  b: c\n");
+    context.write_file("app/duplicate.yaml", "a: 1\nb: 2\n");
+    context.write_file("app/invalid.json", concat!(r#"{"a": 1}"#, "\n"));
+    context.write_file("app/duplicate.json", concat!(r#"{"a": 1, "b": 2}"#, "\n"));
+    context.write_file("app/empty.json", "null\n");
+    context.write_file("app/large.bin", [0u8; 100]);
+    context.git().add(".");
 
     // Second run: all hooks should now pass.
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1080,43 +2073,37 @@ fn builtin_hooks_workspace_mode() -> Result<()> {
 
     ----- stderr -----
     "#);
-
-    Ok(())
 }
 
 #[test]
-fn fix_byte_order_marker_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn fix_byte_order_marker_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: fix-byte-order-marker
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files
-    cwd.child("without_bom.txt").write_str("Hello, World!")?;
-    cwd.child("with_bom.txt").write_binary(&[
-        0xef, 0xbb, 0xbf, b'H', b'e', b'l', b'l', b'o', b',', b' ', b'W', b'o', b'r', b'l', b'd',
-        b'!',
-    ])?;
-    cwd.child("bom_only.txt")
-        .write_binary(&[0xef, 0xbb, 0xbf])?;
-    cwd.child("empty.txt").touch()?;
-
-    context.git_add(".");
+    "})
+        .with_file("without_bom.txt", "Hello, World!")
+        .with_file(
+            "with_bom.txt",
+            [
+                0xef, 0xbb, 0xbf, b'H', b'e', b'l', b'l', b'o', b',', b' ', b'W', b'o', b'r', b'l',
+                b'd', b'!',
+            ],
+        )
+        .with_file("bom_only.txt", [0xef, 0xbb, 0xbf])
+        .with_file("empty.txt", "")
+        .init_git();
 
     // First run: hooks should fix files with BOM
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     fix utf-8 byte order marker..............................................Failed
     - hook id: fix-byte-order-marker
+    - description: Removes UTF-8 byte order marker
     - exit code: 1
     - files were modified by this hook
 
@@ -1132,10 +2119,10 @@ fn fix_byte_order_marker_hook() -> Result<()> {
     assert_eq!(context.read("without_bom.txt"), "Hello, World!");
     assert_eq!(context.read("empty.txt"), "");
 
-    context.git_add(".");
+    context.git().add(".");
 
     // Second run: all should pass now
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1143,28 +2130,79 @@ fn fix_byte_order_marker_hook() -> Result<()> {
 
     ----- stderr -----
     ");
+}
 
+#[test]
+fn fix_byte_order_marker_check() -> Result<()> {
+    let files = [
+        ("with_bom.txt", "\u{feff}Hello, World!"),
+        ("bom_only.txt", "\u{feff}"),
+        ("clean.txt", "Hello, World!"),
+        ("short.txt", "Hi"),
+        ("empty.txt", ""),
+    ];
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: fix-byte-order-marker
+                args: [--check]
+    "})
+        .with_files(files)
+        .init_git();
+
+    let mut modified = Vec::new();
+    for (name, _) in files {
+        let path = context.child(name);
+        #[cfg(unix)]
+        fs_err::set_permissions(&path, std::fs::Permissions::from_mode(0o444))?;
+        modified.push(fs_err::metadata(&path)?.modified()?);
+    }
+
+    cmd_snapshot!(context, context.run(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    fix utf-8 byte order marker..............................................Failed
+    - hook id: fix-byte-order-marker
+    - description: Removes UTF-8 byte order marker
+    - exit code: 1
+
+      with_bom.txt: would remove byte-order marker
+      bom_only.txt: would remove byte-order marker
+
+    ----- stderr -----
+    "#);
+    cmd_snapshot!(context, context.run().arg("--files").args(["clean.txt", "short.txt", "empty.txt"]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    fix utf-8 byte order marker..............................................Passed
+
+    ----- stderr -----
+    "#);
+
+    for ((name, contents), modified) in files.into_iter().zip(modified) {
+        assert_eq!(context.read(name), contents);
+        assert_eq!(fs_err::metadata(context.child(name))?.modified()?, modified);
+    }
     Ok(())
 }
 
 #[test]
-fn pretty_format_json_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn pretty_format_json_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: pretty-format-json
                 args: ['--autofix']
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files
-    cwd.child("valid_pretty.json").write_str(
-        r#"{
+    "})
+        .with_file(
+            "valid_pretty.json",
+            r#"{
   "alist": [
     2,
     34,
@@ -1174,46 +2212,50 @@ fn pretty_format_json_hook() -> Result<()> {
   "foo": "bar"
 }
 "#,
-    )?;
-    cwd.child("unsorted.json").write_str(
-        r#"{
+        )
+        .with_file(
+            "unsorted.json",
+            r#"{
   "foo": "bar",
   "alist": [2, 34, 234],
   "blah": null
 }
 "#,
-    )?;
-    cwd.child("compact.json")
-        .write_str(r#"{"foo":"bar","alist":[2,34,234],"blah":null}"#)?;
-    cwd.child("uppercase_unicode.json").write_str(
-        r#"{
+        )
+        .with_file(
+            "compact.json",
+            r#"{"foo":"bar","alist":[2,34,234],"blah":null}"#,
+        )
+        .with_file(
+            "uppercase_unicode.json",
+            r#"{
   "text": "\u4E2D\u6587"
 }
 "#,
-    )?;
-    cwd.child("invalid.json").write_str(r#"{"a": 1,}"#)?;
-    cwd.child("empty.json").touch()?;
-
-    context.git_add(".");
+        )
+        .with_file("invalid.json", r#"{"a": 1,}"#)
+        .with_file("empty.json", "")
+        .init_git();
 
     // First run: hooks should fail and fix the files
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
     pretty format json.......................................................Failed
     - hook id: pretty-format-json
+    - description: Checks that JSON files are pretty-formatted
     - exit code: 1
     - files were modified by this hook
 
       Fixing file compact.json
       Fixing file unsorted.json
-      invalid.json: invalid JSON (trailing comma at line 1 column 9). Consider using the `check-json` hook.
+      invalid.json: invalid JSON (trailing comma at line 1 column 8). Consider using the `check-json` hook.
       Fixing file uppercase_unicode.json
       empty.json: invalid JSON (EOF while parsing a value at line 1 column 0). Consider using the `check-json` hook.
 
     ----- stderr -----
-    "#);
+    ");
 
     // Verify the files have been corrected
     assert_snapshot!(context.read("valid_pretty.json"), @r#"
@@ -1256,23 +2298,25 @@ fn pretty_format_json_hook() -> Result<()> {
     "#);
 
     // Fix invalid files with proper formatting
-    cwd.child("invalid.json").write_str(
+    context.write_file(
+        "invalid.json",
         r#"{
   "a": 1
 }
 "#,
-    )?;
-    cwd.child("empty.json").write_str(
+    );
+    context.write_file(
+        "empty.json",
         r#"{
   "b": 2
 }
 "#,
-    )?;
+    );
 
-    context.git_add(".");
+    context.git().add(".");
 
     // Second run: hooks should now pass
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1280,35 +2324,28 @@ fn pretty_format_json_hook() -> Result<()> {
 
     ----- stderr -----
     "#);
-
-    Ok(())
 }
 
 #[test]
-fn pretty_format_json_with_options() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn pretty_format_json_with_options() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: pretty-format-json
                 args: ['--autofix', '--indent=4', '--no-sort-keys']
-    "});
+    "})
+        .with_file("test.json", r#"{"z":1,"a":2,"m":3}"#)
+        .init_git();
 
-    let cwd = context.work_dir();
-
-    cwd.child("test.json").write_str(r#"{"z":1,"a":2,"m":3}"#)?;
-
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     pretty format json.......................................................Failed
     - hook id: pretty-format-json
+    - description: Checks that JSON files are pretty-formatted
     - exit code: 1
     - files were modified by this hook
 
@@ -1326,9 +2363,9 @@ fn pretty_format_json_with_options() -> Result<()> {
     }
     "#);
 
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1336,37 +2373,31 @@ fn pretty_format_json_with_options() -> Result<()> {
 
     ----- stderr -----
     "#);
-
-    Ok(())
 }
 
 #[test]
-fn pretty_format_json_with_top_keys() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn pretty_format_json_with_top_keys() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: pretty-format-json
                 args: ['--autofix', '--top-keys=version,name']
-    "});
+    "})
+        .with_file(
+            "package.json",
+            r#"{"description":"test","name":"my-package","author":"me","version":"1.0.0"}"#,
+        )
+        .init_git();
 
-    let cwd = context.work_dir();
-
-    cwd.child("package.json").write_str(
-        r#"{"description":"test","name":"my-package","author":"me","version":"1.0.0"}"#,
-    )?;
-
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     pretty format json.......................................................Failed
     - hook id: pretty-format-json
+    - description: Checks that JSON files are pretty-formatted
     - exit code: 1
     - files were modified by this hook
 
@@ -1384,9 +2415,9 @@ fn pretty_format_json_with_top_keys() -> Result<()> {
     }
     "#);
 
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1394,36 +2425,31 @@ fn pretty_format_json_with_top_keys() -> Result<()> {
 
     ----- stderr -----
     "#);
-
-    Ok(())
 }
 
 #[test]
-fn pretty_format_json_no_ensure_ascii() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn pretty_format_json_no_ensure_ascii() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: pretty-format-json
                 args: ['--autofix', '--no-ensure-ascii']
-    "});
+    "})
+        .with_file(
+            "unicode.json",
+            r#"{"text":"\u4E2D\u6587\u306B\u307B\u3093\u3054"}"#,
+        )
+        .init_git();
 
-    let cwd = context.work_dir();
-
-    cwd.child("unicode.json")
-        .write_str(r#"{"text":"\u4E2D\u6587\u306B\u307B\u3093\u3054"}"#)?;
-
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     pretty format json.......................................................Failed
     - hook id: pretty-format-json
+    - description: Checks that JSON files are pretty-formatted
     - exit code: 1
     - files were modified by this hook
 
@@ -1439,9 +2465,9 @@ fn pretty_format_json_no_ensure_ascii() -> Result<()> {
     }
     "#);
 
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1449,35 +2475,28 @@ fn pretty_format_json_no_ensure_ascii() -> Result<()> {
 
     ----- stderr -----
     "#);
-
-    Ok(())
 }
 
 #[test]
-fn pretty_format_json_custom_space_indent() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn pretty_format_json_custom_space_indent() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: pretty-format-json
                 args: ['--autofix', '--indent=  ']
-    "});
+    "})
+        .with_file("test.json", r#"{"a":1,"b":2}"#)
+        .init_git();
 
-    let cwd = context.work_dir();
-
-    cwd.child("test.json").write_str(r#"{"a":1,"b":2}"#)?;
-
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     pretty format json.......................................................Failed
     - hook id: pretty-format-json
+    - description: Checks that JSON files are pretty-formatted
     - exit code: 1
     - files were modified by this hook
 
@@ -1493,9 +2512,9 @@ fn pretty_format_json_custom_space_indent() -> Result<()> {
     }
     "#);
 
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1503,50 +2522,44 @@ fn pretty_format_json_custom_space_indent() -> Result<()> {
 
     ----- stderr -----
     "#);
-
-    Ok(())
 }
 
 #[test]
 #[cfg(unix)]
 fn check_symlinks_hook_unix() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-symlinks
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files
-    cwd.child("regular.txt").write_str("regular file")?;
-    cwd.child("target.txt").write_str("target content")?;
+    "})
+        .with_file("regular.txt", "regular file")
+        .with_file("target.txt", "target content")
+        .init_git();
 
     // Create valid symlink
     fs_err::os::unix::fs::symlink(
-        cwd.child("target.txt").path(),
-        cwd.child("valid_link.txt").path(),
+        context.child("target.txt").path(),
+        context.child("valid_link.txt").path(),
     )?;
 
     // Create broken symlink
     fs_err::os::unix::fs::symlink(
-        cwd.child("nonexistent.txt").path(),
-        cwd.child("broken_link.txt").path(),
+        context.child("nonexistent.txt").path(),
+        context.child("broken_link.txt").path(),
     )?;
 
-    context.git_add(".");
+    context.git().add(".");
 
     // First run: should fail due to broken symlink
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     check for broken symlinks................................................Failed
     - hook id: check-symlinks
+    - description: Checks for symlinks which do not point to anything
     - exit code: 1
 
       broken_link.txt: Broken symlink
@@ -1555,11 +2568,11 @@ fn check_symlinks_hook_unix() -> Result<()> {
     ");
 
     // Remove broken symlink
-    fs_err::remove_file(cwd.child("broken_link.txt").path())?;
-    context.git_add(".");
+    fs_err::remove_file(context.child("broken_link.txt").path())?;
+    context.git().add(".");
 
     // Second run: should pass
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1574,32 +2587,27 @@ fn check_symlinks_hook_unix() -> Result<()> {
 #[test]
 #[cfg(windows)]
 fn check_symlinks_hook_windows() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-symlinks
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files
-    cwd.child("regular.txt").write_str("regular file")?;
-    cwd.child("target.txt").write_str("target content")?;
+    "})
+        .with_file("regular.txt", "regular file")
+        .with_file("target.txt", "target content")
+        .init_git();
 
     // Try to create valid symlink (may fail without admin/developer mode)
     let valid_link_result = fs_err::os::windows::fs::symlink_file(
-        cwd.child("target.txt").path(),
-        cwd.child("valid_link.txt").path(),
+        context.child("target.txt").path(),
+        context.child("valid_link.txt").path(),
     );
 
     // Try to create broken symlink (may fail without admin/developer mode)
     let broken_link_result = fs_err::os::windows::fs::symlink_file(
-        cwd.child("nonexistent.txt").path(),
-        cwd.child("broken_link.txt").path(),
+        context.child("nonexistent.txt").path(),
+        context.child("broken_link.txt").path(),
     );
 
     // Skip test if we can't create symlinks (insufficient permissions)
@@ -1608,15 +2616,16 @@ fn check_symlinks_hook_windows() -> Result<()> {
         return Ok(());
     }
 
-    context.git_add(".");
+    context.git().add(".");
 
     // First run: should fail due to broken symlink
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     check for broken symlinks................................................Failed
     - hook id: check-symlinks
+    - description: Checks for symlinks which do not point to anything
     - exit code: 1
 
       broken_link.txt: Broken symlink
@@ -1625,11 +2634,11 @@ fn check_symlinks_hook_windows() -> Result<()> {
     "#);
 
     // Remove broken symlink
-    fs_err::remove_file(cwd.child("broken_link.txt").path())?;
-    context.git_add(".");
+    fs_err::remove_file(context.child("broken_link.txt").path())?;
+    context.git().add(".");
 
     // Second run: should pass
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1649,21 +2658,16 @@ fn destroyed_symlinks_hook() -> Result<()> {
     const TEST_FILE: &str = "test_file";
     const TEST_FILE_RENAMED: &str = "test_file_renamed";
 
-    let source = TestContext::new();
-    source.init_project();
+    let source = TestEnv::new()
+        .with_file(TEST_FILE, "some random content\n")
+        .init_git();
 
-    fs_err::os::unix::fs::symlink(
-        TEST_SYMLINK_TARGET,
-        source.work_dir().child(TEST_SYMLINK).path(),
-    )?;
-    source
-        .work_dir()
-        .child(TEST_FILE)
-        .write_str("some random content\n")?;
-    source.git_add(".");
-    source.git_commit("initial");
+    fs_err::os::unix::fs::symlink(TEST_SYMLINK_TARGET, source.child(TEST_SYMLINK).path())?;
+    source.git().add(".").commit("initial");
 
-    let tree = git_cmd(source.work_dir())
+    let tree = source
+        .git()
+        .command()
         .arg("cat-file")
         .arg("-p")
         .arg("HEAD^{tree}")
@@ -1671,8 +2675,10 @@ fn destroyed_symlinks_hook() -> Result<()> {
     assert!(tree.status.success());
     assert!(String::from_utf8(tree.stdout)?.contains("120000 "));
 
-    let context = TestContext::new();
-    git_cmd(context.work_dir())
+    let context = TestEnv::new();
+    context
+        .git()
+        .command()
         .arg("-c")
         .arg("core.symlinks=false")
         .arg("clone")
@@ -1681,32 +2687,29 @@ fn destroyed_symlinks_hook() -> Result<()> {
         .assert()
         .success();
 
-    git_cmd(context.work_dir())
-        .args(["config", "--local", "core.symlinks", "true"])
-        .assert()
-        .success();
-    git_cmd(context.work_dir())
-        .args(["mv", TEST_FILE, TEST_FILE_RENAMED])
-        .assert()
-        .success();
+    context
+        .git()
+        .run(["config", "--local", "core.symlinks", "true"])
+        .run(["mv", TEST_FILE, TEST_FILE_RENAMED]);
 
-    assert!(!context.work_dir().child(TEST_SYMLINK).path().is_symlink());
+    assert!(!context.child(TEST_SYMLINK).path().is_symlink());
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: destroyed-symlinks
     "});
 
-    context.git_add(TEST_SYMLINK);
+    context.git().add(TEST_SYMLINK);
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     detect destroyed symlinks................................................Failed
     - hook id: destroyed-symlinks
+    - description: Detects symlinks that were replaced with regular files whose contents are the original symlink target path
     - exit code: 1
 
       Destroyed symlinks:
@@ -1719,18 +2722,16 @@ fn destroyed_symlinks_hook() -> Result<()> {
     ----- stderr -----
     ");
 
-    context
-        .work_dir()
-        .child(TEST_SYMLINK)
-        .write_str(&format!("{TEST_SYMLINK_TARGET}\n"))?;
-    context.git_add(TEST_SYMLINK);
+    context.write_file(TEST_SYMLINK, format!("{TEST_SYMLINK_TARGET}\n"));
+    context.git().add(TEST_SYMLINK);
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     detect destroyed symlinks................................................Failed
     - hook id: destroyed-symlinks
+    - description: Detects symlinks that were replaced with regular files whose contents are the original symlink target path
     - exit code: 1
 
       Destroyed symlinks:
@@ -1743,13 +2744,13 @@ fn destroyed_symlinks_hook() -> Result<()> {
     ----- stderr -----
     ");
 
-    context
-        .work_dir()
-        .child(TEST_SYMLINK)
-        .write_str(&format!("{}\n", "0".repeat(TEST_SYMLINK_TARGET.len())))?;
-    context.git_add(TEST_SYMLINK);
+    context.write_file(
+        TEST_SYMLINK,
+        format!("{}\n", "0".repeat(TEST_SYMLINK_TARGET.len())),
+    );
+    context.git().add(TEST_SYMLINK);
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1758,13 +2759,13 @@ fn destroyed_symlinks_hook() -> Result<()> {
     ----- stderr -----
     ");
 
-    context
-        .work_dir()
-        .child(TEST_SYMLINK)
-        .write_str(&format!("{}\n", "0".repeat(TEST_SYMLINK_TARGET.len() + 3)))?;
-    context.git_add(TEST_SYMLINK);
+    context.write_file(
+        TEST_SYMLINK,
+        format!("{}\n", "0".repeat(TEST_SYMLINK_TARGET.len() + 3)),
+    );
+    context.git().add(TEST_SYMLINK);
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1777,55 +2778,65 @@ fn destroyed_symlinks_hook() -> Result<()> {
 }
 
 #[test]
-fn detect_private_key_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn detect_private_key_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: detect-private-key
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files - various private key types
-    cwd.child("id_rsa")
-        .write_str("-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----\n")?;
-    cwd.child("id_dsa")
-        .write_str("-----BEGIN DSA PRIVATE KEY-----\nAAAAA...\n-----END DSA PRIVATE KEY-----\n")?;
-    cwd.child("id_ecdsa")
-        .write_str("-----BEGIN EC PRIVATE KEY-----\nMHc...\n-----END EC PRIVATE KEY-----\n")?;
-    cwd.child("id_ed25519").write_str(
-        "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNz...\n-----END OPENSSH PRIVATE KEY-----\n",
-    )?;
-    cwd.child("key.ppk")
-        .write_str("PuTTY-User-Key-File-2: ssh-rsa\nEncryption: none\n")?;
-    cwd.child("private.asc")
-        .write_str("-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG...\n")?;
-    cwd.child("ta.key").write_str(
-        "#\n# 2048 bit OpenVPN static key\n#\n-----BEGIN OpenVPN Static key V1-----\n",
-    )?;
-    cwd.child("doc.txt").write_str(
-        "Some documentation\n\nHere is a key:\n-----BEGIN RSA PRIVATE KEY-----\ndata\n",
-    )?;
-    cwd.child("safe1.txt")
-        .write_str("This file talks about BEGIN_RSA_PRIVATE_KEY but doesn't contain one\n")?;
-
-    cwd.child("safe2.txt")
-        .write_str("This is just a regular file\nwith some content\n")?;
-    cwd.child("empty.txt").touch()?;
-
-    context.git_add(".");
+    "})
+        .with_file(
+            "id_rsa",
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----\n",
+        )
+        .with_file(
+            "id_dsa",
+            "-----BEGIN DSA PRIVATE KEY-----\nAAAAA...\n-----END DSA PRIVATE KEY-----\n",
+        )
+        .with_file(
+            "id_ecdsa",
+            "-----BEGIN EC PRIVATE KEY-----\nMHc...\n-----END EC PRIVATE KEY-----\n",
+        )
+        .with_file(
+            "id_ed25519",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNz...\n-----END OPENSSH PRIVATE KEY-----\n",
+        )
+        .with_file(
+            "key.ppk",
+            "PuTTY-User-Key-File-2: ssh-rsa\nEncryption: none\n",
+        )
+        .with_file(
+            "private.asc",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG...\n",
+        )
+        .with_file(
+            "ta.key",
+            "#\n# 2048 bit OpenVPN static key\n#\n-----BEGIN OpenVPN Static key V1-----\n",
+        )
+        .with_file(
+            "doc.txt",
+            "Some documentation\n\nHere is a key:\n-----BEGIN RSA PRIVATE KEY-----\ndata\n",
+        )
+        .with_file(
+            "safe1.txt",
+            "This file talks about BEGIN_RSA_PRIVATE_KEY but doesn't contain one\n",
+        )
+        .with_file(
+            "safe2.txt",
+            "This is just a regular file\nwith some content\n",
+        )
+        .with_file("empty.txt", "")
+        .init_git();
 
     // First run: hooks should fail due to private keys
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     detect private key.......................................................Failed
     - hook id: detect-private-key
+    - description: Detects the presence of private keys
     - exit code: 1
 
       Private key found: private.asc
@@ -1841,20 +2852,21 @@ fn detect_private_key_hook() -> Result<()> {
     "#);
 
     // Remove all private keys
-    context.git_rm("id_rsa");
-    context.git_rm("id_dsa");
-    context.git_rm("id_ecdsa");
-    context.git_rm("id_ed25519");
-    context.git_rm("key.ppk");
-    context.git_rm("private.asc");
-    context.git_rm("ta.key");
-    context.git_rm("doc.txt");
-    context.git_clean();
-
-    context.git_add(".");
+    context
+        .git()
+        .rm("id_rsa")
+        .rm("id_dsa")
+        .rm("id_ecdsa")
+        .rm("id_ed25519")
+        .rm("key.ppk")
+        .rm("private.asc")
+        .rm("ta.key")
+        .rm("doc.txt")
+        .run(["clean", "-fdx"])
+        .add(".");
 
     // Second run: hooks should now pass
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1862,27 +2874,21 @@ fn detect_private_key_hook() -> Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn check_merge_conflict_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_merge_conflict_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-merge-conflict
                 args: ['--assume-in-merge']
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files with conflict markers
-    cwd.child("conflict.txt").write_str(indoc::indoc! {r"
+    "})
+        .with_file(
+            "conflict.txt",
+            indoc::indoc! {r"
         Before conflict
         <<<<<<< HEAD
         Our changes
@@ -1890,34 +2896,36 @@ fn check_merge_conflict_hook() -> Result<()> {
         Their changes
         >>>>>>> branch
         After conflict
-    "})?;
-
-    cwd.child("clean.txt").write_str("No conflicts here\n")?;
-
-    cwd.child("partial_conflict.txt")
-        .write_str(indoc::indoc! {r"
+    "},
+        )
+        .with_file("clean.txt", "No conflicts here\n")
+        .with_file(
+            "partial_conflict.txt",
+            indoc::indoc! {r"
         Some content
         <<<<<<< HEAD
         Conflicting line
-    "})?;
-
-    cwd.child("partial_separator_conflict.txt")
-        .write_str(indoc::indoc! {r"
+    "},
+        )
+        .with_file(
+            "partial_separator_conflict.txt",
+            indoc::indoc! {r"
         Some content
         <<<<<<< HEAD
         Conflicting line
         =======
-    "})?;
-
-    context.git_add(".");
+    "},
+        )
+        .init_git();
 
     // First run: hooks should fail due to conflict markers
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     check for merge conflicts................................................Failed
     - hook id: check-merge-conflict
+    - description: Checks for files that contain merge conflict strings
     - exit code: 1
 
       partial_conflict.txt:2: Merge conflict string "<<<<<<< " found
@@ -1931,22 +2939,26 @@ fn check_merge_conflict_hook() -> Result<()> {
     "#);
 
     // Fix the files by removing conflict markers
-    cwd.child("conflict.txt").write_str(indoc::indoc! {r"
+    context.write_file(
+        "conflict.txt",
+        indoc::indoc! {r"
         Before conflict
         Our changes
         After conflict
-    "})?;
+    "},
+    );
 
-    cwd.child("partial_conflict.txt")
-        .write_str("Some content\nResolved line\n")?;
+    context.write_file("partial_conflict.txt", "Some content\nResolved line\n");
 
-    cwd.child("partial_separator_conflict.txt")
-        .write_str("Some content\nResolved line\n")?;
+    context.write_file(
+        "partial_separator_conflict.txt",
+        "Some content\nResolved line\n",
+    );
 
-    context.git_add(".");
+    context.git().add(".");
 
     // Second run: hooks should now pass
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1954,32 +2966,28 @@ fn check_merge_conflict_hook() -> Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn check_merge_conflict_ignores_rst_headings() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_merge_conflict_ignores_rst_headings() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-merge-conflict
                 args: ['--assume-in-merge']
-    "});
-
-    let cwd = context.work_dir();
-    cwd.child("doc.rst").write_str(indoc::indoc! {r"
+    "})
+        .with_file(
+            "doc.rst",
+            indoc::indoc! {r"
         Depends
         =======
-    "})?;
+    "},
+        )
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -1987,25 +2995,21 @@ fn check_merge_conflict_ignores_rst_headings() -> Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn check_merge_conflict_diff3_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_merge_conflict_diff3_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-merge-conflict
                 args: ['--assume-in-merge']
-    "});
-
-    let cwd = context.work_dir();
-    cwd.child("diff3.txt").write_str(indoc::indoc! {r"
+    "})
+        .with_file(
+            "diff3.txt",
+            indoc::indoc! {r"
         Before conflict
         <<<<<<< HEAD
         Our changes
@@ -2015,16 +3019,17 @@ fn check_merge_conflict_diff3_hook() -> Result<()> {
         Their changes
         >>>>>>> branch
         After conflict
-    "})?;
+    "},
+        )
+        .init_git();
 
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     check for merge conflicts................................................Failed
     - hook id: check-merge-conflict
+    - description: Checks for files that contain merge conflict strings
     - exit code: 1
 
       diff3.txt:2: Merge conflict string "<<<<<<< " found
@@ -2034,38 +3039,36 @@ fn check_merge_conflict_diff3_hook() -> Result<()> {
 
     ----- stderr -----
     "#);
-
-    Ok(())
 }
 
 #[test]
-fn check_merge_conflict_without_assume_flag() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
+fn check_merge_conflict_without_assume_flag() {
+    let context = TestEnv::new().init_git();
 
     // Without --assume-in-merge, hook should pass even with conflict markers
     // if we're not actually in a merge state
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = context
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-merge-conflict
-    "});
-
-    let cwd = context.work_dir();
-
-    cwd.child("conflict.txt").write_str(indoc::indoc! {r"
+    "})
+        .with_file(
+            "conflict.txt",
+            indoc::indoc! {r"
         <<<<<<< HEAD
         Our changes
         =======
         Their changes
         >>>>>>> branch
-    "})?;
+    "},
+        );
 
-    context.git_add(".");
+    context.git().add(".");
 
     // Should pass because we're not in a merge state and no --assume-in-merge flag
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -2073,59 +3076,55 @@ fn check_merge_conflict_without_assume_flag() -> Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn check_xml_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_xml_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-xml
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files
-    cwd.child("valid.xml").write_str(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
+    "})
+        .with_file(
+            "valid.xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
 <root>
     <element>value</element>
 </root>"#,
-    )?;
-    cwd.child("invalid_unclosed.xml").write_str(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
+        )
+        .with_file(
+            "invalid_unclosed.xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
 <root>
     <element>value
 </root>"#,
-    )?;
-    cwd.child("invalid_mismatched.xml").write_str(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
+        )
+        .with_file(
+            "invalid_mismatched.xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
 <root>
     <element>value</different>
 </root>"#,
-    )?;
-    cwd.child("multiple_roots.xml").write_str(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
+        )
+        .with_file(
+            "multiple_roots.xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
 <element>value</element>
 <another>value</another>"#,
-    )?;
-    cwd.child("empty.xml").touch()?;
-
-    context.git_add(".");
+        )
+        .with_file("empty.xml", "")
+        .init_git();
 
     // First run: hooks should fail
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     check xml................................................................Failed
     - hook id: check-xml
+    - description: Checks XML files for parseable syntax
     - exit code: 1
 
       empty.xml: Failed to xml parse (1:1 Unexpected end of stream: no root element found)
@@ -2137,91 +3136,90 @@ fn check_xml_hook() -> Result<()> {
     "#);
 
     // Fix the files
-    cwd.child("invalid_unclosed.xml").write_str(
+    context.write_file(
+        "invalid_unclosed.xml",
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <root>
     <element>value</element>
 </root>"#,
-    )?;
-    cwd.child("invalid_mismatched.xml").write_str(
+    );
+    context.write_file(
+        "invalid_mismatched.xml",
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <root>
     <element>value</element>
 </root>"#,
-    )?;
-    cwd.child("multiple_roots.xml").write_str(
+    );
+    context.write_file(
+        "multiple_roots.xml",
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <root>
     <element>value</element>
     <another>value</another>
 </root>"#,
-    )?;
+    );
 
-    context.git_add(".");
+    context.git().add(".");
 
     // Second run: hooks should now pass
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     check xml................................................................Failed
     - hook id: check-xml
+    - description: Checks XML files for parseable syntax
     - exit code: 1
 
       empty.xml: Failed to xml parse (1:1 Unexpected end of stream: no root element found)
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn check_xml_with_features() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_xml_with_features() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-xml
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files with various XML features
-    cwd.child("with_attributes.xml").write_str(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<root xmlns="http://example.com">
+    "})
+        .with_file(
+            "with_attributes.xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+    <root xmlns="http://example.com">
     <element id="1" type="test">value</element>
-</root>"#,
-    )?;
-    cwd.child("with_cdata.xml").write_str(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<root>
+    </root>"#,
+        )
+        .with_file(
+            "with_cdata.xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+    <root>
     <element><![CDATA[Some <special> characters & symbols]]></element>
-</root>"#,
-    )?;
-    cwd.child("with_comments.xml").write_str(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<root>
+    </root>"#,
+        )
+        .with_file(
+            "with_comments.xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+    <root>
     <!-- This is a comment -->
     <element>value</element>
-</root>"#,
-    )?;
-    cwd.child("with_doctype.xml").write_str(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE root SYSTEM "root.dtd">
-<root>
+    </root>"#,
+        )
+        .with_file(
+            "with_doctype.xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE root SYSTEM "root.dtd">
+    <root>
     <element>value</element>
-</root>"#,
-    )?;
-
-    context.git_add(".");
+    </root>"#,
+        )
+        .init_git();
 
     // All should pass
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -2229,36 +3227,30 @@ fn check_xml_with_features() -> Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn no_commit_to_branch_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn no_commit_to_branch_hook() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: no-commit-to-branch
-    "});
+    "})
+        .with_file("test.txt", "Hello World")
+        .init_git();
 
-    let cwd = context.work_dir();
-
-    // Create a test file
-    cwd.child("test.txt").write_str("Hello World")?;
-    context.git_add(".");
-    context.git_commit("Initial commit");
+    context.git().commit("Initial commit");
 
     // Test 1: Try to commit to master branch (should fail)
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     don't commit to branch...................................................Failed
     - hook id: no-commit-to-branch
+    - description: Protects specific branches from direct commits
     - exit code: 1
 
       You are not allowed to commit to branch 'master'
@@ -2267,14 +3259,15 @@ fn no_commit_to_branch_hook() -> Result<()> {
     ");
 
     // Test 2: Create and switch to a feature branch (should pass)
-    context.git_branch("feature/new-feature");
-    context.git_checkout("feature/new-feature");
+    context
+        .git()
+        .branch("feature/new-feature")
+        .checkout("feature/new-feature");
 
-    cwd.child("feature.txt").write_str("Feature content")?;
-    context.git_add(".");
-    context.git_commit("Add feature");
+    context.write_file("feature.txt", "Feature content");
+    context.git().add(".").commit("Add feature");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -2284,50 +3277,43 @@ fn no_commit_to_branch_hook() -> Result<()> {
     ");
 
     // Test 3: Try to commit to main branch (should fail)
-    context.git_branch("main");
-    context.git_checkout("main");
+    context.git().branch("main").checkout("main");
 
-    cwd.child("main.txt").write_str("Main content")?;
-    context.git_add(".");
+    context.write_file("main.txt", "Main content");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     don't commit to branch...................................................Failed
     - hook id: no-commit-to-branch
+    - description: Protects specific branches from direct commits
     - exit code: 1
 
       You are not allowed to commit to branch 'main'
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn no_commit_to_branch_hook_with_custom_branches() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn no_commit_to_branch_hook_with_custom_branches() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: no-commit-to-branch
                 args: ['--branch', 'develop', '--branch', 'production']
-    "});
+    "})
+        .with_file("test.txt", "Hello World")
+        .init_git();
 
-    let cwd = context.work_dir();
-
-    // Create a test file
-    cwd.child("test.txt").write_str("Hello World")?;
-    context.git_add(".");
-    context.git_commit("Initial commit");
+    context.git().commit("Initial commit");
 
     // Test 1: Try to commit to master branch (should pass - not in custom list)
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -2337,18 +3323,18 @@ fn no_commit_to_branch_hook_with_custom_branches() -> Result<()> {
     ");
 
     // Test 2: Create and switch to develop branch (should fail)
-    context.git_branch("develop");
-    context.git_checkout("develop");
+    context.git().branch("develop").checkout("develop");
 
-    cwd.child("develop.txt").write_str("Develop content")?;
-    context.git_add(".");
+    context.write_file("develop.txt", "Develop content");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     don't commit to branch...................................................Failed
     - hook id: no-commit-to-branch
+    - description: Protects specific branches from direct commits
     - exit code: 1
 
       You are not allowed to commit to branch 'develop'
@@ -2357,56 +3343,49 @@ fn no_commit_to_branch_hook_with_custom_branches() -> Result<()> {
     ");
 
     // Test 3: Create and switch to production branch (should fail)
-    context.git_branch("production");
-    context.git_checkout("production");
+    context.git().branch("production").checkout("production");
 
-    cwd.child("production.txt")
-        .write_str("Production content")?;
-    context.git_add(".");
+    context.write_file("production.txt", "Production content");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     don't commit to branch...................................................Failed
     - hook id: no-commit-to-branch
+    - description: Protects specific branches from direct commits
     - exit code: 1
 
       You are not allowed to commit to branch 'production'
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[test]
-fn no_commit_to_branch_hook_with_patterns() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn no_commit_to_branch_hook_with_patterns() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: no-commit-to-branch
-                args: ['--pattern', '^feature/.*', '--pattern', '.*-wip$']
-    "});
+                args: ['--pattern', 'feature/.*', '--pattern', '.*-wip$']
+    "})
+        .with_file("test.txt", "Hello World")
+        .init_git();
 
-    let cwd = context.work_dir();
-
-    // Create a test file
-    cwd.child("test.txt").write_str("Hello World")?;
-    context.git_add(".");
-    context.git_commit("Initial commit");
+    context.git().commit("Initial commit");
 
     // Test 1: Try to commit to master branch (should fail - If branch is not specified, branch defaults to master and main)
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     don't commit to branch...................................................Failed
     - hook id: no-commit-to-branch
+    - description: Protects specific branches from direct commits
     - exit code: 1
 
       You are not allowed to commit to branch 'master'
@@ -2415,18 +3394,21 @@ fn no_commit_to_branch_hook_with_patterns() -> Result<()> {
     ");
 
     // Test 2: Create and switch to feature branch (should fail - matches pattern)
-    context.git_branch("feature/new-feature");
-    context.git_checkout("feature/new-feature");
+    context
+        .git()
+        .branch("feature/new-feature")
+        .checkout("feature/new-feature");
 
-    cwd.child("feature.txt").write_str("Feature content")?;
-    context.git_add(".");
+    context.write_file("feature.txt", "Feature content");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     don't commit to branch...................................................Failed
     - hook id: no-commit-to-branch
+    - description: Protects specific branches from direct commits
     - exit code: 1
 
       You are not allowed to commit to branch 'feature/new-feature'
@@ -2435,18 +3417,21 @@ fn no_commit_to_branch_hook_with_patterns() -> Result<()> {
     ");
 
     // Test 3: Create and switch to wip branch (should fail - matches pattern)
-    context.git_branch("my-branch-wip");
-    context.git_checkout("my-branch-wip");
+    context
+        .git()
+        .branch("my-branch-wip")
+        .checkout("my-branch-wip");
 
-    cwd.child("wip.txt").write_str("WIP content")?;
-    context.git_add(".");
+    context.write_file("wip.txt", "WIP content");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     don't commit to branch...................................................Failed
     - hook id: no-commit-to-branch
+    - description: Protects specific branches from direct commits
     - exit code: 1
 
       You are not allowed to commit to branch 'my-branch-wip'
@@ -2454,15 +3439,16 @@ fn no_commit_to_branch_hook_with_patterns() -> Result<()> {
     ----- stderr -----
     ");
 
-    // Test 4: Create and switch to normal branch (should pass - doesn't match patterns)
-    context.git_branch("normal-branch");
-    context.git_checkout("normal-branch");
+    // Test 4: A match in the middle of a branch name must not protect it
+    context
+        .git()
+        .branch("fix/feature/new-feature")
+        .checkout("fix/feature/new-feature");
 
-    cwd.child("normal.txt").write_str("Normal content")?;
-    context.git_add(".");
-    context.git_commit("Add normal content");
+    context.write_file("normal.txt", "Normal content");
+    context.git().add(".").commit("Add normal content");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -2472,8 +3458,8 @@ fn no_commit_to_branch_hook_with_patterns() -> Result<()> {
     ");
 
     // Test 5: Try to run with detached head pointer status (should pass - ignore this status)
-    context.git_checkout("HEAD~1");
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    context.git().checkout("HEAD~1");
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -2483,81 +3469,58 @@ fn no_commit_to_branch_hook_with_patterns() -> Result<()> {
     ");
 
     // Test 6: Try to commit to branch with invalid pattern (should fail - invalid pattern)
-    context.write_pre_commit_config(indoc::indoc! {r"
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: no-commit-to-branch
                 args: ['--pattern', '*invalid-pattern*']
-    "});
+        "});
 
-    context.git_branch("invalid-branch");
-    context.git_checkout("invalid-branch");
+    context
+        .git()
+        .branch("invalid-branch")
+        .checkout("invalid-branch");
 
-    cwd.child("invalid.txt").write_str("Invalid content")?;
-    context.git_add(".");
+    context.write_file("invalid.txt", "Invalid content");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 2
     ----- stdout -----
 
     ----- stderr -----
     error: Failed to run hook `no-commit-to-branch`
-      caused by: Failed to compile regex patterns
+      caused by: Failed to compile regex pattern `*invalid-pattern*`
       caused by: Parsing error at position 0: Target of repeat operator is invalid
     ");
-
-    Ok(())
 }
 
 #[cfg(unix)]
 #[test]
 fn check_executables_have_shebangs_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-executables-have-shebangs
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files
-    cwd.child("script_with_shebang.sh")
-        .write_str("#!/bin/bash\necho ok\n")?;
-    cwd.child("script_without_shebang.sh")
-        .write_str("echo missing shebang\n")?;
-    cwd.child("not_executable.txt")
-        .write_str("not executable\n")?;
-    cwd.child("empty.sh").touch()?;
-
-    // Mark scripts as executable
-    fs_err::set_permissions(
-        cwd.child("script_with_shebang.sh").path(),
-        std::fs::Permissions::from_mode(0o755),
-    )?;
-    fs_err::set_permissions(
-        cwd.child("script_without_shebang.sh").path(),
-        std::fs::Permissions::from_mode(0o755),
-    )?;
-    fs_err::set_permissions(
-        cwd.child("empty.sh").path(),
-        std::fs::Permissions::from_mode(0o755),
-    )?;
-
-    context.git_add(".");
+    "})
+        .with_executable_file("script_with_shebang.sh", "#!/bin/bash\necho ok\n")
+        .with_executable_file("script_without_shebang.sh", "echo missing shebang\n")
+        .with_file("not_executable.txt", "not executable\n")
+        .with_executable_file("empty.sh", "")
+        .init_git();
 
     // First run: should fail for script_without_shebang.sh and empty.sh
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     check that executables have shebangs.....................................Failed
     - hook id: check-executables-have-shebangs
+    - description: Ensures that (non-binary) executables have a shebang
     - exit code: 1
 
       empty.sh marked executable but has no (or invalid) shebang!
@@ -2573,17 +3536,16 @@ fn check_executables_have_shebangs_hook() -> Result<()> {
     ");
 
     // Fix the files: remove executable bit or add shebang
-    cwd.child("script_without_shebang.sh")
-        .write_str("#!/bin/sh\necho fixed\n")?;
+    context.write_file("script_without_shebang.sh", "#!/bin/sh\necho fixed\n");
     fs_err::set_permissions(
-        cwd.child("empty.sh").path(),
+        context.child("empty.sh").path(),
         std::fs::Permissions::from_mode(0o644),
     )?;
 
-    context.git_add(".");
+    context.git().add(".");
 
     // Second run: should now pass
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -2595,49 +3557,39 @@ fn check_executables_have_shebangs_hook() -> Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
 #[test]
-fn check_executables_have_shebangs_win() -> Result<()> {
-    use crate::common::git_cmd;
-
-    let context = TestContext::new();
-    context.init_project();
-
-    let repo_path = context.work_dir();
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_executables_have_shebangs_git_index() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-executables-have-shebangs
-    "});
+                args: [./win_script_with_shebang.sh, ./win_script_without_shebang.sh]
+                pass_filenames: false
+                types: [file]
+    "})
+        .with_file("win_script_with_shebang.sh", "#!/bin/bash\necho ok\n")
+        .with_file("win_script_without_shebang.sh", "missing shebang\n")
+        .init_git();
 
-    let cwd = context.work_dir();
-
-    cwd.child("win_script_with_shebang.sh")
-        .write_str("#!/bin/bash\necho ok\n")?;
-    cwd.child("win_script_without_shebang.sh")
-        .write_str("missing shebang\n")?;
-
-    context.git_add(".");
-
-    git_cmd(repo_path)
-        .args(["update-index", "--chmod=+x", "win_script_with_shebang.sh"])
-        .status()?;
-
-    git_cmd(repo_path)
-        .args([
+    context
+        .git()
+        .run(["config", "core.fileMode", "false"])
+        .run(["update-index", "--chmod=+x", "win_script_with_shebang.sh"])
+        .run([
             "update-index",
             "--chmod=+x",
             "win_script_without_shebang.sh",
-        ])
-        .status()?;
+        ]);
 
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     check that executables have shebangs.....................................Failed
     - hook id: check-executables-have-shebangs
+    - description: Ensures that (non-binary) executables have a shebang
     - exit code: 1
 
       win_script_without_shebang.sh marked executable but has no (or invalid) shebang!
@@ -2647,64 +3599,33 @@ fn check_executables_have_shebangs_win() -> Result<()> {
 
     ----- stderr -----
     "#);
-
-    Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn check_executables_have_shebangs_various_cases() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_executables_have_shebangs_various_cases() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-executables-have-shebangs
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files
-    cwd.child("partial_shebang.sh")
-        .write_str("#\necho partial\n")?;
-    cwd.child("shebang_with_space.sh")
-        .write_str("#! /bin/bash\necho ok\n")?;
-    cwd.child("non_executable.txt")
-        .write_str("not executable\n")?;
-    cwd.child("whitespace.sh").write_str("   \n")?;
-    cwd.child("invalid_shebang.sh")
-        .write_str("##!/bin/bash\necho bad\n")?;
-
-    // Mark scripts as executable
-    fs_err::set_permissions(
-        cwd.child("partial_shebang.sh").path(),
-        std::fs::Permissions::from_mode(0o755),
-    )?;
-    fs_err::set_permissions(
-        cwd.child("shebang_with_space.sh").path(),
-        std::fs::Permissions::from_mode(0o755),
-    )?;
-    fs_err::set_permissions(
-        cwd.child("whitespace.sh").path(),
-        std::fs::Permissions::from_mode(0o755),
-    )?;
-    fs_err::set_permissions(
-        cwd.child("invalid_shebang.sh").path(),
-        std::fs::Permissions::from_mode(0o755),
-    )?;
-    // non_executable.txt is not marked executable
-
-    context.git_add(".");
+    "})
+        .with_executable_file("partial_shebang.sh", "#\necho partial\n")
+        .with_executable_file("shebang_with_space.sh", "#! /bin/bash\necho ok\n")
+        .with_file("non_executable.txt", "not executable\n")
+        .with_executable_file("whitespace.sh", "   \n")
+        .with_executable_file("invalid_shebang.sh", "##!/bin/bash\necho bad\n")
+        .init_git();
 
     // Run: should fail for partial_shebang.sh, whitespace.sh, invalid_shebang.sh
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     check that executables have shebangs.....................................Failed
     - hook id: check-executables-have-shebangs
+    - description: Ensures that (non-binary) executables have a shebang
     - exit code: 1
 
       invalid_shebang.sh marked executable but has no (or invalid) shebang!
@@ -2724,16 +3645,14 @@ fn check_executables_have_shebangs_various_cases() -> Result<()> {
     "#);
 
     // Fix the files: add valid shebangs or remove executable bit
-    cwd.child("partial_shebang.sh")
-        .write_str("#!/bin/sh\necho fixed\n")?;
-    cwd.child("whitespace.sh").write_str("#!/bin/sh\n")?;
-    cwd.child("invalid_shebang.sh")
-        .write_str("#!/bin/bash\necho fixed\n")?;
+    context.write_file("partial_shebang.sh", "#!/bin/sh\necho fixed\n");
+    context.write_file("whitespace.sh", "#!/bin/sh\n");
+    context.write_file("invalid_shebang.sh", "#!/bin/bash\necho fixed\n");
 
-    context.git_add(".");
+    context.git().add(".");
 
     // Second run: should now pass
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -2741,37 +3660,26 @@ fn check_executables_have_shebangs_various_cases() -> Result<()> {
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 #[cfg(windows)]
 #[test]
-fn check_executables_have_shebangs_various_cases_win() -> Result<()> {
-    use crate::common::git_cmd;
-
-    let context = TestContext::new();
-    context.init_project();
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_executables_have_shebangs_various_cases_win() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-executables-have-shebangs
-    "});
-
-    let cwd = context.work_dir();
-
-    cwd.child("partial_shebang.sh")
-        .write_str("#\necho partial\n")?;
-    cwd.child("shebang_with_space.sh")
-        .write_str("#! /bin/bash\necho ok\n")?;
-    cwd.child("non_executable.txt")
-        .write_str("not executable\n")?;
-    cwd.child("whitespace.sh").write_str("   \n")?;
-    cwd.child("invalid_shebang.sh")
-        .write_str("##!/bin/bash\necho bad\n")?;
-
-    context.git_add(".");
+    "})
+        .with_files([
+            ("partial_shebang.sh", "#\necho partial\n"),
+            ("shebang_with_space.sh", "#! /bin/bash\necho ok\n"),
+            ("non_executable.txt", "not executable\n"),
+            ("whitespace.sh", "   \n"),
+            ("invalid_shebang.sh", "##!/bin/bash\necho bad\n"),
+        ])
+        .init_git();
 
     let executable_files = [
         "partial_shebang.sh",
@@ -2780,19 +3688,18 @@ fn check_executables_have_shebangs_various_cases_win() -> Result<()> {
         "invalid_shebang.sh",
     ];
 
-    for file in &executable_files {
-        git_cmd(cwd.path())
-            .args(["update-index", "--chmod=+x", file])
-            .status()?;
+    for file in executable_files {
+        context.git().run(["update-index", "--chmod=+x", file]);
     }
 
     // Run: should fail for partial_shebang.sh, whitespace.sh, invalid_shebang.sh
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     check that executables have shebangs.....................................Failed
     - hook id: check-executables-have-shebangs
+    - description: Ensures that (non-binary) executables have a shebang
     - exit code: 1
 
       invalid_shebang.sh marked executable but has no (or invalid) shebang!
@@ -2810,46 +3717,35 @@ fn check_executables_have_shebangs_various_cases_win() -> Result<()> {
 
     ----- stderr -----
     "#);
-
-    Ok(())
 }
 
 #[test]
 fn check_shebang_scripts_are_executable() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    let cwd = context.work_dir();
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-shebang-scripts-are-executable
-    "});
+                args: [./plain.txt, ./script.sh, ./script_exec.sh]
+                pass_filenames: false
+    "})
+        .with_file("plain.txt", "plain text\n")
+        .with_file("script.sh", "#!/bin/sh\necho hi\n")
+        .with_executable_file("script_exec.sh", "#!/bin/sh\necho hi\n")
+        .init_git();
 
-    cwd.child("plain.txt").write_str("plain text\n")?;
-    cwd.child("script.sh").write_str("#!/bin/sh\necho hi\n")?;
-    cwd.child("script_exec.sh")
-        .write_str("#!/bin/sh\necho hi\n")?;
+    context
+        .git()
+        .run(["update-index", "--chmod=+x", "script_exec.sh"]);
 
-    #[cfg(unix)]
-    fs_err::set_permissions(
-        cwd.child("script_exec.sh").path(),
-        std::fs::Permissions::from_mode(0o755),
-    )?;
-
-    context.git_add(".");
-    git_cmd(cwd.path())
-        .args(["update-index", "--chmod=+x", "script_exec.sh"])
-        .assert()
-        .success();
-
-    cmd_snapshot!(context.filters(), context.run(), @"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
     check that scripts with shebangs are executable..........................Failed
     - hook id: check-shebang-scripts-are-executable
+    - description: Ensures that (non-binary) files with a shebang are executable
     - exit code: 1
 
       script.sh has a shebang but is not marked executable!
@@ -2860,18 +3756,13 @@ fn check_shebang_scripts_are_executable() -> Result<()> {
     ----- stderr -----
     ");
 
-    #[cfg(unix)]
-    fs_err::set_permissions(
-        cwd.child("script.sh").path(),
-        std::fs::Permissions::from_mode(0o755),
-    )?;
+    make_executable(context.child("script.sh"))?;
 
-    git_cmd(cwd.path())
-        .args(["update-index", "--chmod=+x", "script.sh"])
-        .assert()
-        .success();
+    context
+        .git()
+        .run(["update-index", "--chmod=+x", "script.sh"]);
 
-    cmd_snapshot!(context.filters(), context.run(), @"
+    cmd_snapshot!(context, context.run(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -2883,10 +3774,10 @@ fn check_shebang_scripts_are_executable() -> Result<()> {
     Ok(())
 }
 
-fn is_case_sensitive_filesystem(context: &TestContext) -> Result<bool> {
-    let test_lower = context.work_dir().child("case_test_file.txt");
+fn is_case_sensitive_filesystem(context: &TestEnv) -> Result<bool> {
+    let test_lower = context.child("case_test_file.txt");
     test_lower.write_str("test")?;
-    let test_upper = context.work_dir().child("CASE_TEST_FILE.txt");
+    let test_upper = context.child("CASE_TEST_FILE.txt");
     let is_sensitive = !test_upper.exists();
     fs_err::remove_file(test_lower.path())?;
     Ok(is_sensitive)
@@ -2894,8 +3785,7 @@ fn is_case_sensitive_filesystem(context: &TestContext) -> Result<bool> {
 
 #[test]
 fn check_case_conflict_hook() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
+    let context = TestEnv::new().init_git();
 
     if !is_case_sensitive_filesystem(&context)? {
         // Skipping test on case-insensitive filesystem
@@ -2903,30 +3793,30 @@ fn check_case_conflict_hook() -> Result<()> {
     }
 
     // Create initial files and commit
-    let cwd = context.work_dir();
-    cwd.child("README.md").write_str("Initial commit")?;
-    cwd.child("src/foo.txt").write_str("existing file")?;
-    context.git_add(".");
-    context.git_commit("Initial commit");
+    let context = context
+        .with_file("README.md", "Initial commit")
+        .with_file("src/foo.txt", "existing file");
+    context.git().add(".").commit("Initial commit");
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = context
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-case-conflict
-    "});
+    "})
+        .with_file("src/FOO.txt", "conflicting case");
 
-    // Try to add a file with conflicting case
-    cwd.child("src/FOO.txt").write_str("conflicting case")?;
-    context.git_add(".");
+    context.git().add(".");
 
     // First run: should fail due to case conflict
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     check for case conflicts.................................................Failed
     - hook id: check-case-conflict
+    - description: Checks for files that would conflict in case-insensitive filesystems
     - exit code: 1
 
       Case-insensitivity conflict found: src/FOO.txt
@@ -2936,14 +3826,14 @@ fn check_case_conflict_hook() -> Result<()> {
     "#);
 
     // Remove the conflicting file
-    context.git_rm("src/FOO.txt");
+    context.git().rm("src/FOO.txt");
 
     // Add a non-conflicting file
-    cwd.child("src/bar.txt").write_str("no conflict")?;
-    context.git_add(".");
+    context.write_file("src/bar.txt", "no conflict");
+    context.git().add(".");
 
     // Second run: should pass
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -2957,8 +3847,7 @@ fn check_case_conflict_hook() -> Result<()> {
 
 #[test]
 fn check_case_conflict_directory() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
+    let context = TestEnv::new();
 
     if !is_case_sensitive_filesystem(&context)? {
         // Skipping test on case-insensitive filesystem
@@ -2966,28 +3855,29 @@ fn check_case_conflict_directory() -> Result<()> {
     }
 
     // Create directory with file
-    let cwd = context.work_dir();
-    cwd.child("src/utils/helper.py").write_str("helper")?;
-    context.git_add(".");
-    context.git_commit("Initial commit");
+    let context = context
+        .with_file("src/utils/helper.py", "helper")
+        .init_git();
+    context.git().commit("Initial commit");
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = context
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-case-conflict
-    "});
+    "})
+        .with_file("src/UTILS/other.py", "conflict");
 
-    // Try to add a file that conflicts with directory name
-    cwd.child("src/UTILS/other.py").write_str("conflict")?;
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     check for case conflicts.................................................Failed
     - hook id: check-case-conflict
+    - description: Checks for files that would conflict in case-insensitive filesystems
     - exit code: 1
 
       Case-insensitivity conflict found: src/UTILS
@@ -3001,38 +3891,36 @@ fn check_case_conflict_directory() -> Result<()> {
 
 #[test]
 fn check_case_conflict_among_new_files() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
+    let context = TestEnv::new();
 
     if !is_case_sensitive_filesystem(&context)? {
         // Skipping test on case-insensitive filesystem
         return Ok(());
     }
 
-    let cwd = context.work_dir();
-    cwd.child("README.md").write_str("Initial")?;
-    context.git_add(".");
-    context.git_commit("Initial commit");
+    let context = context.with_file("README.md", "Initial").init_git();
+    context.git().commit("Initial commit");
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = context
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-case-conflict
-    "});
+    "})
+        .with_file("NewFile.txt", "file 1")
+        .with_file("newfile.txt", "file 2")
+        .with_file("NEWFILE.TXT", "file 3");
 
-    // Add multiple new files with conflicting cases
-    cwd.child("NewFile.txt").write_str("file 1")?;
-    cwd.child("newfile.txt").write_str("file 2")?;
-    cwd.child("NEWFILE.TXT").write_str("file 3")?;
-    context.git_add(".");
+    context.git().add(".");
 
-    cmd_snapshot!(context.filters(), context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     check for case conflicts.................................................Failed
     - hook id: check-case-conflict
+    - description: Checks for files that would conflict in case-insensitive filesystems
     - exit code: 1
 
       Case-insensitivity conflict found: NEWFILE.TXT
@@ -3046,39 +3934,100 @@ fn check_case_conflict_among_new_files() -> Result<()> {
 }
 
 #[test]
+fn check_case_conflict_selected_and_unselected_paths() -> Result<()> {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-case-conflict
+    "})
+        .with_files([("foo.txt", "existing file"), ("trigger.txt", "trigger")])
+        .init_git();
+    context.git().commit("Initial commit");
+
+    // Populate the index directly so this also works on case-insensitive filesystems.
+    let blob = context.git().rev_parse("HEAD:foo.txt")?;
+    context.git().run([
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("100644,{blob},FOO.txt"),
+    ]);
+
+    cmd_snapshot!(context, context.run().args(["--files", "trigger.txt"]), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check for case conflicts.................................................Failed
+    - hook id: check-case-conflict
+    - description: Checks for files that would conflict in case-insensitive filesystems
+    - exit code: 1
+
+      Case-insensitivity conflict found: FOO.txt
+      Case-insensitivity conflict found: foo.txt
+
+    ----- stderr -----
+    "#);
+
+    context.git().commit("Existing case conflict");
+    cmd_snapshot!(context, context.run().args(["--files", "trigger.txt"]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    check for case conflicts.................................................Passed
+
+    ----- stderr -----
+    "#);
+    cmd_snapshot!(context, context.run().args(["--files", "foo.txt"]), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check for case conflicts.................................................Failed
+    - hook id: check-case-conflict
+    - description: Checks for files that would conflict in case-insensitive filesystems
+    - exit code: 1
+
+      Case-insensitivity conflict found: FOO.txt
+      Case-insensitivity conflict found: foo.txt
+
+    ----- stderr -----
+    "#);
+
+    Ok(())
+}
+
+#[test]
 fn check_case_conflict_workspace_mode_includes_added_files() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
+    let context = TestEnv::new().init_git();
 
     if !is_case_sensitive_filesystem(&context)? {
         return Ok(());
     }
 
-    context.write_pre_commit_config("repos: []\n");
+    let context = context
+        .with_config("repos: []\n")
+        .with_file("app/foo.txt", "existing file")
+        .with_file("app/trigger.txt", "tracked trigger");
+    context.git().add(".").commit("Initial commit");
 
-    let app = context.work_dir().child("app");
-    app.create_dir_all()?;
-    app.child("foo.txt").write_str("existing file")?;
-    app.child("trigger.txt").write_str("tracked trigger")?;
-    context.git_add(".");
-    context.git_commit("Initial commit");
-
-    app.child(PRE_COMMIT_CONFIG_YAML)
-        .write_str(indoc::indoc! {r"
+    context.write_file(
+        "app/.pre-commit-config.yaml",
+        indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-case-conflict
-    "})?;
+    "},
+    );
 
-    app.child("FOO.txt").write_str("conflicting case")?;
-    context.git_add("app/FOO.txt");
+    context.write_file("app/FOO.txt", "conflicting case");
+    context.git().add("app/FOO.txt");
 
-    // Regression: in workspace mode, `get_added_files()` must return paths relative to the
-    // nested project root so added files still participate in conflict detection even when
-    // `--files` only names some other file in that project.
-    cmd_snapshot!(
-        context.filters(),
+    // Regression: in workspace mode, staged additions must be reported relative to the nested
+    // project root so they still participate in conflict detection even when `--files` only
+    // names some other file in that project.
+    cmd_snapshot!(context,
         context
             .run()
             .arg("check-case-conflict")
@@ -3091,6 +4040,7 @@ fn check_case_conflict_workspace_mode_includes_added_files() -> Result<()> {
     × app
       check for case conflicts...............................................Failed
       - hook id: check-case-conflict
+      - description: Checks for files that would conflict in case-insensitive filesystems
       - exit code: 1
 
         Case-insensitivity conflict found: FOO.txt
@@ -3104,63 +4054,64 @@ fn check_case_conflict_workspace_mode_includes_added_files() -> Result<()> {
 }
 
 #[test]
-fn check_json5() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_json5() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-json5
-    "});
-
-    let cwd = context.work_dir();
-
-    // Create test files
-    cwd.child("valid.json5").write_str(indoc::indoc! {r"
+    "})
+        .with_file(
+            "valid.json5",
+            indoc::indoc! {r"
         // This is a comment
         {
             unquotedKey: 'value', // Trailing comma
             anotherKey: 12345,
         }
-    "})?;
-    cwd.child("invalid_missing_comma.json5")
-        .write_str(indoc::indoc! {r"
+    "},
+        )
+        .with_file(
+            "invalid_missing_comma.json5",
+            indoc::indoc! {r"
         {
             key1: 'value1'
             key2: 'value2', // Missing comma between key-value pairs
         }
-    "})?;
-
-    context.git_add(".");
+    "},
+        )
+        .init_git();
 
     // First run: hooks should fail
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
     check json5..............................................................Failed
     - hook id: check-json5
+    - description: Checks JSON5 files for parseable syntax
     - exit code: 1
 
-      invalid_missing_comma.json5: Failed to json5 decode (expected comma at line 3 column 5)
+      invalid_missing_comma.json5: Failed to json5 decode (expected `,` or `}` at line 3 column 5)
 
     ----- stderr -----
     ");
 
     // Fix the files
-    cwd.child("invalid_missing_comma.json5")
-        .write_str(indoc::indoc! {r"
+    context.write_file(
+        "invalid_missing_comma.json5",
+        indoc::indoc! {r"
         {
             key1: 'value1',
             key2: 'value2',
         }
-    "})?;
-    context.git_add(".");
+    "},
+    );
+    context.git().add(".");
 
     // Second run: hooks should now pass
-    cmd_snapshot!(context.filters(), context.run(), @r"
+    cmd_snapshot!(context, context.run(), @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -3168,93 +4119,226 @@ fn check_json5() -> Result<()> {
 
     ----- stderr -----
     ");
+}
 
-    Ok(())
+#[test]
+fn check_jsonc() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-jsonc
+    "})
+        .with_file(
+            "valid.jsonc",
+            indoc::indoc! {"
+        // single-line
+        {
+            /*
+              multi
+              line
+              comment
+            */
+            \"key\": /* inline comment */ \"value\"  // trailing comment
+        }
+    "},
+        )
+        .with_file(
+            "invalid_missing_comma.jsonc",
+            indoc::indoc! {"
+        {
+            \"key\": \"value\"
+            \"other\": \"value\"
+        }
+    "},
+        )
+        .with_file("ignored.json", "not jsonc")
+        .with_file("ignored.json5", "{unquoted: 'json5'}")
+        .init_git();
+
+    // First run: hooks should fail
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check jsonc..............................................................Failed
+    - hook id: check-jsonc
+    - description: Checks JSONC files for parseable syntax
+    - exit code: 1
+
+      invalid_missing_comma.jsonc: Failed to jsonc decode (expected `,` or `}` at line 3 column 5)
+
+    ----- stderr -----
+    ");
+
+    // Fix the files
+    context.write_file(
+        "invalid_missing_comma.jsonc",
+        indoc::indoc! {"
+        // single line
+        {
+          \"key\": \"value\"
+        }
+    "},
+    );
+    context.git().add(".");
+
+    // Second run: hooks should now pass
+    cmd_snapshot!(context, context.run(), @r"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    check jsonc..............................................................Passed
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn check_jsonc_trailing_commas() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-jsonc
+    "})
+        .with_file(
+            "trailing_comma.jsonc",
+            indoc::indoc! {"
+        // single line
+        {
+            \"array\": [1, 2, /* trailing comment */],
+            \"object\": {\"key\": \"value\",},
+        }
+    "},
+        )
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check jsonc..............................................................Failed
+    - hook id: check-jsonc
+    - description: Checks JSONC files for parseable syntax
+    - exit code: 1
+
+      trailing_comma.jsonc: Failed to jsonc decode (trailing comma at line 3 column 19)
+
+    ----- stderr -----
+    ");
+
+    context.write_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-jsonc
+                args: [--allow-trailing-commas]
+    "});
+    context.git().add(".");
+
+    cmd_snapshot!(context, context.run(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    check jsonc..............................................................Passed
+
+    ----- stderr -----
+    ");
+
+    context.write_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-jsonc
+                args: [-t]
+    "});
+    context.git().add(".");
+
+    cmd_snapshot!(context, context.run(), @r#"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to run hook `check-jsonc`
+      caused by: error: unexpected argument '-t' found
+
+    Usage: check-jsonc [OPTIONS]
+    "#);
 }
 
 #[cfg(unix)]
 #[test]
-fn check_illegal_windows_names() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
-
-    context.write_pre_commit_config(indoc::indoc! {r"
+fn check_illegal_windows_names() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: check-illegal-windows-names
-    "});
+    "})
+        .with_file("normal.txt", "ok")
+        .with_file("CON.txt", "bad")
+        .init_git();
 
-    let cwd = context.work_dir();
-    cwd.child("normal.txt").write_str("ok")?;
-    cwd.child("CON.txt").write_str("bad")?;
-    context.git_add(".");
-
-    cmd_snapshot!(context.filters(), context.run(), @"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
     check illegal windows names..............................................Failed
     - hook id: check-illegal-windows-names
+    - description: Checks for filenames which cannot be created on Windows
     - exit code: 1
 
       CON.txt: Illegal Windows filename
 
     ----- stderr -----
     ");
-
-    Ok(())
 }
 
 /// Test that builtin hooks work correctly even when a system-wide binary with the
 /// same name exists on PATH (regression test for <https://github.com/j178/prek/issues/1412>).
 ///
-/// When pre-commit-hooks is installed system-wide via pip, binaries like
-/// `trailing-whitespace-fixer` are placed in PATH. These binaries have shebangs
-/// (e.g., `#!/usr/bin/python3`). Before the fix, `resolve(None)` would find these
-/// binaries, parse their shebangs, and corrupt argument parsing.
+/// A binary's shebang must not become part of the builtin's argument list.
 #[test]
 #[cfg(unix)]
 fn builtin_hooks_ignore_system_path_binaries() -> Result<()> {
-    let context = TestContext::new();
-    context.init_project();
+    let context = TestEnv::new().init_git();
 
-    // Create a fake "trailing-whitespace-fixer" binary with a shebang in a temp dir.
-    // This simulates `pip install pre-commit-hooks` which places such binaries in PATH.
     let fake_bin_dir = context.home_dir().child("fake_bin");
     fake_bin_dir.create_dir_all()?;
 
-    let fake_binary = fake_bin_dir.child("trailing-whitespace-fixer");
+    let fake_binary = fake_bin_dir.child("trailing-whitespace");
     fake_binary.write_str("#!/usr/bin/python3\n# fake binary\n")?;
     fs_err::set_permissions(fake_binary.path(), std::fs::Permissions::from_mode(0o755))?;
 
-    context.write_pre_commit_config(indoc::indoc! {r"
+    let context = context
+        .with_config(indoc::indoc! {r"
         repos:
           - repo: builtin
             hooks:
               - id: trailing-whitespace
-    "});
+    "})
+        .with_file("test.txt", "hello world   \n");
 
-    let cwd = context.work_dir();
-    cwd.child("test.txt").write_str("hello world   \n")?;
-    context.git_add(".");
+    context.git().add(".");
 
     // Prepend the fake bin directory to PATH so the fake binary is found first.
-    let original_path = EnvVars.var_os(EnvVars::PATH).unwrap_or_default();
+    let original_path = EnvVars::PATH.os_str().unwrap_or_default();
     let mut new_path = std::ffi::OsString::from(fake_bin_dir.path());
     new_path.push(":");
     new_path.push(&original_path);
 
-    // Run prek with the modified PATH.
-    // Before the fix: this would fail with a clap argument parsing error like:
-    //   "unexpected argument '/path/to/trailing-whitespace-fixer' found"
-    // After the fix: this should pass because builtin hooks use split() not resolve(None).
-    cmd_snapshot!(context.filters(), context.run().env("PATH", new_path), @r"
+    cmd_snapshot!(context, context.run().env("PATH", new_path), @r"
     success: false
     exit_code: 1
     ----- stdout -----
     trim trailing whitespace.................................................Failed
     - hook id: trailing-whitespace
+    - description: Trims trailing whitespace
     - exit code: 1
     - files were modified by this hook
 
@@ -3266,5 +4350,746 @@ fn builtin_hooks_ignore_system_path_binaries() -> Result<()> {
     // Verify the file was fixed (trailing whitespace removed).
     assert_eq!(context.read("test.txt"), "hello world\n");
 
+    Ok(())
+}
+
+fn check_signed_commit_context() -> TestEnv {
+    TestEnv::new().with_filter(r"\b[0-9a-f]{7,40}\b", "[COMMIT_SHA]")
+}
+
+#[test]
+fn check_signed_commit_hook_fails_on_unsigned_root_commit() {
+    let context = check_signed_commit_context()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-signed-commit
+        "})
+        .init_git();
+
+    context.git().commit("Initial commit");
+
+    cmd_snapshot!(context, context.run().arg("--hook-stage").arg("manual"), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check for commit signatures..............................................Failed
+    - hook id: check-signed-commit
+    - description: Ensures commits are signed with a valid GPG/SSH signature before they're pushed
+    - exit code: 1
+
+      [COMMIT_SHA]: signature verification failed
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn check_signed_commit_hook_fails_on_unsigned_head_with_parent() {
+    let context = check_signed_commit_context()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-signed-commit
+        "})
+        .init_git();
+
+    context.git().commit("Initial commit");
+    context.write_file("file.txt", "content\n");
+    context.git().add(".").commit("Second commit");
+
+    cmd_snapshot!(context, context.run().arg("--hook-stage").arg("manual"), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check for commit signatures..............................................Failed
+    - hook id: check-signed-commit
+    - description: Ensures commits are signed with a valid GPG/SSH signature before they're pushed
+    - exit code: 1
+
+      [COMMIT_SHA]: signature verification failed
+
+    ----- stderr -----
+    "#);
+}
+
+fn commit_with_signature(context: &TestEnv, format: &str, subject: &str) -> Result<String> {
+    let tree = context.git().rev_parse("HEAD^{tree}")?;
+    let parent = context.git().rev_parse("HEAD")?;
+    // These failures happen before the verifier reads the signature, so no
+    // signing tools or keys are needed to reproduce them.
+    let commit = format!(
+        indoc::indoc! {"
+        tree {tree}
+        parent {parent}
+        author Prek Test <test@prek.dev> 1234567890 +0000
+        committer Prek Test <test@prek.dev> 1234567890 +0000
+        gpgsig -----BEGIN {format} SIGNATURE-----
+         test
+         -----END {format} SIGNATURE-----
+
+        {subject}
+    "},
+        tree = tree,
+        parent = parent,
+        format = format,
+        subject = subject
+    );
+    set_head_commit(context, &commit)
+}
+
+fn set_head_commit(context: &TestEnv, commit: &str) -> Result<String> {
+    let commit_path = context.home_dir().join("commit.txt");
+    fs_err::write(&commit_path, commit)?;
+    let output = context
+        .git()
+        .command()
+        .args(["hash-object", "-t", "commit", "-w"])
+        .arg(commit_path)
+        .output()?
+        .assert()
+        .success();
+    let commit = std::str::from_utf8(&output.get_output().stdout)?.trim();
+    context.git().run(["update-ref", "HEAD", commit]);
+    Ok(commit.to_string())
+}
+
+#[test]
+fn check_signed_commit_hook_reports_verification_errors_per_commit() -> Result<()> {
+    let context = check_signed_commit_context()
+        // Git uses `cannot spawn` on Windows.
+        .with_filter(
+            "cannot spawn prek-missing-gpg",
+            "cannot run prek-missing-gpg",
+        )
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-signed-commit
+        "})
+        .init_git();
+    context.git().commit("Unsigned commit");
+    commit_with_signature(&context, "PGP", "GPG signed commit")?;
+    let head = commit_with_signature(&context, "SSH", "SSH signed commit")?;
+    context
+        .git()
+        .run(["config", "gpg.program", "prek-missing-gpg"]);
+
+    cmd_snapshot!(context, context.run()
+        .args(["--hook-stage", "manual"])
+        .env("GIT_CONFIG_GLOBAL", context.home_dir().join("empty.gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(EnvVars::PRE_COMMIT_TO_REF, &head)
+        .env_remove(EnvVars::PRE_COMMIT_FROM_REF), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check for commit signatures..............................................Failed
+    - hook id: check-signed-commit
+    - description: Ensures commits are signed with a valid GPG/SSH signature before they're pushed
+    - exit code: 1
+
+      [COMMIT_SHA]: signature verification failed
+        error: gpg.ssh.allowedSignersFile needs to be configured and exist for ssh signature verification
+      [COMMIT_SHA]: signature verification failed
+        error: cannot run prek-missing-gpg: No such file or directory
+      [COMMIT_SHA]: signature verification failed
+
+    ----- stderr -----
+    "#);
+
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn check_signed_commit_hook_handles_silent_verifier_failure() -> Result<()> {
+    let context = check_signed_commit_context()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-signed-commit
+        "})
+        .with_executable_file("silent-gpg", "#!/bin/sh\nexit 1\n")
+        .init_git();
+    context.git().commit("Initial commit");
+    commit_with_signature(&context, "PGP", "Signed commit")?;
+    context
+        .git()
+        .command()
+        .args(["config", "gpg.program"])
+        .arg(context.work_dir().join("silent-gpg"))
+        .assert()
+        .success();
+
+    cmd_snapshot!(context, context.run().args(["--hook-stage", "manual"]), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check for commit signatures..............................................Failed
+    - hook id: check-signed-commit
+    - description: Ensures commits are signed with a valid GPG/SSH signature before they're pushed
+    - exit code: 1
+
+      [COMMIT_SHA]: signature verification failed
+
+    ----- stderr -----
+    "#);
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn check_signed_commit_hook_verifies_ssh_signatures() -> Result<()> {
+    let context = check_signed_commit_context()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-signed-commit
+        "})
+        .init_git();
+    context.git().commit("Unsigned parent");
+
+    let key = context.home_dir().join("signing-key");
+    std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&key)
+        .assert()
+        .success();
+    let allowed_signers = context.home_dir().join("allowed-signers");
+    fs_err::write(
+        &allowed_signers,
+        format!(
+            "test@prek.dev {}",
+            fs_err::read_to_string(key.with_extension("pub"))?
+        ),
+    )?;
+    context.git().run(["config", "gpg.format", "ssh"]);
+    context.git().run(["config", "gpg.minTrustLevel", "fully"]);
+    for (name, value) in [
+        ("user.signingkey", &key),
+        ("gpg.ssh.allowedSignersFile", &allowed_signers),
+    ] {
+        context
+            .git()
+            .command()
+            .args(["config", name])
+            .arg(value)
+            .assert()
+            .success();
+    }
+    context
+        .git()
+        .run(["commit", "--allow-empty", "-S", "-m", "Signed commit"]);
+
+    cmd_snapshot!(context, context.run().args(["--hook-stage", "manual"]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    check for commit signatures..............................................Passed
+
+    ----- stderr -----
+    "#);
+
+    // Keep the original signature while changing the signed commit message.
+    let output = context
+        .git()
+        .command()
+        .args(["cat-file", "commit", "HEAD"])
+        .output()?
+        .assert()
+        .success();
+    let commit = std::str::from_utf8(&output.get_output().stdout)?
+        .replace("Signed commit", "Tampered commit");
+    set_head_commit(&context, &commit)?;
+
+    cmd_snapshot!(context, context.run().args(["--hook-stage", "manual"]), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check for commit signatures..............................................Failed
+    - hook id: check-signed-commit
+    - description: Ensures commits are signed with a valid GPG/SSH signature before they're pushed
+    - exit code: 1
+
+      [COMMIT_SHA]: signature verification failed
+        Could not verify signature.
+        Signature verification failed: incorrect signature
+
+    ----- stderr -----
+    "#);
+    Ok(())
+}
+
+/// Regression test for a root/orphan-push scenario: `prek` only ever sets
+/// `PRE_COMMIT_TO_REF` (never `PRE_COMMIT_FROM_REF`) for the first push of a new
+/// repo/branch, since there's no "from" commit. `resolve_range` must treat a lone
+/// `PRE_COMMIT_TO_REF` as a single revision (walking its *entire* ancestor history),
+/// not silently fall through to the `HEAD^..HEAD` manual-invocation fallback — which
+/// would wrongly check only the tip commit and miss the rest of the pushed history.
+#[test]
+fn check_signed_commit_hook_checks_full_history_when_only_to_ref_is_set() {
+    let context = check_signed_commit_context()
+        .with_config(indoc::indoc! {r"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-signed-commit
+        "})
+        .init_git();
+
+    context.git().commit("Initial commit");
+    context.write_file("file.txt", "content\n");
+    context.git().add(".").commit("Second commit");
+    let head = context.git().rev_parse("HEAD").unwrap();
+
+    cmd_snapshot!(
+        context,
+        context
+            .run()
+            .arg("--hook-stage")
+            .arg("manual")
+            .env(EnvVars::PRE_COMMIT_TO_REF, &head)
+            .env_remove(EnvVars::PRE_COMMIT_FROM_REF),
+        @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check for commit signatures..............................................Failed
+    - hook id: check-signed-commit
+    - description: Ensures commits are signed with a valid GPG/SSH signature before they're pushed
+    - exit code: 1
+
+      [COMMIT_SHA]: signature verification failed
+      [COMMIT_SHA]: signature verification failed
+
+    ----- stderr -----
+    "#
+    );
+}
+
+fn check_commit_trailers_context(args: &str) -> TestEnv {
+    TestEnv::new()
+        .with_filter("[a-f0-9]{7}", "abc1234")
+        .with_config(indoc::formatdoc! {r"
+        default_install_hook_types:
+          - commit-msg
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-commit-trailers
+                args: {args}
+        "})
+        .init_git()
+}
+
+#[test]
+fn check_commit_trailers_hook_checks_git_signoff() {
+    let context = check_commit_trailers_context("[--require, Signed-off-by]");
+    context.install().assert().success();
+
+    cmd_snapshot!(context, context.git().command().args(["commit", "-m", "Add feature"]), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    check commit trailers....................................................Failed
+    - hook id: check-commit-trailers
+    - description: Checks required and denied commit trailers
+    - exit code: 1
+
+      .git/COMMIT_EDITMSG: missing required trailer `Signed-off-by`
+    "#);
+    cmd_snapshot!(context, context.git().command().args(["commit", "-s", "-m", "Add feature"]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    [master (root-commit) abc1234] Add feature
+     1 file changed, 7 insertions(+)
+     create mode 100644 .pre-commit-config.yaml
+
+    ----- stderr -----
+    check commit trailers....................................................Passed
+    "#);
+}
+
+#[test]
+fn check_commit_trailers_hook_skips_merges_in_linked_worktree() {
+    let context =
+        check_commit_trailers_context("[--require, Signed-off-by, --deny, Co-authored-by]");
+    context.git().commit("Initial commit");
+    context.git().run(["checkout", "-b", "feature"]);
+    context
+        .git()
+        .run(["commit", "--allow-empty", "-m", "Feature change"]);
+    context.git().run(["checkout", "master"]);
+    context.git().run(["worktree", "add", "worktree", "HEAD"]);
+    context.install().assert().success();
+
+    let git = context.git_at(context.child("worktree"));
+    cmd_snapshot!(context, git.command().args([
+        "merge", "--quiet", "--no-ff", "feature", "-m",
+        "Integrate feature\n\nCo-authored-by: Claude",
+    ]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+
+    ----- stderr -----
+    check commit trailers....................................................Passed
+    "#);
+
+    cmd_snapshot!(context, git.command().args([
+        "commit", "--quiet", "--allow-empty", "-m", "Merge user data",
+    ]), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    check commit trailers....................................................Failed
+    - hook id: check-commit-trailers
+    - description: Checks required and denied commit trailers
+    - exit code: 1
+
+      ../.git/worktrees/worktree/COMMIT_EDITMSG: missing required trailer `Signed-off-by`
+    "#);
+}
+
+#[test]
+fn check_commit_trailers_hook_ignores_subject_body_and_comment_matches() {
+    let context = check_commit_trailers_context("[--require, Signed-off-by]");
+
+    insta::allow_duplicates! {
+        for message in [
+            "Signed-off-by: Prek Test <test@prek.dev>\n",
+            "Subject\n\nSigned-off-by: Prek Test <test@prek.dev>\n\nMore body text.\n",
+            "Subject\n\n# Signed-off-by: Prek Test <test@prek.dev>\n",
+        ] {
+            context.write_file("MSG", message);
+            cmd_snapshot!(context, context.run().args(["--hook-stage", "commit-msg", "--commit-msg-filename", "MSG"]), @r#"
+            success: false
+            exit_code: 1
+            ----- stdout -----
+            check commit trailers....................................................Failed
+            - hook id: check-commit-trailers
+            - description: Checks required and denied commit trailers
+            - exit code: 1
+
+              MSG: missing required trailer `Signed-off-by`
+
+            ----- stderr -----
+            "#);
+        }
+    }
+}
+
+#[test]
+fn check_commit_trailers_hook_accepts_folded_trailers_and_editor_comments() {
+    let context = check_commit_trailers_context(
+        r"[--require, 'Co-authored-by=^Helper <helper@example\.com>$', --deny, 'Co-authored-by=Claude']",
+    );
+    context.write_file(
+        "MSG",
+        indoc::indoc! {"
+        Subject
+
+        co-AUTHORED-by:
+          Helper <helper@example.com>
+
+        # Comment after the trailers.
+        # ------------------------ >8 ------------------------
+
+        Co-authored-by: Claude
+    "}
+        .replace('\n', "\r\n"),
+    );
+    cmd_snapshot!(context, context.run().args(["--hook-stage", "commit-msg", "--commit-msg-filename", "MSG"]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    check commit trailers....................................................Passed
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn check_commit_trailers_hook_rejects_invalid_configuration() {
+    let context = check_commit_trailers_context("[]");
+    context.write_file("MSG", "Subject\n");
+    cmd_snapshot!(context, context.run().args(["--hook-stage", "commit-msg", "--commit-msg-filename", "MSG"]), @r#"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to run hook `check-commit-trailers`
+      caused by: error: the following required arguments were not provided:
+      <--require <KEY[=REGEX]>|--deny <KEY[=REGEX]>>
+
+    Usage: check-commit-trailers <--require <KEY[=REGEX]>|--deny <KEY[=REGEX]>>
+    "#);
+
+    let context = check_commit_trailers_context("[--require, 'Co-authored-by:']");
+    context.write_file("MSG", "Subject\n");
+    cmd_snapshot!(context, context.run().args(["--hook-stage", "commit-msg", "--commit-msg-filename", "MSG"]), @r#"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to run hook `check-commit-trailers`
+      caused by: error: invalid value 'Co-authored-by:' for '--require <KEY[=REGEX]>': trailer keys must contain only ASCII letters, digits, and hyphens
+
+      caused by: trailer keys must contain only ASCII letters, digits, and hyphens
+    "#);
+}
+
+#[test]
+fn check_commit_trailers_hook_reads_workspace_message() {
+    let context = TestEnv::new().init_git();
+    context.write_workspace(
+        ["nested"],
+        indoc::indoc! {"
+        repos:
+          - repo: builtin
+            hooks:
+              - id: check-commit-trailers
+                args: [--require, Co-authored-by]
+    "},
+    );
+    context.write_file(
+        "MSG",
+        "Subject\n\nCo-authored-by: Helper <helper@example.com>\n",
+    );
+    cmd_snapshot!(context, context.run().args(["--hook-stage", "commit-msg", "--commit-msg-filename", "MSG"]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ✓ nested
+      check commit trailers..................................................Passed
+    ✓ <workspace>
+      check commit trailers..................................................Passed
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn check_commit_trailers_hook_matches_values_and_denies_any_occurrence() {
+    let context = check_commit_trailers_context(
+        r"[--require, Signed-off-by, --require, 'Co-authored-by=^Alice\b', --require, 'Refs=^issue=123$', --deny, 'Co-authored-by=(?i)^claude\b', --deny, AI-generated-by]",
+    );
+    context.write_file(
+        "MSG",
+        indoc::indoc! {"
+        Add feature
+
+        Signed-off-by:
+        Co-authored-by: Bob <bob@example.com>
+        Co-authored-by:
+          Claude <claude@example.com>
+        Refs: issue=123
+        AI-generated-by:
+    "},
+    );
+    cmd_snapshot!(context, context.run().args(["--hook-stage", "commit-msg", "--commit-msg-filename", "MSG"]), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check commit trailers....................................................Failed
+    - hook id: check-commit-trailers
+    - description: Checks required and denied commit trailers
+    - exit code: 1
+
+      MSG: trailer `Signed-off-by` needs a value
+      MSG: trailer `Co-authored-by` needs a value matching `^Alice/b`
+      MSG: value `Claude <claude@example.com>` is not allowed for trailer `Co-authored-by`
+      MSG: trailer `AI-generated-by` is not allowed
+
+    ----- stderr -----
+    "#);
+
+    context.write_file(
+        "MSG",
+        indoc::indoc! {"
+        Add feature
+
+        Signed-off-by: Alice <alice@example.com>
+        Co-authored-by: Alice <alice@example.com>
+        Co-authored-by: Bob <bob@example.com>
+        Refs: issue=123
+    "},
+    );
+    cmd_snapshot!(context, context.run().args(["--hook-stage", "commit-msg", "--commit-msg-filename", "MSG"]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    check commit trailers....................................................Passed
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn check_commit_trailers_hook_does_not_hide_denied_values_in_malformed_blocks() {
+    let context = check_commit_trailers_context("[--deny, Co-authored-by]");
+    context.write_file("MSG", "Subject\n\nCo-authored-by: Claude\nExtra prose\n");
+    cmd_snapshot!(context, context.run().args(["--hook-stage", "commit-msg", "--commit-msg-filename", "MSG"]), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check commit trailers....................................................Failed
+    - hook id: check-commit-trailers
+    - description: Checks required and denied commit trailers
+    - exit code: 1
+
+      MSG: trailer block contains extra text; move it above the trailers
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn check_commit_trailers_hook_rejects_invalid_patterns_and_conflicting_rules() {
+    let context = check_commit_trailers_context("[--deny, 'Co-authored-by=[']");
+    context.write_file("MSG", "Subject\n");
+    cmd_snapshot!(context, context.run().args(["--hook-stage", "commit-msg", "--commit-msg-filename", "MSG"]), @r#"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to run hook `check-commit-trailers`
+      caused by: error: invalid value 'Co-authored-by=[' for '--deny <KEY[=REGEX]>': Parsing error at position 1: Invalid character class
+
+      caused by: Parsing error at position 1: Invalid character class
+    "#);
+
+    let context =
+        check_commit_trailers_context("[--require, Signed-off-by, --deny, signed-OFF-by]");
+    context.write_file("MSG", "Subject\n");
+    cmd_snapshot!(context, context.run().args(["--hook-stage", "commit-msg", "--commit-msg-filename", "MSG"]), @r#"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to run hook `check-commit-trailers`
+      caused by: Trailer `signed-OFF-by` cannot be both required and denied
+    "#);
+}
+
+#[test]
+fn check_commit_trailers_hook_checks_push_ranges_even_without_file_changes() -> Result<()> {
+    let context = check_commit_trailers_context(
+        r"[--require, Signed-off-by, --deny, 'Co-authored-by=(?i)^claude\b']",
+    );
+    context.git().commit("Existing history without trailers");
+    let base = context.git().rev_parse("HEAD")?;
+    let remote = context.home_dir().join("remote.git");
+    fs_err::create_dir_all(&remote)?;
+    context.git_at(&remote).run(["init", "--bare"]);
+    context.git().run([
+        "remote",
+        "add",
+        "origin",
+        remote.to_str().context("UTF-8 test path")?,
+    ]);
+    context.git().run(["push", "origin", "HEAD"]);
+    context
+        .install()
+        .args(["--hook-type", "pre-push"])
+        .assert()
+        .success();
+
+    context.git().run(["commit", "--allow-empty", "-m", "Denied middle commit\n\nSigned-off-by: Alice <alice@example.com>\nCo-authored-by: Alice <alice@example.com>\nCo-authored-by: Claude <claude@example.com>"]);
+    context.git().run([
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Allowed tip\n\nSigned-off-by: Alice <alice@example.com>",
+    ]);
+    context.git().branch("denied-feature");
+    context.git().run(["reset", "--hard", &base]);
+    context.git().run([
+        "merge",
+        "--no-ff",
+        "denied-feature",
+        "-m",
+        "Integrate feature\n\nCo-authored-by: Claude",
+    ]);
+    cmd_snapshot!(context, context.git().command().args(["push", "origin", "HEAD"]), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check commit trailers....................................................Failed
+    - hook id: check-commit-trailers
+    - description: Checks required and denied commit trailers
+    - exit code: 1
+
+      abc1234: value `Claude <claude@example.com>` is not allowed for trailer `Co-authored-by`
+
+    ----- stderr -----
+    error: failed to push some refs to '[HOME]/remote.git'
+    "#);
+
+    context.git().run(["reset", "--hard", &base]);
+    context.git().run([
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Allowed tip\n\nSigned-off-by: Alice <alice@example.com>",
+    ]);
+    context.git().branch("allowed-feature");
+    context.git().run(["reset", "--hard", &base]);
+    context.git().run([
+        "merge",
+        "--no-ff",
+        "allowed-feature",
+        "-m",
+        "Integrate feature\n\nCo-authored-by: Claude",
+    ]);
+    cmd_snapshot!(context, context.git().command().args(["push", "origin", "HEAD"]), @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    check commit trailers....................................................Passed
+
+    ----- stderr -----
+    To [HOME]/remote.git
+       abc1234..abc1234  HEAD -> master
+    "#);
+
+    let remote = context.home_dir().join("empty.git");
+    fs_err::create_dir_all(&remote)?;
+    context.git_at(&remote).run(["init", "--bare"]);
+    context.git().run([
+        "remote",
+        "add",
+        "empty",
+        remote.to_str().context("UTF-8 test path")?,
+    ]);
+    cmd_snapshot!(context, context.git().command().args(["push", "empty", "HEAD"]).env(EnvVars::PRE_COMMIT_FROM_REF, "HEAD"), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    check commit trailers....................................................Failed
+    - hook id: check-commit-trailers
+    - description: Checks required and denied commit trailers
+    - exit code: 1
+
+      abc1234: missing required trailer `Signed-off-by`
+
+    ----- stderr -----
+    error: failed to push some refs to '[HOME]/empty.git'
+    "#);
     Ok(())
 }
