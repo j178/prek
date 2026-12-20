@@ -55,7 +55,7 @@ pub(crate) async fn exec(
             );
         }
     };
-    hook.language.ensure_exec_supported(&hook)?;
+    hook.language.kind().ensure_exec_supported(&hook)?;
 
     let installed_hooks = install_hooks(vec![hook], &write_guard, printer).await?;
     drop(write_guard);
@@ -66,6 +66,7 @@ pub(crate) async fn exec(
 
     let status = installed_hook
         .language
+        .kind()
         .exec(store, &installed_hook, &CWD, &command)
         .await?;
     Ok(external_exit_status(status))

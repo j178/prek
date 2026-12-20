@@ -270,7 +270,7 @@ impl Docker {
     fn docker_tag(info: &InstallInfo) -> String {
         let mut hasher = DefaultHasher::new();
 
-        info.language.hash(&mut hasher);
+        info.language.kind().hash(&mut hasher);
         info.language_version.hash(&mut hasher);
         info.repo().hash(&mut hasher);
         info.dependencies.hash(&mut hasher);

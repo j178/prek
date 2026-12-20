@@ -1,6 +1,6 @@
 use crate::config::{
-    BuiltinHook, BuiltinRepo, FilePattern, LocalHook, LocalRepo, MetaHook, MetaRepo, PassFilenames,
-    RemoteHook, RemoteRepo, Repo, Stage, Stages, StringOrList,
+    BuiltinHook, BuiltinRepo, FilePattern, Language, LocalHook, LocalRepo, MetaHook, MetaRepo,
+    PassFilenames, RemoteHook, RemoteRepo, Repo, Stage, Stages, StringOrList,
 };
 use std::borrow::Cow;
 
@@ -205,6 +205,13 @@ impl schemars::JsonSchema for PassFilenames {
             ]
         })
     }
+}
+
+pub(crate) fn local_hook_language(schema_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let language = schema_gen.subschema_for::<Language>();
+    schemars::json_schema!({
+        "anyOf": [language, { "const": { "rust": {} } }]
+    })
 }
 
 fn predefined_hook_schema(

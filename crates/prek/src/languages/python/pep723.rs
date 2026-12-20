@@ -166,7 +166,7 @@ pub(crate) async fn extract_pep723_metadata(hook: &mut Hook) -> Result<()> {
                 "The `language_version` constraint is replaced by `requires_python` from PEP 723 metadata"
             );
         }
-        let version = VersionRequest::parse(hook.language, &language_request)?;
+        let version = VersionRequest::parse(hook.language.kind(), &language_request)?;
         hook.language_request.set_version(version);
     }
 

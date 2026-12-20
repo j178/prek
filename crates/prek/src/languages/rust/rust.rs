@@ -12,9 +12,10 @@ use serde::Deserialize;
 use tracing::debug;
 
 use crate::cli::reporter::HookInstallReporter;
+use crate::config::{LanguageOptions, LanguageSpec};
 use crate::fs::is_executable;
 use crate::git::GitCommandExt;
-use crate::hook::{Hook, InstallInfo, InstalledHook};
+use crate::hook::{Hook, InstallInfo, InstalledHook, Repo};
 use crate::languages::rust::RustRequest;
 use crate::languages::rust::installer::RustInstaller;
 use crate::languages::rust::toolchain::RustToolchain;
@@ -175,14 +176,18 @@ impl CargoInstaller<'_> {
     }
 }
 
-/// Find the package directory that produces the given binary.
-/// Returns (`package_dir`, `package_name`, `is_workspace`).
+/// An explicit package can have the same name as a binary from another member.
+#[derive(Clone, Copy)]
+enum PackageSelector<'a> {
+    Package(&'a str),
+    Binary(&'a str),
+}
+
+/// Returns the selected package's directory, name and workspace membership.
 async fn find_package_dir(
     repo: &Path,
-    binary_name: &str,
-    toolchain: Option<&RustToolchain>,
-    cargo_home: Option<&Path>,
-    new_path: Option<&OsStr>,
+    selector: PackageSelector<'_>,
+    mut cmd: Cmd,
 ) -> anyhow::Result<Option<(PathBuf, String, bool)>> {
     #[derive(Deserialize)]
     struct Metadata {
@@ -205,18 +210,6 @@ async fn find_package_dir(
         kind: Vec<String>,
     }
 
-    let mut cmd = match toolchain {
-        Some(toolchain) => toolchain.cargo_command(),
-        None => Cmd::new("cargo"),
-    };
-
-    if let Some(new_path) = new_path {
-        cmd.env(EnvVars::PATH, new_path);
-    }
-    if let Some(cargo_home) = cargo_home {
-        cmd.env(EnvVars::CARGO_HOME, cargo_home);
-    }
-
     let output = cmd
         .arg("metadata")
         .arg("--format-version")
@@ -234,7 +227,6 @@ async fn find_package_dir(
     let metadata: Metadata =
         serde_json::from_str(stdout).context("Failed to parse cargo metadata output")?;
 
-    // Search all workspace packages for one that produces this binary
     for package_id in &metadata.workspace_members {
         let package = metadata
             .packages
@@ -242,9 +234,13 @@ async fn find_package_dir(
             .find(|p| &p.id == package_id)
             .with_context(|| format!("Package not found in metadata for id: {package_id}"))?;
 
-        if package.targets.iter().any(|target| {
-            target.kind.iter().any(|kind| kind == "bin") && names_match(&target.name, binary_name)
-        }) {
+        let matches = match selector {
+            PackageSelector::Package(name) => package.name == name,
+            PackageSelector::Binary(name) => package.targets.iter().any(|target| {
+                target.kind.iter().any(|kind| kind == "bin") && names_match(&target.name, name)
+            }),
+        };
+        if matches {
             let package_dir = package
                 .manifest_path
                 .parent()
@@ -296,8 +292,8 @@ async fn copy_binaries(release_dir: &Path, dest_bin_dir: &Path) -> anyhow::Resul
     Ok(())
 }
 
-async fn install_local_project(
-    hook_binary: &str,
+async fn install_hook_project(
+    hook: &Hook,
     repo_path: &Path,
     info: &InstallInfo,
     lib_deps: &[&String],
@@ -305,34 +301,39 @@ async fn install_local_project(
     cargo_home: &Path,
     new_path: &OsStr,
 ) -> anyhow::Result<()> {
-    // Find the specific package directory for this hook's binary
-    let (package_dir, package_name, is_workspace) = match find_package_dir(
-        repo_path,
-        hook_binary,
-        Some(toolchain),
-        Some(cargo_home),
-        Some(new_path),
-    )
-    .await
+    let binary;
+    let selector = if let LanguageSpec::Options(LanguageOptions::Rust {
+        package: Some(name),
+    }) = &hook.language
     {
-        Err(e) => {
-            return Err(e.context("Failed to find package directory using cargo metadata"));
-        }
-        Ok(Some((package_dir, package_name, is_workspace))) => {
-            debug!(
-                "Found package `{package_name}` for binary `{hook_binary}` in repo `{}` at `{}`",
-                repo_path.display(),
-                package_dir.display(),
-            );
-            (package_dir, package_name, is_workspace)
-        }
-        Ok(None) => {
-            debug!(
-                "Binary `{hook_binary}` not found in cargo metadata for repo `{}`, falling back to repo root",
-                repo_path.display(),
-            );
-            (repo_path.to_path_buf(), String::new(), false)
-        }
+        PackageSelector::Package(name)
+    } else {
+        let argv = hook.entry.argv()?;
+        binary = argv
+            .first()
+            .context("Expected a Rust binary")?
+            .to_string_lossy();
+        PackageSelector::Binary(&binary)
+    };
+    let mut cargo = toolchain.cargo_command();
+    cargo
+        .env(EnvVars::PATH, new_path)
+        .env(EnvVars::CARGO_HOME, cargo_home);
+    let package = find_package_dir(repo_path, selector, cargo)
+        .await
+        .context("Failed to find package directory using cargo metadata")?;
+    let (package_dir, package_name, is_workspace) = match package {
+        Some(package) => package,
+        None => match selector {
+            PackageSelector::Package(name) => {
+                bail!("Cargo package `{name}` not found in the hook repository");
+            }
+            PackageSelector::Binary(name) => {
+                // The entry may come from a `cli:` dependency instead of the repository.
+                debug!("Binary `{name}` not found in cargo metadata, falling back to repo root");
+                (repo_path.to_path_buf(), String::new(), false)
+            }
+        },
     };
 
     if lib_deps.is_empty() {
@@ -514,15 +515,10 @@ impl LanguageBackend for Rust {
                 }
             });
 
-        // Use the hook entry as the binary name to find the package, this could be improved by allowing an explicit binary name in the hook config.
-        let hook_entry = hook.entry.argv()?;
-        let hook_bin = hook_entry[0].to_string_lossy();
-
-        // Install library dependencies and local project
-        if let Some(repo) = hook.repo_path() {
-            install_local_project(
-                &hook_bin,
-                repo,
+        if matches!(hook.repo(), Repo::Remote { .. }) {
+            install_hook_project(
+                &hook,
+                install_cwd,
                 &info,
                 &lib_deps,
                 &rust,
@@ -612,6 +608,13 @@ mod tests {
         fs_err::tokio::write(path, content).await.unwrap();
     }
 
+    async fn find_binary_package(
+        repo: &Path,
+        name: &str,
+    ) -> anyhow::Result<Option<(PathBuf, String, bool)>> {
+        find_package_dir(repo, PackageSelector::Binary(name), Cmd::new("cargo")).await
+    }
+
     #[tokio::test]
     async fn test_find_package_dir_single_package() {
         let temp = TempDir::new().unwrap();
@@ -624,11 +627,10 @@ edition = "2021"
         write_file(&temp.path().join("Cargo.toml"), cargo_toml).await;
         write_file(&temp.path().join("src/main.rs"), "fn main() {}").await;
 
-        let (path, pkg_name, is_workspace) =
-            find_package_dir(temp.path(), "my-tool", None, None, None)
-                .await
-                .unwrap()
-                .unwrap();
+        let (path, pkg_name, is_workspace) = find_binary_package(temp.path(), "my-tool")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(path, temp.path());
         assert_eq!(pkg_name, "my-tool");
         assert!(!is_workspace);
@@ -647,7 +649,7 @@ edition = "2021"
         write_file(&temp.path().join("src/main.rs"), "fn main() {}").await;
 
         // Should match with underscores instead of hyphens
-        let (path, _pkg, is_workspace) = find_package_dir(temp.path(), "my_tool", None, None, None)
+        let (path, _pkg, is_workspace) = find_binary_package(temp.path(), "my_tool")
             .await
             .unwrap()
             .unwrap();
@@ -680,11 +682,10 @@ edition = "2021"
         write_file(&temp.path().join("subcrate/Cargo.toml"), subcrate_toml).await;
         write_file(&temp.path().join("subcrate/src/lib.rs"), "").await;
 
-        let (path, pkg_name, is_workspace) =
-            find_package_dir(temp.path(), "cargo-deny", None, None, None)
-                .await
-                .unwrap()
-                .unwrap();
+        let (path, pkg_name, is_workspace) = find_binary_package(temp.path(), "cargo-deny")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(path, temp.path());
         assert_eq!(pkg_name, "cargo-deny");
         assert!(is_workspace);
@@ -717,11 +718,10 @@ edition = "2021"
         write_file(&temp.path().join("lib/Cargo.toml"), lib_toml).await;
         write_file(&temp.path().join("lib/src/lib.rs"), "").await;
 
-        let (path, pkg_name, is_workspace) =
-            find_package_dir(temp.path(), "my-cli", None, None, None)
-                .await
-                .unwrap()
-                .unwrap();
+        let (path, pkg_name, is_workspace) = find_binary_package(temp.path(), "my-cli")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(path, temp.path().join("cli"));
         assert_eq!(pkg_name, "my-cli");
         assert!(is_workspace);
@@ -756,11 +756,10 @@ path = "src/main.rs"
         .await;
 
         // Should find by binary name, return package name
-        let (path, pkg_name, is_workspace) =
-            find_package_dir(temp.path(), "typos", None, None, None)
-                .await
-                .unwrap()
-                .unwrap();
+        let (path, pkg_name, is_workspace) = find_binary_package(temp.path(), "typos")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(path, temp.path().join("crates/typos-cli"));
         assert_eq!(pkg_name, "typos-cli");
         assert!(is_workspace);
@@ -781,7 +780,7 @@ edition = "2021"
         // Need a lib.rs or main.rs for the package itself
         write_file(&temp.path().join("src/lib.rs"), "").await;
 
-        let (path, _pkg, is_workspace) = find_package_dir(temp.path(), "my-tool", None, None, None)
+        let (path, _pkg, is_workspace) = find_binary_package(temp.path(), "my-tool")
             .await
             .unwrap()
             .unwrap();
@@ -808,11 +807,10 @@ edition = "2021"
         write_file(&temp.path().join("crates/cli/Cargo.toml"), cli_toml).await;
         write_file(&temp.path().join("crates/cli/src/main.rs"), "fn main() {}").await;
 
-        let (path, pkg_name, is_workspace) =
-            find_package_dir(temp.path(), "virtual-cli", None, None, None)
-                .await
-                .unwrap()
-                .unwrap();
+        let (path, pkg_name, is_workspace) = find_binary_package(temp.path(), "virtual-cli")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(path, temp.path().join("crates/cli"));
         assert_eq!(pkg_name, "virtual-cli");
         assert!(is_workspace);
@@ -846,19 +844,16 @@ edition = "2021"
         write_file(&temp.path().join("crates/lib/Cargo.toml"), lib_toml).await;
         write_file(&temp.path().join("crates/lib/src/lib.rs"), "").await;
 
-        let (path, pkg_name, is_workspace) =
-            find_package_dir(temp.path(), "my-cli", None, None, None)
-                .await
-                .unwrap()
-                .unwrap();
+        let (path, pkg_name, is_workspace) = find_binary_package(temp.path(), "my-cli")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(path, temp.path().join("crates/cli"));
         assert_eq!(pkg_name, "my-cli");
         assert!(is_workspace);
 
         // my-lib is a library (no binary), so searching for it should fail
-        let result = find_package_dir(temp.path(), "my-lib", None, None, None)
-            .await
-            .unwrap();
+        let result = find_binary_package(temp.path(), "my-lib").await.unwrap();
         assert!(result.is_none());
     }
 
@@ -866,7 +861,7 @@ edition = "2021"
     async fn test_find_package_dir_no_cargo_toml() {
         let temp = TempDir::new().unwrap();
 
-        let result = find_package_dir(temp.path(), "anything", None, None, None).await;
+        let result = find_binary_package(temp.path(), "anything").await;
         assert!(result.is_err());
         // cargo metadata gives a different error message
         assert!(result.unwrap_err().to_string().contains("cargo metadata"));
@@ -890,7 +885,7 @@ edition = "2021"
         write_file(&temp.path().join("cli/Cargo.toml"), cli_toml).await;
         write_file(&temp.path().join("cli/src/main.rs"), "fn main() {}").await;
 
-        let result = find_package_dir(temp.path(), "nonexistent-binary", None, None, None)
+        let result = find_binary_package(temp.path(), "nonexistent-binary")
             .await
             .unwrap();
         assert!(result.is_none());

@@ -59,7 +59,7 @@ pub(crate) async fn list(
         selectors.matches_hook(h)
             && group_filters.matches_hook(h)
             && hook_stage.is_none_or(|hook_stage| h.stages.contains(hook_stage))
-            && language.is_none_or(|lang| h.language == lang)
+            && language.is_none_or(|lang| h.language.kind() == lang)
     });
 
     selectors.report_unused();
@@ -99,7 +99,7 @@ pub(crate) async fn list(
                         printer.stdout(),
                         "  {} {}",
                         "Language:".bold().cyan(),
-                        hook.language.as_ref()
+                        hook.language.kind()
                     )?;
                     writeln!(
                         printer.stdout(),
@@ -127,7 +127,7 @@ pub(crate) async fn list(
                         full_id,
                         name: h.name,
                         alias: h.alias,
-                        language: h.language,
+                        language: h.language.kind(),
                         description: h.description,
                         stages,
                     }

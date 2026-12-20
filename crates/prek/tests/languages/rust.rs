@@ -1,8 +1,6 @@
-#[cfg(feature = "ci")]
 use anyhow::Result;
 #[cfg(feature = "ci")]
 use assert_fs::assert::PathAssert;
-#[cfg(feature = "ci")]
 use assert_fs::fixture::PathChild;
 use prek_consts::env_vars::EnvVars;
 
@@ -11,8 +9,6 @@ use crate::common::{TestEnv, cmd_snapshot};
 #[cfg(unix)]
 mod system {
     use super::*;
-    use anyhow::Result;
-    use assert_fs::fixture::PathChild;
 
     fn context(request: &str) -> Result<(TestEnv, std::ffi::OsString)> {
         let context = TestEnv::new()
@@ -585,28 +581,134 @@ fn remote_hook_non_workspace() {
     ");
 }
 
-/// Test that library dependencies (non-cli: prefix) work correctly on remote hooks.
-/// This verifies that the shared repo is not modified when adding dependencies.
+/// Empty options inherit the manifest package. An explicit override selects a
+/// different package even when both provide the same binary.
 #[test]
-fn remote_hooks_with_lib_deps() {
-    let context = TestEnv::new()
-        .with_config(indoc::indoc! {r#"
-        repos:
-          - repo: https://github.com/prek-ci/rust-hooks
-            rev: v1.0.0
-            hooks:
-              - id: hello-world-lib-deps
-                additional_dependencies: ["itoa:1"]
-                verbose: true
-                pass_filenames: false
-                always_run: true
-    "#})
+fn rust_language_options() -> Result<()> {
+    use assert_cmd::assert::OutputAssertExt;
+
+    let context = TestEnv::new();
+    let mut repo = context
+        .create_hook_repo(
+            "tools",
+            indoc::indoc! {r"
+            - id: example
+              name: example
+              language:
+                rust:
+                  package: beta
+              language_version: system
+              entry: same-tool
+              always_run: true
+              pass_filenames: false
+              verbose: true
+        "},
+        )
+        .with_file(
+            "Cargo.toml",
+            indoc::indoc! {r#"
+            [workspace]
+            members = ["alpha", "beta"]
+            resolver = "2"
+        "#},
+        );
+    for package in ["alpha", "beta"] {
+        repo = repo
+            .with_file(
+                format!("{package}/Cargo.toml"),
+                indoc::formatdoc! {r#"
+                [package]
+                name = "{package}"
+                version = "0.1.0"
+                edition = "2021"
+            "#},
+            )
+            .with_file(
+                format!("{package}/src/bin/same-tool.rs"),
+                r#"fn main() { println!("{}", env!("CARGO_PKG_NAME")); }"#,
+            );
+    }
+    let repo = repo.build();
+    let context = context
+        .with_file(
+            "prek.toml",
+            indoc::formatdoc! {r#"
+            [[repos]]
+            repo = "{repo}"
+            rev = "v1.0.0"
+            hooks = [
+                {{ id = "example", language.rust = {{}} }},
+                {{ id = "example", language.rust.package = "alpha" }},
+            ]
+        "#},
+        )
         .init_git();
 
-    cmd_snapshot!(context, context.run(), @r"
+    cmd_snapshot!(context, context.run().env("CARGO_NET_OFFLINE", "true"), @"
     success: true
     exit_code: 0
     ----- stdout -----
+    example..................................................................Passed
+    - hook id: example
+    - duration: [TIME]
+
+      beta
+    example..................................................................Passed
+    - hook id: example
+    - duration: [TIME]
+
+      alpha
+
+    ----- stderr -----
+    ");
+
+    context.command().args(["cache", "gc"]).assert().success();
+    assert_eq!(context.home_dir().child("hooks").read_dir()?.count(), 2);
+    Ok(())
+}
+
+/// An explicit package must not reuse the default environment, even when
+/// both hooks add the same library dependency to their private manifests.
+#[test]
+fn remote_hooks_with_lib_deps() -> Result<()> {
+    use assert_cmd::assert::OutputAssertExt;
+
+    let config = |entry: &str| {
+        indoc::formatdoc! {r#"
+            repos:
+              - repo: https://github.com/prek-ci/rust-hooks
+                rev: v1.0.0
+                hooks:
+                  - id: hello-world
+                    entry: "{entry}"
+                    additional_dependencies: ["itoa:1"]
+                    verbose: true
+                    pass_filenames: false
+                    always_run: true
+                  - id: hello-world-lib-deps
+                    language:
+                      rust:
+                        package: prek-rust-echo-lib-deps
+                    additional_dependencies: ["itoa:1"]
+                    verbose: true
+                    pass_filenames: false
+                    always_run: true
+        "#}
+    };
+    let context = TestEnv::new()
+        .with_config(config("'prek-rust-echo' first"))
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    Hello World..............................................................Passed
+    - hook id: hello-world
+    - description: echoes its arguments
+    - duration: [TIME]
+
+      first
     Hello World Lib Deps.....................................................Passed
     - hook id: hello-world-lib-deps
     - description: requires a library dependency to be added
@@ -616,4 +718,15 @@ fn remote_hooks_with_lib_deps() {
 
     ----- stderr -----
     ");
+
+    // Changing only quoting and arguments must preserve both environments.
+    context.write_config(config("prek-rust-echo second"));
+    context.git().add(".");
+    let hooks = context.home_dir().child("hooks");
+    context.command().args(["cache", "gc"]).assert().success();
+    assert_eq!(hooks.read_dir()?.count(), 2);
+
+    context.run().assert().success();
+    assert_eq!(hooks.read_dir()?.count(), 2);
+    Ok(())
 }
