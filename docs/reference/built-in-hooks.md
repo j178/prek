@@ -394,7 +394,10 @@ Checks that JSON files are pretty-formatted and can optionally rewrite them in p
 **Caveats**
 
 - This hook is currently available only via `repo: builtin`; automatic fast-path replacement of the upstream Python hook remains disabled until parity coverage is broader.
-- Rewritten files always use LF (`\n`) line endings and end with exactly one trailing newline.
+- Duplicate keys in the same object cause an error. The hook leaves that file unchanged, even with `--autofix`.
+- Formatting supports up to 127 nested arrays and objects. For deeper documents, use `check-json` to validate the syntax.
+- Formatting preserves numeric precision. It normalizes the exponent marker to `e` and adds an explicit sign when needed.
+- Rewritten files use the first line ending found in the file, or LF if there was none, and end with exactly one newline.
 
 ---
 

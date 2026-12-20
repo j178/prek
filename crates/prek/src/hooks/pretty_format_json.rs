@@ -1,12 +1,8 @@
-use std::borrow::Cow;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::Parser;
-use serde::Serialize;
-use serde_json::Value;
-use serde_json::ser::{Formatter, PrettyFormatter};
+use prek_json::FormatOptions;
 
 use crate::hook::Hook;
 use crate::hooks::{
@@ -41,19 +37,22 @@ pub(crate) struct Args {
     filenames: Vec<PathBuf>,
 }
 
+#[derive(Default)]
 struct PreparedArgs {
     auto_fix: bool,
-    ensure_ascii: bool,
-    indent_bytes: Vec<u8>,
-    ordered_top_keys: Vec<String>,
-    sort_keys: bool,
+    options: FormatOptions,
 }
 
 impl PreparedArgs {
     fn after_fix(&self) -> AfterRun {
         // A literal indent like "." can make an array invalid JSON, but is never
         // used for a scalar. Let the formatter check the actual output in that case.
-        if self.indent_bytes.iter().all(|b| matches!(b, b' ' | b'\t')) {
+        if self
+            .options
+            .indent
+            .bytes()
+            .all(|b| matches!(b, b' ' | b'\t'))
+        {
             AfterRun::Satisfied
         } else {
             AfterRun::CheckWritten(FixCheck::PrettyFormatJson)
@@ -61,28 +60,21 @@ impl PreparedArgs {
     }
 }
 
-impl From<&Args> for PreparedArgs {
-    fn from(args: &Args) -> Self {
-        let indent_bytes = match args.indent.parse::<usize>() {
-            Ok(num_spaces) => vec![b' '; num_spaces],
-            Err(_) => args.indent.as_bytes().to_vec(),
+impl From<Args> for PreparedArgs {
+    fn from(args: Args) -> Self {
+        let indent = match args.indent.parse::<usize>() {
+            Ok(num_spaces) => " ".repeat(num_spaces),
+            Err(_) => args.indent,
         };
-
-        // Keep only the first occurrence of each key so reordering can follow
-        // the same "first index wins" rule as Python's `top_keys.index(key)`.
-        let mut ordered_top_keys = Vec::with_capacity(args.top_keys.len());
-        for top_key in &args.top_keys {
-            if !ordered_top_keys.contains(top_key) {
-                ordered_top_keys.push(top_key.clone());
-            }
-        }
 
         Self {
             auto_fix: args.auto_fix,
-            ensure_ascii: !args.no_ensure_ascii,
-            indent_bytes,
-            ordered_top_keys,
-            sort_keys: !args.no_sort_keys,
+            options: FormatOptions {
+                ensure_ascii: !args.no_ensure_ascii,
+                indent,
+                top_keys: args.top_keys,
+                sort_keys: !args.no_sort_keys,
+            },
         }
     }
 }
@@ -94,11 +86,12 @@ pub(super) async fn run(hook: &Hook, filenames: &[&Path], mode: FixMode) -> Resu
         args.auto_fix = false;
         args.filenames.clear();
     }
-    let prepared = PreparedArgs::from(&args);
+    let explicit = std::mem::take(&mut args.filenames);
+    let prepared = PreparedArgs::from(args);
 
     run_blocking_file_checks(
         hook.project().relative_path(),
-        &args.filenames,
+        &explicit,
         filenames,
         move |file_path, display_path| check_file(file_path, display_path, &prepared),
     )
@@ -106,324 +99,75 @@ pub(super) async fn run(hook: &Hook, filenames: &[&Path], mode: FixMode) -> Resu
 }
 
 fn check_file(file_path: &Path, display_path: &Path, args: &PreparedArgs) -> Result<HookOutput> {
-    let original_content = fs_err::read_to_string(file_path)?;
+    let original = fs_err::read_to_string(file_path)?;
+    let invalid = |err: prek_json::Error| {
+        let message = format!(
+            "{}: invalid JSON ({err}). Consider using the `check-json` hook.\n",
+            display_path.display(),
+        );
+        HookOutput::unchanged(1, message.into_bytes())
+    };
 
-    match prettify_json(&original_content, args) {
-        Ok(prettified_json) => {
-            // Upstream Python reads files in text mode, so CRLF/CR are normalized
-            // to LF before comparison. Match that behavior without allocating in
-            // the common no-change path.
-            if matches_pretty_format(&original_content, &prettified_json) {
-                Ok(HookOutput::unchanged(0, Vec::new()))
-            } else if args.auto_fix {
-                // Rust writes bytes exactly as provided. Preserve the file's
-                // existing newline style instead of forcing serde_json's LF.
-                let output = with_original_line_ending(&prettified_json, &original_content);
-                fs_err::write(file_path, output.as_bytes())?;
-                let message = format!("Fixing file {}\n", display_path.display());
-                Ok(HookOutput::written(
-                    display_path,
-                    message.into_bytes(),
-                    args.after_fix(),
-                ))
-            } else {
+    if !args.auto_fix {
+        return Ok(match args.options.is_formatted(&original) {
+            Ok(true) => HookOutput::unchanged(0, Vec::new()),
+            Ok(false) => {
                 let message = format!("{}: not pretty-formatted.\n", display_path.display());
-                Ok(HookOutput::unchanged(1, message.into_bytes()))
+                HookOutput::unchanged(1, message.into_bytes())
             }
-        }
-        Err(err) => {
-            let error_message = format!(
-                "{}: invalid JSON ({err}). Consider using the `check-json` hook.\n",
-                display_path.display(),
-            );
-            Ok(HookOutput::unchanged(1, error_message.into_bytes()))
-        }
+            Err(err) => invalid(err),
+        });
     }
+
+    let formatted = match args.options.format(&original) {
+        Ok(text) => text,
+        Err(err) => return Ok(invalid(err)),
+    };
+    if matches_pretty_format(&original, &formatted) {
+        return Ok(HookOutput::unchanged(0, Vec::new()));
+    }
+
+    let output = with_original_line_ending(formatted, &original);
+    fs_err::write(file_path, output)?;
+    let message = format!("Fixing file {}\n", display_path.display());
+    Ok(HookOutput::written(
+        display_path,
+        message.into_bytes(),
+        args.after_fix(),
+    ))
 }
 
-fn prettify_json(json: &str, args: &PreparedArgs) -> Result<String> {
-    let mut value: Value = serde_json::from_str(json)?;
-    if args.sort_keys || !args.ordered_top_keys.is_empty() {
-        reorder_keys(&mut value, &args.ordered_top_keys, args.sort_keys);
+// A mixture of CR, CRLF and LF alone should never cause a rewrite.
+fn matches_pretty_format(original: &str, formatted: &str) -> bool {
+    if original == formatted {
+        return true;
     }
 
-    let mut buf = Vec::with_capacity(json.len());
-    let formatter = JsonFormatter::with_indent(&args.indent_bytes, args.ensure_ascii);
-    let mut ser = serde_json::Serializer::with_formatter(&mut buf, formatter);
-    value.serialize(&mut ser)?;
-
-    let mut result = String::from_utf8(buf)?;
-    // Always end with exactly one newline
-    if !result.ends_with('\n') {
-        result.push('\n');
+    let mut rest = original;
+    for line in formatted.split_terminator('\n') {
+        let Some(tail) = rest.strip_prefix(line) else {
+            return false;
+        };
+        let Some(next) = tail
+            .strip_prefix("\r\n")
+            .or_else(|| tail.strip_prefix(['\r', '\n']))
+        else {
+            return false;
+        };
+        rest = next;
     }
-    Ok(result)
+    rest.is_empty()
 }
 
-/// Compare a file's original text to `serde_json`'s LF-formatted output.
-///
-/// Python's text-mode reads collapse `\r\n` and `\r` to `\n`, so upstream does
-/// not treat line-ending style alone as a formatting change. This function
-/// performs the same comparison as a byte walk to avoid allocating a normalized
-/// copy when the file is already pretty-formatted.
-fn matches_pretty_format(original: &str, pretty_lf: &str) -> bool {
-    let original = original.as_bytes();
-    let pretty_lf = pretty_lf.as_bytes();
-    let mut original_index = 0;
-    let mut pretty_index = 0;
-
-    while original_index < original.len() && pretty_index < pretty_lf.len() {
-        match original[original_index] {
-            b'\r' => {
-                if pretty_lf[pretty_index] != b'\n' {
-                    return false;
-                }
-                original_index += if original.get(original_index + 1) == Some(&b'\n') {
-                    2
-                } else {
-                    1
-                };
-                pretty_index += 1;
-            }
-            byte if byte == pretty_lf[pretty_index] => {
-                original_index += 1;
-                pretty_index += 1;
-            }
-            _ => return false,
-        }
-    }
-
-    original_index == original.len() && pretty_index == pretty_lf.len()
-}
-
-/// Return the first newline style present in the file.
-///
-/// When autofixing, we use the first style as the file's existing convention.
-/// Files without any newline default to LF, matching the formatter's canonical
-/// internal output.
-fn detect_line_ending(content: &str) -> &'static str {
-    let bytes = content.as_bytes();
-    let mut index = 0;
-
-    while index < bytes.len() {
-        match bytes[index] {
-            b'\r' if bytes.get(index + 1) == Some(&b'\n') => return "\r\n",
-            b'\r' => return "\r",
-            b'\n' => return "\n",
-            _ => index += 1,
-        }
-    }
-
-    "\n"
-}
-
-/// Convert LF-formatted output back to the file's original newline style.
-///
-/// This keeps autofix stable on Windows working trees while still letting the
-/// JSON formatter operate on a single canonical newline representation.
-fn with_original_line_ending<'a>(content: &'a str, original: &str) -> Cow<'a, str> {
-    let line_ending = detect_line_ending(original);
-    if line_ending == "\n" {
-        Cow::Borrowed(content)
-    } else {
-        Cow::Owned(content.replace('\n', line_ending))
-    }
-}
-
-struct JsonFormatter<'a> {
-    pretty: PrettyFormatter<'a>,
-    ensure_ascii: bool,
-}
-
-impl<'a> JsonFormatter<'a> {
-    fn with_indent(indent: &'a [u8], ensure_ascii: bool) -> Self {
-        // `serde_json` does not expose an `ensure_ascii` option, so we reuse its
-        // pretty-printer state and only customize string fragment emission.
-        Self {
-            pretty: PrettyFormatter::with_indent(indent),
-            ensure_ascii,
-        }
-    }
-}
-
-impl Formatter for JsonFormatter<'_> {
-    fn begin_array<W>(&mut self, writer: &mut W) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        self.pretty.begin_array(writer)
-    }
-
-    fn end_array<W>(&mut self, writer: &mut W) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        self.pretty.end_array(writer)
-    }
-
-    fn begin_array_value<W>(&mut self, writer: &mut W, first: bool) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        self.pretty.begin_array_value(writer, first)
-    }
-
-    fn end_array_value<W>(&mut self, writer: &mut W) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        self.pretty.end_array_value(writer)
-    }
-
-    fn begin_object<W>(&mut self, writer: &mut W) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        self.pretty.begin_object(writer)
-    }
-
-    fn end_object<W>(&mut self, writer: &mut W) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        self.pretty.end_object(writer)
-    }
-
-    fn begin_object_key<W>(&mut self, writer: &mut W, first: bool) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        self.pretty.begin_object_key(writer, first)
-    }
-
-    fn begin_object_value<W>(&mut self, writer: &mut W) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        self.pretty.begin_object_value(writer)
-    }
-
-    fn end_object_value<W>(&mut self, writer: &mut W) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        self.pretty.end_object_value(writer)
-    }
-
-    fn write_string_fragment<W>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        if !self.ensure_ascii || fragment.is_ascii() {
-            return writer.write_all(fragment.as_bytes());
-        }
-
-        write_ascii_only_fragment(writer, fragment)
-    }
-}
-
-fn write_ascii_only_fragment<W>(writer: &mut W, fragment: &str) -> io::Result<()>
-where
-    W: ?Sized + io::Write,
-{
-    let mut start = 0;
-
-    for (index, ch) in fragment.char_indices() {
-        if ch.is_ascii() {
-            continue;
-        }
-
-        if start < index {
-            writer.write_all(&fragment.as_bytes()[start..index])?;
-        }
-        write_unicode_escape(writer, ch)?;
-        start = index + ch.len_utf8();
-    }
-
-    writer.write_all(&fragment.as_bytes()[start..])
-}
-
-fn write_unicode_escape<W>(writer: &mut W, ch: char) -> io::Result<()>
-where
-    W: ?Sized + io::Write,
-{
-    let mut buf = [0_u16; 2];
-    for unit in ch.encode_utf16(&mut buf).iter().copied() {
-        write_u16_escape(writer, unit)?;
-    }
-    Ok(())
-}
-
-fn write_u16_escape<W>(writer: &mut W, unit: u16) -> io::Result<()>
-where
-    W: ?Sized + io::Write,
-{
-    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
-
-    let escape = [
-        b'\\',
-        b'u',
-        HEX_DIGITS[((unit >> 12) & 0x0f) as usize],
-        HEX_DIGITS[((unit >> 8) & 0x0f) as usize],
-        HEX_DIGITS[((unit >> 4) & 0x0f) as usize],
-        HEX_DIGITS[(unit & 0x0f) as usize],
-    ];
-    writer.write_all(&escape)
-}
-
-/// Recursively reorder JSON object keys to match `pre-commit-hooks`' Python implementation.
-///
-/// Upstream effectively treats each object as an ordered `pairs` sequence and then does:
-///
-/// ```python
-/// def pairs_first(pairs: Sequence[tuple[str, str]]) -> Mapping[str, str]:
-///     before = [pair for pair in pairs if pair[0] in top_keys]
-///     before = sorted(before, key=lambda x: top_keys.index(x[0]))
-///     after = [pair for pair in pairs if pair[0] not in top_keys]
-///     if sort_keys:
-///         after.sort()
-///     return dict(before + after)
-/// ```
-///
-/// In other words:
-/// - `top_keys` does not create new keys and does not affect keys that are absent.
-/// - Keys present in `top_keys` are moved to the front of the object.
-/// - Their relative order is the order of the first matching name in `top_keys`.
-///   We deduplicate `top_keys` before calling this function while preserving the first
-///   occurrence of each name, which matches Python's `top_keys.index(key)` behavior.
-/// - All remaining keys come after that prefix. They are either sorted
-///   lexicographically (`sort_keys == true`) or kept in their existing order.
-/// - Python's `dict(before + after)` preserves that final pair order, so the serialized
-///   JSON uses exactly that key sequence.
-///
-/// We recurse into nested arrays and objects first, then reorder the current object in
-/// place using `serde_json`'s `preserve_order` map operations.
-fn reorder_keys(value: &mut Value, top_keys: &[String], sort_keys: bool) {
-    match value {
-        Value::Object(map) => {
-            for nested in map.values_mut() {
-                reorder_keys(nested, top_keys, sort_keys);
-            }
-
-            if sort_keys {
-                map.sort_keys();
-            }
-
-            let mut insert_at = 0;
-
-            for top_key in top_keys {
-                if let Some((key, nested)) = map.shift_remove_entry(top_key.as_str()) {
-                    map.shift_insert(insert_at, key, nested);
-                    insert_at += 1;
-                }
-            }
-        }
-        Value::Array(array) => {
-            for nested in array {
-                reorder_keys(nested, top_keys, sort_keys);
-            }
-        }
-        _ => {}
+// Preserve the first line ending in the file. When there is none, keep LF.
+fn with_original_line_ending(formatted: String, original: &str) -> String {
+    let Some(first) = original.find(['\r', '\n']) else {
+        return formatted;
+    };
+    match &original.as_bytes()[first..] {
+        [b'\r', b'\n', ..] => formatted.replace('\n', "\r\n"),
+        [b'\r', ..] => formatted.replace('\n', "\r"),
+        _ => formatted,
     }
 }
 
@@ -485,13 +229,7 @@ mod tests {
     async fn test_empty_json_file() -> Result<()> {
         let dir = tempdir()?;
         create_test_file(&dir, "empty.json", "").await?;
-        let args = PreparedArgs {
-            auto_fix: false,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
-        };
+        let args = PreparedArgs::default();
 
         let result = check_file(
             &dir.path().join("empty.json"),
@@ -513,13 +251,7 @@ mod tests {
     async fn test_invalid_json() -> Result<()> {
         let dir = tempdir()?;
         create_test_file(&dir, "invalid.json", r#"{"foo": bar}"#).await?;
-        let args = PreparedArgs {
-            auto_fix: false,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
-        };
+        let args = PreparedArgs::default();
 
         let result = check_file(
             &dir.path().join("invalid.json"),
@@ -541,13 +273,7 @@ mod tests {
     async fn test_pretty_json_file() -> Result<()> {
         let dir = tempdir()?;
         let file_path = create_test_file(&dir, "pretty.json", PRETTY_JSON).await?;
-        let args = PreparedArgs {
-            auto_fix: false,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
-        };
+        let args = PreparedArgs::default();
 
         let result = check_file(&file_path, &file_path, &args)?;
 
@@ -557,45 +283,30 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn test_pretty_crlf_json_file() -> Result<()> {
+    // Both modes treat line endings as equivalent, even in a mixed file.
+    #[test]
+    fn line_endings_alone_never_trigger_a_rewrite() -> Result<()> {
         let dir = tempdir()?;
-        let pretty_crlf_json = PRETTY_JSON.replace('\n', "\r\n");
-        let file_path = create_test_file(&dir, "pretty.json", &pretty_crlf_json).await?;
-        let args = PreparedArgs {
-            auto_fix: false,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
-        };
-
-        let result = check_file(&file_path, &file_path, &args)?;
-
-        assert_eq!(result.exit_status, 0);
-        assert_eq!(result.output, b"");
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn test_pretty_mixed_line_endings_do_not_need_fixing() -> Result<()> {
-        let dir = tempdir()?;
-        let pretty_mixed_json = PRETTY_JSON.replacen('\n', "\r\n", 3);
-        let file_path = create_test_file(&dir, "pretty.json", &pretty_mixed_json).await?;
-        let args = PreparedArgs {
-            auto_fix: false,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
-        };
-
-        let result = check_file(&file_path, &file_path, &args)?;
-
-        assert_eq!(result.exit_status, 0);
-        assert_eq!(result.output, b"");
-
+        let path = dir.path().join("pretty.json");
+        for input in [
+            PRETTY_JSON.replace('\n', "\r\n"),
+            PRETTY_JSON.replace('\n', "\r"),
+            PRETTY_JSON
+                .replacen('\n', "\r\n", 3)
+                .replacen("\r\n", "\r", 1),
+        ] {
+            fs_err::write(&path, &input)?;
+            for auto_fix in [false, true] {
+                let args = PreparedArgs {
+                    auto_fix,
+                    ..PreparedArgs::default()
+                };
+                let result = check_file(&path, &path, &args)?;
+                assert_eq!(result.exit_status, 0);
+                assert_eq!(result.output, b"");
+                assert_eq!(fs_err::read_to_string(&path)?, input);
+            }
+        }
         Ok(())
     }
 
@@ -603,13 +314,7 @@ mod tests {
     async fn test_unsorted_json_file() -> Result<()> {
         let dir = tempdir()?;
         create_test_file(&dir, "non_pretty.json", UNSORTED_JSON).await?;
-        let args = PreparedArgs {
-            auto_fix: false,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
-        };
+        let args = PreparedArgs::default();
         let result = check_file(
             &dir.path().join("non_pretty.json"),
             Path::new("non_pretty.json"),
@@ -633,10 +338,10 @@ mod tests {
         let file_path = create_test_file(&dir, "non_pretty.json", UNSORTED_JSON).await?;
         let args = PreparedArgs {
             auto_fix: false,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: false,
+            options: FormatOptions {
+                sort_keys: false,
+                ..FormatOptions::default()
+            },
         };
 
         let result = check_file(&file_path, &file_path, &args)?;
@@ -654,10 +359,10 @@ mod tests {
         let file_path = create_test_file(&dir, "non_pretty.json", UNSORTED_JSON).await?;
         let args = PreparedArgs {
             auto_fix: false,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec!["blah".to_string()],
-            sort_keys: true,
+            options: FormatOptions {
+                top_keys: vec!["blah".to_string()],
+                ..FormatOptions::default()
+            },
         };
 
         let result = check_file(&file_path, &file_path, &args)?;
@@ -669,16 +374,57 @@ mod tests {
         Ok(())
     }
 
+    // A duplicate would lose data if a formatter silently kept either value.
+    #[test]
+    fn duplicate_keys_prevent_autofix() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("duplicate.json");
+        let input = r#"{"nested":{"a":1,"\u0061":2}}"#;
+        fs_err::write(&path, input)?;
+        for auto_fix in [false, true] {
+            let args = PreparedArgs {
+                auto_fix,
+                ..PreparedArgs::default()
+            };
+            let result = check_file(&path, &path, &args)?;
+            assert_eq!(result.exit_status, 1);
+            assert!(String::from_utf8(result.output)?.contains("duplicate key"));
+            assert_eq!(fs_err::read_to_string(&path)?, input);
+        }
+        Ok(())
+    }
+
+    // With arbitrary precision enabled, serde_json can treat an ordinary
+    // object with this key as a number and replace the whole object.
+    #[test]
+    fn autofix_preserves_objects_named_like_the_serde_number_marker() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("marker.json");
+        fs_err::write(
+            &path,
+            r#"{"nested":{"$serde_json::private::Number":"123"}}"#,
+        )?;
+        let args = PreparedArgs {
+            auto_fix: true,
+            ..PreparedArgs::default()
+        };
+        check_file(&path, &path, &args)?;
+        assert_eq!(
+            fs_err::read_to_string(&path)?,
+            indoc::indoc! {r#"
+            {
+              "nested": {
+                "$serde_json::private::Number": "123"
+              }
+            }
+        "#}
+        );
+        Ok(())
+    }
+
     // Formatting must preserve numbers beyond f64's precision and range.
     #[test]
     fn test_numbers_keep_precision() -> Result<()> {
-        let args = PreparedArgs {
-            auto_fix: false,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
-        };
         let json = indoc::indoc! {r#"
         {
           "big": 123456789012345678901234567890,
@@ -701,13 +447,13 @@ mod tests {
           "zero": -0
         }
         "#};
-        assert_eq!(prettify_json(json, &args)?, expected);
+        assert_eq!(FormatOptions::default().format(json)?, expected);
 
         Ok(())
     }
 
     #[test]
-    fn test_prepared_args_deduplicates_top_keys() {
+    fn repeated_top_keys_keep_their_first_position() -> Result<()> {
         let args = Args {
             auto_fix: false,
             indent: "2".to_string(),
@@ -720,9 +466,20 @@ mod tests {
             ],
             filenames: Vec::new(),
         };
-        let prepared = PreparedArgs::from(&args);
+        let prepared = PreparedArgs::from(args);
 
-        assert_eq!(prepared.ordered_top_keys, vec!["name", "version"]);
+        let formatted = prepared.options.format(r#"{"a":1,"version":2,"name":3}"#)?;
+        assert_eq!(
+            formatted,
+            indoc::indoc! {r#"
+            {
+              "name": 3,
+              "version": 2,
+              "a": 1
+            }
+        "#}
+        );
+        Ok(())
     }
 
     #[tokio::test]
@@ -731,10 +488,7 @@ mod tests {
         let file_path = create_test_file(&dir, "non_pretty.json", UNSORTED_JSON).await?;
         let args = PreparedArgs {
             auto_fix: true,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
+            ..PreparedArgs::default()
         };
 
         let result = check_file(&file_path, &file_path, &args)?;
@@ -756,10 +510,7 @@ mod tests {
         let file_path = create_test_file(&dir, "non_pretty.json", &unsorted_crlf_json).await?;
         let args = PreparedArgs {
             auto_fix: true,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
+            ..PreparedArgs::default()
         };
 
         let result = check_file(&file_path, &file_path, &args)?;
@@ -779,10 +530,10 @@ mod tests {
         let file_path = create_test_file(&dir, "non_pretty.json", UNSORTED_JSON).await?;
         let args = PreparedArgs {
             auto_fix: true,
-            ensure_ascii: true,
-            indent_bytes: b"\t".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
+            options: FormatOptions {
+                indent: "\t".to_owned(),
+                ..FormatOptions::default()
+            },
         };
 
         let result = check_file(&file_path, &file_path, &args)?;
@@ -803,10 +554,10 @@ mod tests {
         let file_path = create_test_file(&dir, "non_pretty.json", UNSORTED_JSON).await?;
         let args = PreparedArgs {
             auto_fix: true,
-            ensure_ascii: true,
-            indent_bytes: b"    ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
+            options: FormatOptions {
+                indent: "    ".to_owned(),
+                ..FormatOptions::default()
+            },
         };
 
         let result = check_file(&file_path, &file_path, &args)?;
@@ -848,10 +599,7 @@ mod tests {
         let file_path = create_test_file(&dir, "tab_indented.json", tab_content).await?;
         let args = PreparedArgs {
             auto_fix: true,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
+            ..PreparedArgs::default()
         };
 
         let result = check_file(&file_path, &file_path, &args)?;
@@ -871,10 +619,7 @@ mod tests {
         let file_path = create_test_file(&dir, "non_ascii.json", NON_ASCII_JSON).await?;
         let args = PreparedArgs {
             auto_fix: true,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
+            ..PreparedArgs::default()
         };
 
         let result = check_file(&file_path, &file_path, &args)?;
@@ -907,10 +652,7 @@ mod tests {
         let file_path = create_test_file(&dir, "non_ascii.json", &lowercase_content).await?;
         let args = PreparedArgs {
             auto_fix: true,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
+            ..PreparedArgs::default()
         };
 
         let result = check_file(&file_path, &file_path, &args)?;
@@ -940,10 +682,10 @@ mod tests {
         let file_path = create_test_file(&dir, "non_ascii.json", NON_ASCII_JSON).await?;
         let args = PreparedArgs {
             auto_fix: true,
-            ensure_ascii: false,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
+            options: FormatOptions {
+                ensure_ascii: false,
+                ..FormatOptions::default()
+            },
         };
 
         let result = check_file(&file_path, &file_path, &args)?;
@@ -971,14 +713,7 @@ mod tests {
 
     #[test]
     fn test_ensure_ascii_surrogate_pair_and_object_keys() -> Result<()> {
-        let args = PreparedArgs {
-            auto_fix: false,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
-        };
-        let formatted = prettify_json(r#"{"emoji":"🐐","α":"beta"}"#, &args)?;
+        let formatted = FormatOptions::default().format(r#"{"emoji":"🐐","α":"beta"}"#)?;
 
         let expected = indoc::indoc! {r#"
         {
@@ -998,10 +733,7 @@ mod tests {
         let file_path = create_test_file(&dir, "nested.json", nested).await?;
         let args = PreparedArgs {
             auto_fix: true,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
+            ..PreparedArgs::default()
         };
 
         let result = check_file(&file_path, &file_path, &args)?;
@@ -1029,10 +761,7 @@ mod tests {
         let file_path = create_test_file(&dir, "array.json", array_json).await?;
         let args = PreparedArgs {
             auto_fix: true,
-            ensure_ascii: true,
-            indent_bytes: b"  ".to_vec(),
-            ordered_top_keys: vec![],
-            sort_keys: true,
+            ..PreparedArgs::default()
         };
 
         let result = check_file(&file_path, &file_path, &args)?;

@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use super::{Dialect, Error, ErrorKind, Parser};
 
 impl<'a> Parser<'a> {
-    // Only keys need their decoded text for comparison. All strings follow
-    // the same escape validation path, even when the value will be discarded.
+    // Validation can skip decoding string values. Keys and formatted strings
+    // borrow the original text when no escape needs to be expanded.
     pub(super) fn string(&mut self, decode: bool) -> Result<Cow<'a, str>, Error> {
         let quote = self.input.as_bytes()[self.pos];
         self.pos += 1;

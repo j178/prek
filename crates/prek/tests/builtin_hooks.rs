@@ -2238,7 +2238,7 @@ fn pretty_format_json_hook() {
         .init_git();
 
     // First run: hooks should fail and fix the files
-    cmd_snapshot!(context, context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -2250,12 +2250,12 @@ fn pretty_format_json_hook() {
 
       Fixing file compact.json
       Fixing file unsorted.json
-      invalid.json: invalid JSON (trailing comma at line 1 column 9). Consider using the `check-json` hook.
+      invalid.json: invalid JSON (trailing comma at line 1 column 8). Consider using the `check-json` hook.
       Fixing file uppercase_unicode.json
       empty.json: invalid JSON (EOF while parsing a value at line 1 column 0). Consider using the `check-json` hook.
 
     ----- stderr -----
-    "#);
+    ");
 
     // Verify the files have been corrected
     assert_snapshot!(context.read("valid_pretty.json"), @r#"
