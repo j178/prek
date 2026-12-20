@@ -5,19 +5,47 @@ use super::{Error, ErrorKind, Parser, Syntax};
 impl<'a, S: Syntax> Parser<'a, S> {
     // Validation can skip decoding string values. Keys and formatted strings
     // borrow the original text when no escape needs to be expanded.
+    #[inline]
     pub(super) fn string(&mut self, decode: bool) -> Result<Cow<'a, str>, Error> {
-        let quote = self.input.as_bytes()[self.pos];
+        let quote = if S::JSON5 {
+            self.input.as_bytes()[self.pos]
+        } else {
+            b'"'
+        };
         self.pos += 1;
         let start = self.pos;
+        let special = self.scan_to_special(quote)?;
+        if special == quote {
+            let text = &self.input[start..self.pos];
+            self.pos += 1;
+            return Ok(Cow::Borrowed(text));
+        }
+        self.string_tail(start, quote, decode, special)
+    }
+
+    #[inline]
+    fn scan_to_special(&mut self, quote: u8) -> Result<u8, Error> {
+        let bytes = &self.input.as_bytes()[self.pos..];
+        let Some(len) = next_special(bytes, quote) else {
+            return Err(self.error(ErrorKind::UnterminatedString, self.input.len()));
+        };
+        self.pos += len;
+        Ok(bytes[len])
+    }
+
+    // Keep the escape loop out of the common scan for keys that miss the prefix.
+    #[inline(never)]
+    fn string_tail(
+        &mut self,
+        start: usize,
+        quote: u8,
+        decode: bool,
+        mut special: u8,
+    ) -> Result<Cow<'a, str>, Error> {
         let mut part = start;
         let mut decoded = String::new();
         loop {
-            let bytes = &self.input.as_bytes()[self.pos..];
-            let Some(len) = next_special(bytes, quote) else {
-                return Err(self.error(ErrorKind::UnterminatedString, self.input.len()));
-            };
-            self.pos += len;
-            match bytes[len] {
+            match special {
                 b if b == quote => {
                     let last = &self.input[part..self.pos];
                     self.pos += 1;
@@ -41,6 +69,7 @@ impl<'a, S: Syntax> Parser<'a, S> {
                 b if S::JSON5 && !matches!(b, b'\r' | b'\n') => self.pos += 1,
                 _ => return Err(self.error(ErrorKind::ControlCharacter, self.pos)),
             }
+            special = self.scan_to_special(quote)?;
         }
     }
 

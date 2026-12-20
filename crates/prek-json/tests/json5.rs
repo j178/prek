@@ -20,6 +20,16 @@ fn unquoted_names_follow_ecmascript_even_when_escaped() -> Result<(), Error> {
 }
 
 #[test]
+fn repeated_keys_must_respect_the_current_quote_style() {
+    // A literal double quote is only valid inside the single-quoted name.
+    let input = r#"[{'a"b':0},{"a"b":1}]"#;
+    assert_eq!(
+        check(input, Dialect::Json5).unwrap_err().kind,
+        ErrorKind::ExpectedColon
+    );
+}
+
+#[test]
 fn equivalent_names_collide_across_all_three_key_styles() -> Result<(), Error> {
     for input in [
         r#"{a\u0062:1, "ab":2}"#,

@@ -360,12 +360,13 @@ impl<'a, S: Syntax> Parser<'a, S> {
         Ok(None)
     }
 
+    #[inline]
     fn next_member(&mut self, close: u8) -> Result<bool, Error> {
-        if self.eat(close) {
-            return Ok(false);
-        }
         let comma = self.pos;
         if !self.eat(b',') {
+            if self.eat(close) {
+                return Ok(false);
+            }
             return Err(self.error(ErrorKind::ExpectedSeparator(close.into()), self.pos));
         }
         self.whitespace()?;
@@ -385,7 +386,17 @@ impl<'a, S: Syntax> Parser<'a, S> {
         visitor: &mut V,
     ) -> Result<(), Error> {
         let start = self.pos;
-        let key = if self.peek().is_some_and(S::is_quote) {
+        // A borrowed JSON5 key can contain a literal double quote, so it
+        // cannot safely be matched as the contents of a double-quoted key.
+        let reused = if S::JSON5 {
+            None
+        } else {
+            self.keys.reuse(keys, &self.input.as_bytes()[start..])
+        };
+        let key = if let Some(name) = reused {
+            self.pos += name.len() + 2;
+            Cow::Borrowed(name)
+        } else if self.peek().is_some_and(S::is_quote) {
             self.string(self.duplicates == DuplicateKeys::Reject)?
         } else if S::JSON5 {
             self.identifier()?
@@ -396,15 +407,18 @@ impl<'a, S: Syntax> Parser<'a, S> {
         if visitor.active() {
             visitor.key(layout, &key);
         }
-        if self.duplicates == DuplicateKeys::Reject
+        if reused.is_none()
+            && self.duplicates == DuplicateKeys::Reject
             && let Some(duplicate) = self.keys.insert(keys, key)
         {
             return Err(self.error(ErrorKind::DuplicateKey(duplicate.into_owned()), start));
         }
 
-        self.whitespace()?;
         if !self.eat(b':') {
-            return Err(self.error(ErrorKind::ExpectedColon, self.pos));
+            self.whitespace()?;
+            if !self.eat(b':') {
+                return Err(self.error(ErrorKind::ExpectedColon, self.pos));
+            }
         }
         self.whitespace()
     }
