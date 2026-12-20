@@ -12,7 +12,7 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Value};
 use crate::cli::run::Selectors;
 use crate::cli::{ExitStatus, RunArgs, RunOptions};
 use crate::config::{self, Stage};
-use crate::git::{self, GitCommandExt, GitOid, TerminalPrompt};
+use crate::git::{self, GitOid, TempRepo, TerminalPrompt};
 use crate::hooks::{BuiltinHooks, MetaHooks};
 use crate::printer::Printer;
 use crate::store::{Store, StoreWriteGuard};
@@ -37,10 +37,8 @@ async fn remote_head(source: &str) -> Result<String> {
 /// Capture the staged and unstaged edits together, relative to the commit the clone starts at.
 async fn local_patch(repo: &Path, scratch: &Path) -> Result<Option<NamedTempFile>> {
     let patch = NamedTempFile::new_in(scratch)?;
-    let mut diff = git::git_cmd()?;
+    let mut diff = git::git_cmd_at(repo)?;
     let output = diff
-        .current_dir(repo)
-        .sanitize_git_repo_env()
         .args([
             "diff",
             "--binary",
@@ -61,9 +59,7 @@ async fn local_patch(repo: &Path, scratch: &Path) -> Result<Option<NamedTempFile
         .await?;
     if !output.status.success() {
         // A bare local repository can be tried at HEAD but has no working tree to diff.
-        let bare = git::git_cmd()?
-            .current_dir(repo)
-            .sanitize_git_repo_env()
+        let bare = git::git_cmd_at(repo)?
             .args(["rev-parse", "--is-bare-repository"])
             .output()
             .await?;
@@ -90,43 +86,39 @@ async fn snapshot_local(
     patch: NamedTempFile,
     prompt: TerminalPrompt,
 ) -> Result<PreparedRepo> {
-    let temp = tempfile::tempdir_in(store.scratch_path())?;
-    let shadow = temp.path();
-    git::git_cmd()?
-        .sanitize_git_repo_env()
+    let shadow = TempRepo::new_in(&store.scratch_path())?;
+    shadow
+        .command()?
         .args(["clone", "--no-checkout", "--"])
         .arg(repo_path)
-        .arg(shadow)
+        .arg(".")
         .output()
         .await?;
 
     // The patch is relative to HEAD. Seed the empty index left by --no-checkout
     // so Git can apply it before we populate the worktree.
-    git::git_cmd()?
-        .current_dir(shadow)
-        .sanitize_git_repo_env()
+    shadow
+        .command()?
         .args(["read-tree", "HEAD"])
         .output()
         .await?;
 
-    git::git_cmd()?
-        .current_dir(shadow)
-        .sanitize_git_repo_env()
+    shadow
+        .command()?
         .args(["apply", "--cached", "--whitespace=nowarn", "-p0"])
         .arg(patch.path())
         .output()
         .await?;
 
     // A fixed identity and timestamp give identical working trees the same snapshot.
-    git::git_cmd()?
-        .sanitize_git_repo_env()
+    shadow
+        .command()?
         .arg("commit")
         .arg("-m")
         .arg("Temporary commit by prek try-repo")
         .arg("--no-gpg-sign")
         .arg("--no-edit")
         .arg("--no-verify")
-        .current_dir(shadow)
         .env(EnvVars::GIT_AUTHOR_NAME, "prek test")
         .env(EnvVars::GIT_AUTHOR_EMAIL, "test@example.com")
         .env(EnvVars::GIT_COMMITTER_NAME, "prek test")
@@ -137,20 +129,19 @@ async fn snapshot_local(
         .await?;
 
     let source = repo_path.to_string_lossy().into_owned();
-    let commit = git::resolve_commit(shadow, "HEAD").await?;
+    let commit = shadow.resolve_commit("HEAD").await?;
     let path = if let Some(path) = store.cached_repo(&source, &commit)? {
         path
     } else {
         // Only populate the worktree and its submodules on a cache miss.
-        git::git_cmd()?
-            .current_dir(shadow)
-            .sanitize_git_repo_env()
+        shadow
+            .command()?
             .args(["checkout", "--force", "--detach", "HEAD"])
             .env(EnvVars::PREK_INTERNAL__SKIP_POST_CHECKOUT, "1")
             .output()
             .await?;
-        git::update_submodules(shadow, prompt, true).await?;
-        store.persist_cloned_repo(&source, &commit, temp).await?
+        shadow.update_submodules(prompt, true).await?;
+        store.persist_cloned_repo(&source, &commit, shadow).await?
     };
     Ok(PreparedRepo {
         source,
@@ -188,7 +179,7 @@ async fn prepare_repo(
     } else {
         // Cache a moving ref under the commit Git actually checked out.
         let checkout = store.fetch_revision(repo, name, prompt).await?;
-        let commit = git::resolve_commit(checkout.path(), "HEAD").await?;
+        let commit = checkout.resolve_commit("HEAD").await?;
         let path = store.persist_cloned_repo(repo, &commit, checkout).await?;
         return Ok(PreparedRepo {
             source: repo.to_owned(),
