@@ -360,6 +360,12 @@ pub fn tags_from_filename(filename: &Path) -> TagSet {
         return result;
     }
 
+    // Just accepts any capitalization, but only for the whole filename.
+    // Adding "justfile" to NAMES would also match "justfile.bak" below.
+    if filename.eq_ignore_ascii_case("justfile") || filename.eq_ignore_ascii_case(".justfile") {
+        return tags::TAG_SET_JUSTFILE;
+    }
+
     // Allow e.g. ".pylintrc" and "xenial.Dockerfile" to match their
     // registered name parts, but only when the real extension is unknown.
     filename
@@ -670,6 +676,20 @@ mod tests {
 
         let tags = super::tags_from_filename(Path::new("Tiltfile.dev"));
         assert_tagset(&tags, &["text", "tiltfile"]);
+    }
+
+    /// Just matches whole filenames regardless of case, including hidden files, and uses
+    /// the `.just` extension for modules.
+    #[test]
+    fn tags_from_justfiles() {
+        for name in ["JuStFiLe", "tools/.JUSTFILE", "tools/build.just"] {
+            let tags = super::tags_from_filename(Path::new(name));
+            assert_tagset(&tags, &["just", "text"]);
+        }
+
+        for name in ["justfile.bak", "other.justfile"] {
+            assert!(super::tags_from_filename(Path::new(name)).is_empty());
+        }
     }
 
     /// Requested tags must agree with full identification even when names and contents disagree.

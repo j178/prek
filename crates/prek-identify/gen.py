@@ -23,6 +23,10 @@ TAG_ID_CONSTS = [
     ("TAG_BINARY", "binary"),
 ]
 
+# Upstream closed the Just proposals without merging them.
+# https://github.com/pre-commit/identify/pull/478
+JUSTFILE_TAGS = {"just", "text"}
+
 TAG_SET_CONSTS = [
     ("TAG_SET_FILE", ["file"]),
     ("TAG_SET_DIRECTORY", ["directory"]),
@@ -35,6 +39,7 @@ TAG_SET_CONSTS = [
     ("TAG_SET_JSON", ["json"]),
     ("TAG_SET_JSON5", ["json5"]),
     ("TAG_SET_JSONC", ["jsonc"]),
+    ("TAG_SET_JUSTFILE", JUSTFILE_TAGS),
     ("TAG_SET_TOML", ["toml"]),
     ("TAG_SET_XML", ["xml"]),
     ("TAG_SET_YAML", ["yaml"]),
@@ -48,6 +53,7 @@ EXTENSION_OVERRIDES = {
     "mts": {"text", "ts"},
     # Upstream change was rejected: https://github.com/pre-commit/identify/pull/514
     "jsonc": {"text", "jsonc"},
+    "just": JUSTFILE_TAGS,
 }
 
 SELF_DIR = Path(__file__).parent
