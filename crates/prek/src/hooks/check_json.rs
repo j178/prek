@@ -1,10 +1,7 @@
-use std::borrow::Cow;
 use std::path::Path;
 
 use anyhow::Result;
 use prek_json::Dialect;
-use rustc_hash::FxHashSet;
-use serde::{Deserialize, Deserializer};
 
 use crate::hook::Hook;
 use crate::hooks::{
@@ -50,109 +47,6 @@ fn check_file(file_path: &Path, display_path: &Path, cache: &FileReadCache) -> R
                 format!("{}: Failed to json decode ({e})\n", display_path.display());
             Ok(HookOutput::unchanged(1, error_message.into_bytes()))
         }
-    }
-}
-
-// Bare `Cow<str>` deserializes into an owned string. Borrow unescaped keys from the input.
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct JsonKey<'a>(#[serde(borrow)] Cow<'a, str>);
-
-pub(crate) struct JsonDuplicateKeyChecker;
-
-impl<'de> Deserialize<'de> for JsonDuplicateKeyChecker {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
-        use std::fmt;
-
-        struct JsonDuplicateKeyVisitor<'de> {
-            spare_keys: Vec<FxHashSet<Cow<'de, str>>>,
-        }
-
-        impl<'de> DeserializeSeed<'de> for &mut JsonDuplicateKeyVisitor<'de> {
-            type Value = JsonDuplicateKeyChecker;
-
-            fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-            where
-                D: Deserializer<'de>,
-            {
-                deserializer.deserialize_any(self)
-            }
-        }
-
-        impl<'de> Visitor<'de> for &mut JsonDuplicateKeyVisitor<'de> {
-            type Value = JsonDuplicateKeyChecker;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a JSON value")
-            }
-
-            fn visit_bool<E>(self, _v: bool) -> Result<Self::Value, E> {
-                Ok(JsonDuplicateKeyChecker)
-            }
-
-            fn visit_i64<E>(self, _v: i64) -> Result<Self::Value, E> {
-                Ok(JsonDuplicateKeyChecker)
-            }
-
-            fn visit_u64<E>(self, _v: u64) -> Result<Self::Value, E> {
-                Ok(JsonDuplicateKeyChecker)
-            }
-
-            fn visit_f64<E>(self, _v: f64) -> Result<Self::Value, E> {
-                Ok(JsonDuplicateKeyChecker)
-            }
-
-            fn visit_str<E>(self, _v: &str) -> Result<Self::Value, E> {
-                Ok(JsonDuplicateKeyChecker)
-            }
-
-            fn visit_string<E>(self, _v: String) -> Result<Self::Value, E> {
-                Ok(JsonDuplicateKeyChecker)
-            }
-
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(JsonDuplicateKeyChecker)
-            }
-
-            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-            where
-                A: SeqAccess<'de>,
-            {
-                while seq.next_element_seed(&mut *self)?.is_some() {
-                    // Keep traversing nested values to detect duplicate keys in objects.
-                }
-                Ok(JsonDuplicateKeyChecker)
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                let mut keys = self.spare_keys.pop().unwrap_or_default();
-                while let Some(JsonKey(key)) = map.next_key::<JsonKey<'de>>()? {
-                    if let Some(key) = keys.replace(key) {
-                        return Err(de::Error::custom(format!("duplicate key `{key}`")));
-                    }
-                    map.next_value_seed(&mut *self)?;
-                }
-                // Reuse the allocation for sibling objects, but discard oversized tables.
-                // Otherwise, clearing a large table for each small object can be quadratic.
-                if keys.capacity() <= 4 * (keys.len() + 1) {
-                    keys.clear();
-                    self.spare_keys.push(keys);
-                }
-                Ok(JsonDuplicateKeyChecker)
-            }
-        }
-
-        JsonDuplicateKeyVisitor {
-            spare_keys: Vec::new(),
-        }
-        .deserialize(deserializer)
     }
 }
 

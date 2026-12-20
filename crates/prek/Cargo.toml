@@ -56,7 +56,6 @@ http = { workspace = true }
 indicatif = { workspace = true }
 indoc = { workspace = true }
 itertools = { workspace = true }
-json5 = { workspace = true }
 globset = { workspace = true }
 granit-parser = { workspace = true }
 asyncband = { workspace = true }
