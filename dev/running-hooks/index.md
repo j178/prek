@@ -61,7 +61,7 @@ If every hook passes, Git creates the commit. If a hook fails or modifies files,
 
 ## When a hook reports a failure
 
-A hook can reject a change and print the problem it found. For example:
+A hook can reject a change and print the problem it found. For example, if line 2 of `settings.json` ends in a trailing comma, `check-json` points to that comma.
 
 ```console
 $ git commit -m "Update settings"
@@ -69,7 +69,7 @@ check json...............................................................Failed
 - hook id: check-json
 - exit code: 1
 
-  settings.json: Failed to json decode (trailing comma at line 3 column 1)
+  settings.json: Failed to json decode (trailing comma at line 2 column 18)
 ```
 
 Read the hook output, fix the reported problem, stage the corrected file, and retry the commit:
