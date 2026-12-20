@@ -36,14 +36,6 @@
           "description": "The pattern of files to run on.",
           "$ref": "#/definitions/FilePattern"
         },
-        "exclude": {
-          "description": "Exclude files that were matched by `files`.\nDefault is `$^`, which matches nothing.",
-          "$ref": "#/definitions/FilePattern"
-        },
-        "include_deleted": {
-          "description": "Include deleted paths when selecting staged changes or a commit range.\nDefault is false.",
-          "type": "boolean"
-        },
         "types": {
           "description": "List of file types to run on (AND).\nDefault is `[file]`, which matches all files.",
           "type": "array",
@@ -59,6 +51,22 @@
             "type": "string"
           },
           "uniqueItems": true
+        },
+        "match_any": {
+          "description": "Match any of these rules. All conditions inside a rule must match.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/FileRule"
+          }
+        },
+        "exclude": {
+          "description": "Exclude paths from all matching rules.\nDefault is `$^`, which matches nothing.",
+          "$ref": "#/definitions/FilePattern"
+        },
+        "include_deleted": {
+          "description": "Include deleted paths when selecting staged changes or a commit range.\nDefault is false.",
+          "type": "boolean"
         },
         "exclude_types": {
           "description": "List of file types to exclude.\nDefault is `[]`.",
@@ -143,7 +151,29 @@
         "name",
         "entry",
         "language"
-      ]
+      ],
+      "not": {
+        "required": [
+          "match_any"
+        ],
+        "anyOf": [
+          {
+            "required": [
+              "files"
+            ]
+          },
+          {
+            "required": [
+              "types"
+            ]
+          },
+          {
+            "required": [
+              "types_or"
+            ]
+          }
+        ]
+      }
     },
     "Language": {
       "type": "string",
@@ -206,6 +236,34 @@
           ]
         }
       ]
+    },
+    "FileRule": {
+      "description": "A path and its tags must satisfy every condition in the same rule.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "description": "The pattern of files to run on.",
+          "$ref": "#/definitions/FilePattern"
+        },
+        "types": {
+          "description": "List of file types to run on (AND).\nDefault is `[file]`, which matches all files.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "types_or": {
+          "description": "List of file types to run on (OR).\nDefault is `[]`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
     },
     "PassFilenames": {
       "description": "Whether to pass filenames to the hook. `true` passes all matching filenames (default), `false` passes none, and a positive integer limits each invocation to at most that many filenames.",

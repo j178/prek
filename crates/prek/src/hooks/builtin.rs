@@ -7,7 +7,7 @@ use prek_identify::tags;
 use tracing::debug;
 
 use crate::cli::run::HookRunReporter;
-use crate::config::{BuiltinHook, FilePattern, HookOptions, PassFilenames, Stage};
+use crate::config::{BuiltinHook, FilePattern, FileRules, HookOptions, PassFilenames, Stage};
 use crate::hook::{Hook, HookEffect, Repo};
 use crate::hooks::{
     FileReadCache, FixArgs, FixMode, HookFuture, HookOutput, check_added_large_files,
@@ -298,7 +298,7 @@ impl BuiltinHook {
                     description: Some(
                         "Ensures that (non-binary) executables have a shebang.".to_string(),
                     ),
-                    types: Some(tags::TAG_SET_EXECUTABLE_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_EXECUTABLE_TEXT),
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
@@ -309,7 +309,7 @@ impl BuiltinHook {
                     description: Some(
                         "Checks for filenames which cannot be created on Windows.".to_string(),
                     ),
-                    files: Some(
+                    file_rules: FileRules::files(
                         FilePattern::regex(
                             check_illegal_windows_names::ILLEGAL_WINDOWS_PATTERN,
                         )
@@ -322,7 +322,7 @@ impl BuiltinHook {
                 "check json",
                 HookOptions {
                     description: Some("Checks JSON files for parseable syntax.".to_string()),
-                    types: Some(tags::TAG_SET_JSON),
+                    file_rules: FileRules::types(tags::TAG_SET_JSON),
                     ..Default::default()
                 },
             ),
@@ -330,7 +330,7 @@ impl BuiltinHook {
                 "check json5",
                 HookOptions {
                     description: Some("Checks JSON5 files for parseable syntax.".to_string()),
-                    types: Some(tags::TAG_SET_JSON5),
+                    file_rules: FileRules::types(tags::TAG_SET_JSON5),
                     ..Default::default()
                 },
             ),
@@ -338,7 +338,7 @@ impl BuiltinHook {
                 "check jsonc",
                 HookOptions {
                     description: Some("Checks JSONC files for parseable syntax.".to_string()),
-                    types: Some(tags::TAG_SET_JSONC),
+                    file_rules: FileRules::types(tags::TAG_SET_JSONC),
                     ..Default::default()
                 },
             ),
@@ -348,7 +348,7 @@ impl BuiltinHook {
                     description: Some(
                         "Checks for files that contain merge conflict strings.".to_string(),
                     ),
-                    types: Some(tags::TAG_SET_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
             ),
@@ -359,7 +359,7 @@ impl BuiltinHook {
                         "Ensures that (non-binary) files with a shebang are executable."
                             .to_string(),
                     ),
-                    types: Some(tags::TAG_SET_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_TEXT),
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
@@ -383,7 +383,7 @@ impl BuiltinHook {
                     description: Some(
                         "Checks for symlinks which do not point to anything.".to_string(),
                     ),
-                    types: Some(tags::TAG_SET_SYMLINK),
+                    file_rules: FileRules::types(tags::TAG_SET_SYMLINK),
                     ..Default::default()
                 },
             ),
@@ -391,7 +391,7 @@ impl BuiltinHook {
                 "check toml",
                 HookOptions {
                     description: Some("Checks TOML files for parseable syntax.".to_string()),
-                    types: Some(tags::TAG_SET_TOML),
+                    file_rules: FileRules::types(tags::TAG_SET_TOML),
                     ..Default::default()
                 },
             ),
@@ -401,7 +401,7 @@ impl BuiltinHook {
                     description: Some(
                         "Ensures that links to VCS websites are permalinks.".to_string(),
                     ),
-                    types: Some(tags::TAG_SET_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
             ),
@@ -409,7 +409,7 @@ impl BuiltinHook {
                 "check xml",
                 HookOptions {
                     description: Some("Checks XML files for parseable syntax.".to_string()),
-                    types: Some(tags::TAG_SET_XML),
+                    file_rules: FileRules::types(tags::TAG_SET_XML),
                     ..Default::default()
                 },
             ),
@@ -417,7 +417,7 @@ impl BuiltinHook {
                 "check yaml",
                 HookOptions {
                     description: Some("Checks YAML files for parseable syntax.".to_string()),
-                    types: Some(tags::TAG_SET_YAML),
+                    file_rules: FileRules::types(tags::TAG_SET_YAML),
                     ..Default::default()
                 },
             ),
@@ -437,7 +437,7 @@ impl BuiltinHook {
                     description: Some(
                         "Fails if any file contains a matching regular expression.".to_string(),
                     ),
-                    types: Some(tags::TAG_SET_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
             ),
@@ -447,7 +447,7 @@ impl BuiltinHook {
                     description: Some(
                         "Detects symlinks that were replaced with regular files whose contents are the original symlink target path.".to_string(),
                     ),
-                    types: Some(tags::TAG_SET_FILE),
+                    file_rules: FileRules::types(tags::TAG_SET_FILE),
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
@@ -456,7 +456,7 @@ impl BuiltinHook {
                 "detect private key",
                 HookOptions {
                     description: Some("Detects the presence of private keys.".to_string()),
-                    types: Some(tags::TAG_SET_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
             ),
@@ -467,7 +467,7 @@ impl BuiltinHook {
                         "Ensures that a file is either empty, or ends with one newline."
                             .to_string(),
                     ),
-                    types: Some(tags::TAG_SET_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_TEXT),
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
@@ -479,7 +479,7 @@ impl BuiltinHook {
                         "Sorts the lines in specified files (defaults to alphabetical)."
                             .to_string(),
                     ),
-                    files: Some(FilePattern::Never),
+                    file_rules: FileRules::files(FilePattern::Never),
                     ..Default::default()
                 },
             ),
@@ -487,7 +487,7 @@ impl BuiltinHook {
                 "fix utf-8 byte order marker",
                 HookOptions {
                     description: Some("Removes UTF-8 byte order marker.".to_string()),
-                    types: Some(tags::TAG_SET_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
             ),
@@ -495,7 +495,7 @@ impl BuiltinHook {
                 "forbid new submodules",
                 HookOptions {
                     description: Some("Prevents the addition of new Git submodules.".to_string()),
-                    types: Some(tags::TAG_SET_DIRECTORY),
+                    file_rules: FileRules::types(tags::TAG_SET_DIRECTORY),
                     ..Default::default()
                  },
             ),
@@ -503,7 +503,7 @@ impl BuiltinHook {
                 "mixed line ending",
                 HookOptions {
                     description: Some("Replaces or checks mixed line endings.".to_string()),
-                    types: Some(tags::TAG_SET_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
             ),
@@ -524,7 +524,7 @@ impl BuiltinHook {
                     description: Some(
                         "Converts leading indentation to spaces or tabs.".to_string(),
                     ),
-                    types: Some(tags::TAG_SET_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_TEXT),
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
@@ -533,7 +533,7 @@ impl BuiltinHook {
                 "pretty format json",
                 HookOptions {
                     description: Some("Checks that JSON files are pretty-formatted.".to_string()),
-                    types: Some(tags::TAG_SET_JSON),
+                    file_rules: FileRules::types(tags::TAG_SET_JSON),
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
@@ -544,7 +544,7 @@ impl BuiltinHook {
                     description: Some(
                         "Replaces regular expression matches in text files.".to_string(),
                     ),
-                    types: Some(tags::TAG_SET_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_TEXT),
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },
@@ -566,7 +566,7 @@ impl BuiltinHook {
                         "Fails if any file does not contain a matching regular expression."
                             .to_string(),
                     ),
-                    types: Some(tags::TAG_SET_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_TEXT),
                     ..Default::default()
                 },
             ),
@@ -574,7 +574,7 @@ impl BuiltinHook {
                 "fix requirements.txt",
                 HookOptions {
                     description: Some("Sorts entries in requirements.txt.".to_string()),
-                    files: Some(
+                    file_rules: FileRules::files(
                         FilePattern::regex(r"(requirements|constraints).*\.txt$")
                             .expect("builtin files regex must be valid"),
                     ),
@@ -585,7 +585,7 @@ impl BuiltinHook {
                 "trim trailing whitespace",
                 HookOptions {
                     description: Some("Trims trailing whitespace.".to_string()),
-                    types: Some(tags::TAG_SET_TEXT),
+                    file_rules: FileRules::types(tags::TAG_SET_TEXT),
                     stages: Some([Stage::PreCommit, Stage::PrePush, Stage::Manual].into()),
                     ..Default::default()
                 },

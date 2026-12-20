@@ -19,15 +19,19 @@ Config {
                         groups: None,
                         options: HookOptions {
                             alias: None,
-                            files: None,
+                            file_rules: Single(
+                                FileRule {
+                                    files: None,
+                                    types: Some(
+                                        [
+                                            "rust",
+                                        ],
+                                    ),
+                                    types_or: None,
+                                },
+                            ),
                             exclude: None,
                             include_deleted: None,
-                            types: Some(
-                                [
-                                    "rust",
-                                ],
-                            ),
-                            types_or: None,
                             exclude_types: None,
                             additional_dependencies: None,
                             args: None,

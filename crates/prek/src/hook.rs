@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock};
 use anyhow::{Context, Result, bail};
 use prek_consts::PRE_COMMIT_HOOKS_YAML;
 use prek_consts::env_vars::EnvVars;
-use prek_identify::{TagSet, tags};
+use prek_identify::TagSet;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
@@ -18,8 +18,8 @@ use tracing::{instrument, trace};
 
 use crate::cli::run::HookRunReporter;
 use crate::config::{
-    self, BuiltinHook, Config, FilePattern, HookOptions, Language, LocalHook, ManifestHook,
-    MetaHook, PassFilenames, RemoteHook, Stages, read_manifest,
+    self, BuiltinHook, Config, FilePattern, FileRules, HookOptions, Language, LocalHook,
+    ManifestHook, MetaHook, PassFilenames, RemoteHook, Stages, read_manifest,
 };
 use crate::hook_entry::{ExpandContext, HookEntry};
 use crate::hooks::{self, BuiltinHooks, FileReadCache, HookOutput, MetaHooks};
@@ -495,11 +495,9 @@ pub(crate) struct Hook {
     pub entry: HookEntry,
     pub language: Language,
     pub alias: String,
-    pub files: Option<FilePattern>,
+    pub file_rules: FileRules,
     pub exclude: Option<FilePattern>,
     pub include_deleted: bool,
-    pub types: TagSet,
-    pub types_or: TagSet,
     pub exclude_types: TagSet,
     pub additional_dependencies: Vec<String>,
     pub args: Vec<OsString>,
@@ -570,11 +568,9 @@ impl Hook {
 
         let HookOptions {
             alias,
-            files,
+            mut file_rules,
             exclude,
             include_deleted,
-            types,
-            types_or,
             exclude_types,
             additional_dependencies,
             args,
@@ -592,6 +588,8 @@ impl Hook {
             minimum_prek_version: (),
             _unused_keys: _,
         } = options;
+
+        file_rules.apply_defaults();
 
         let language_request = LanguageRequest::from_config(language, language_version.as_ref())
             .map_err(|error| hook_error(&id, error))?;
@@ -625,11 +623,9 @@ impl Hook {
             entry,
             language,
             alias: alias.unwrap_or_default(),
-            files,
+            file_rules,
             exclude,
             include_deleted: include_deleted.unwrap_or(false),
-            types: types.unwrap_or(tags::TAG_SET_FILE),
-            types_or: types_or.unwrap_or_default(),
             exclude_types: exclude_types.unwrap_or_default(),
             additional_dependencies: additional_dependencies.unwrap_or_default(),
             args,
@@ -649,6 +645,19 @@ impl Hook {
             stage_fixed,
             groups,
         })
+    }
+
+    /// Apply hook exclusions to the union of matching rules.
+    pub(crate) fn matches_file(&self, path: &Path, tags: Option<&TagSet>) -> bool {
+        let Some(tags) = tags else {
+            return false;
+        };
+        self.exclude_types.is_disjoint(tags)
+            && self.file_rules.matches(path, tags)
+            && !self
+                .exclude
+                .as_ref()
+                .is_some_and(|exclude| exclude.is_match(path))
     }
 
     /// Refine the configured toolchain and dependencies from the hook's source files.
@@ -1021,7 +1030,7 @@ impl InstallInfo {
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use anyhow::Result;
@@ -1031,8 +1040,8 @@ mod tests {
     use serde_json::json;
 
     use crate::config::{
-        Config, HookOptions, Language, LanguageVersion, ManifestHook, PassFilenames, Priority,
-        RemoteHook, Shell, Stage, Stages,
+        Config, FileRules, HookOptions, Language, LanguageVersion, ManifestHook, PassFilenames,
+        Priority, RemoteHook, Shell, Stage, Stages,
     };
     use crate::hook::HookSpec;
     use crate::languages::version::LanguageRequest;
@@ -1042,6 +1051,30 @@ mod tests {
         Hook, HookEnvRequirementRef, INSTALL_INFO_SCHEMA_VERSION, InstallInfo, Repo,
         RepoIdentityRef,
     };
+
+    /// A project can move all of a manifest's rules to another directory without
+    /// losing the type constraints of either rule.
+    #[test]
+    fn override_files_on_grouped_manifest() -> Result<()> {
+        let manifest = serde_saphyr::from_str(indoc::indoc! {"
+            id: lint
+            name: Lint
+            entry: lint
+            language: system
+            match_any:
+              - files: ^src/
+                types: [json]
+              - files: ^docs/
+                types: [yaml]
+        "})?;
+        let config = serde_saphyr::from_str("id: lint\nfiles: ^data/")?;
+        let rules = HookSpec::from_remote(manifest, &config).options.file_rules;
+        assert!(rules.matches(Path::new("data/a.json"), &tags::TAG_SET_JSON));
+        assert!(rules.matches(Path::new("data/b.yaml"), &tags::TAG_SET_YAML));
+        assert!(!rules.matches(Path::new("data/c.txt"), &tags::TAG_SET_TEXT));
+        assert!(!rules.matches(Path::new("src/a.json"), &tags::TAG_SET_JSON));
+        Ok(())
+    }
 
     #[test]
     fn hook_from_spec_fills_and_merges_attributes() -> Result<()> {
@@ -1100,7 +1133,7 @@ mod tests {
             options: HookOptions {
                 alias: Some("alias-1".to_string()),
                 include_deleted: Some(true),
-                types: Some(tags::TAG_SET_TEXT),
+                file_rules: FileRules::types(tags::TAG_SET_TEXT),
                 args: Some(vec!["--flag".to_string()]),
                 env: Some(override_env),
                 always_run: Some(true),
@@ -1169,13 +1202,19 @@ mod tests {
             ),
             language: Python,
             alias: "alias-1",
-            files: None,
+            file_rules: Single(
+                FileRule {
+                    files: None,
+                    types: Some(
+                        [
+                            "text",
+                        ],
+                    ),
+                    types_or: None,
+                },
+            ),
             exclude: None,
             include_deleted: true,
-            types: [
-                "text",
-            ],
-            types_or: [],
             exclude_types: [],
             additional_dependencies: [],
             args: [

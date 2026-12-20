@@ -8,10 +8,8 @@ use itertools::Itertools;
 use prek_consts::CONFIG_FILENAMES;
 
 use crate::cli::run::HookRunReporter;
-use crate::cli::run::{
-    CollectOptions, FileTagCache, FileTagFilter, HookFileFilter, ProjectFiles, collect_run_input,
-};
-use crate::config::{FilePattern, HookOptions, Language, MetaHook, has_project_config};
+use crate::cli::run::{CollectOptions, FileTagCache, ProjectFiles, collect_run_input};
+use crate::config::{FilePattern, FileRules, HookOptions, Language, MetaHook, has_project_config};
 use crate::hook::{Hook, HookEffect, Repo};
 use crate::hooks::{BuiltinHooks, HookOutput};
 use crate::store::Store;
@@ -81,14 +79,14 @@ impl MetaHook {
             MetaHooks::CheckHooksApply => (
                 "Check hooks apply",
                 HookOptions {
-                    files: Some(config_file_glob),
+                    file_rules: FileRules::files(config_file_glob),
                     ..Default::default()
                 },
             ),
             MetaHooks::CheckUselessExcludes => (
                 "Check useless excludes",
                 HookOptions {
-                    files: Some(config_file_glob),
+                    file_rules: FileRules::files(config_file_glob),
                     ..Default::default()
                 },
             ),
@@ -159,20 +157,15 @@ pub(crate) async fn check_hooks_apply(
             continue;
         }
 
-        let filters = hooks
-            .iter()
-            .map(|hook| HookFileFilter::new(hook))
-            .collect::<Vec<_>>();
         let mut matches = vec![false; hooks.len()];
         let mut remaining = matches.len();
 
         ProjectFiles::visit_for_project(input.iter(), hooks[0].project(), None, None, |file| {
-            let tags = file.tags(&tag_cache);
-            for (matched, filter) in matches.iter_mut().zip(&filters) {
+            for (matched, hook) in matches.iter_mut().zip(&hooks) {
                 if *matched {
                     continue;
                 }
-                if filter.matches_filename(file.hook_path()) && filter.matches_tags(tags) {
+                if file.matches(hook, &tag_cache) {
                     *matched = true;
                     remaining -= 1;
                 }
@@ -214,24 +207,6 @@ fn load_meta_projects(hook: &Hook, filenames: &[&Path]) -> Result<Vec<Project>> 
         .collect()
 }
 
-fn matches_patterns(
-    filename: &Path,
-    include: Option<&FilePattern>,
-    exclude: Option<&FilePattern>,
-) -> bool {
-    if let Some(pattern) = include {
-        if !pattern.is_match(filename) {
-            return false;
-        }
-    }
-    if let Some(pattern) = exclude {
-        if !pattern.is_match(filename) {
-            return false;
-        }
-    }
-    true
-}
-
 /// Ensures that exclude directives apply to any file in the repository.
 pub(crate) async fn check_useless_excludes(hook: &Hook, filenames: &[&Path]) -> Result<HookOutput> {
     let projects = load_meta_projects(hook, filenames)?;
@@ -268,63 +243,48 @@ pub(crate) async fn check_useless_excludes(hook: &Hook, filenames: &[&Path]) -> 
             )?;
         }
 
-        let mut hook_options = Vec::new();
-        for repo in &config.repos {
-            hook_options.extend(repo.hooks().map(|hook| (hook.id, hook.options)));
-        }
-        if hook_options.iter().all(|(_, opts)| opts.exclude.is_none()) {
+        let mut unmatched = config
+            .repos
+            .iter()
+            .flat_map(crate::config::Repo::hooks)
+            .filter_map(|hook| Some((hook.id, hook.options, hook.options.exclude.as_ref()?)))
+            .collect::<Vec<_>>();
+        if unmatched.is_empty() {
             continue;
         }
 
-        let tag_filters = hook_options
-            .iter()
-            .map(|(_, opts)| {
-                FileTagFilter::new(
-                    opts.types.as_ref(),
-                    opts.types_or.as_ref(),
-                    opts.exclude_types.as_ref(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut exclude_matches = hook_options
-            .iter()
-            .map(|(_, opts)| opts.exclude.is_none())
-            .collect::<Vec<_>>();
-        let mut remaining = exclude_matches.iter().filter(|matched| !**matched).count();
-
         ProjectFiles::visit_for_project(input_workspace.iter(), &project, None, None, |file| {
-            let tags = file.tags(&tag_cache);
-            for ((matched, (_, opts)), tag_filter) in exclude_matches
-                .iter_mut()
-                .zip(&hook_options)
-                .zip(&tag_filters)
-            {
-                if *matched || tags.is_none_or(|tags| !tag_filter.matches(tags)) {
-                    continue;
+            let Some(tags) = file.tags(&tag_cache) else {
+                return ControlFlow::Continue(());
+            };
+            unmatched.retain(|(_, opts, exclude)| {
+                if !exclude.is_match(file.hook_path())
+                    || opts
+                        .exclude_types
+                        .as_ref()
+                        .is_some_and(|exclude| !exclude.is_disjoint(tags))
+                {
+                    return true;
                 }
+                // This check never fetches remote manifests, so an inherited
+                // rule could match any path that passes the known exclusions.
+                !matches!(opts.file_rules, FileRules::Extend(_))
+                    && !opts.file_rules.matches(file.hook_path(), tags)
+            });
 
-                if matches_patterns(file.hook_path(), opts.files.as_ref(), opts.exclude.as_ref()) {
-                    *matched = true;
-                    remaining -= 1;
-                }
-            }
-
-            if remaining == 0 {
+            if unmatched.is_empty() {
                 return ControlFlow::Break(());
             }
 
             ControlFlow::Continue(())
         });
 
-        for ((hook_id, opts), exclude_matches) in hook_options.iter().zip(exclude_matches) {
-            if !exclude_matches {
-                code = 1;
-                let display = opts.exclude.as_ref().map_or_default(ToString::to_string);
-                writeln!(
-                    &mut output,
-                    "The exclude pattern `{display}` for `{hook_id}` does not match any files"
-                )?;
-            }
+        for (hook_id, _, exclude) in unmatched {
+            code = 1;
+            writeln!(
+                &mut output,
+                "The exclude pattern `{exclude}` for `{hook_id}` does not match any files"
+            )?;
         }
     }
 
@@ -350,20 +310,23 @@ mod tests {
 
     #[test]
     fn meta_hook_patterns_cover_config_files() {
-        let apply = MetaHook::from_id("check-hooks-apply").expect("known meta hook");
-        let apply_files = apply.options.files.as_ref().expect("files should be set");
-        assert!(apply_files.is_match(Path::new(PRE_COMMIT_CONFIG_YAML)));
-        assert!(apply_files.is_match(Path::new(PRE_COMMIT_CONFIG_YML)));
-        assert!(apply_files.is_match(Path::new(PREK_TOML)));
-
-        let useless = MetaHook::from_id("check-useless-excludes").expect("known meta hook");
-        let useless_files = useless.options.files.as_ref().expect("files should be set");
-        assert!(useless_files.is_match(Path::new(PRE_COMMIT_CONFIG_YAML)));
-        assert!(useless_files.is_match(Path::new(PRE_COMMIT_CONFIG_YML)));
-        assert!(useless_files.is_match(Path::new(PREK_TOML)));
+        let tags = &prek_identify::tags::TAG_SET_FILE;
+        for id in ["check-hooks-apply", "check-useless-excludes"] {
+            let hook = MetaHook::from_id(id).expect("known meta hook");
+            let rules = &hook.options.file_rules;
+            for path in [PRE_COMMIT_CONFIG_YAML, PRE_COMMIT_CONFIG_YML, PREK_TOML] {
+                assert!(rules.matches(Path::new(path), tags));
+            }
+            assert!(!rules.matches(Path::new("any.rs"), tags));
+        }
 
         let identity = MetaHook::from_id("identity").expect("known meta hook");
-        assert!(identity.options.files.is_none());
+        assert!(
+            identity
+                .options
+                .file_rules
+                .matches(Path::new("any.rs"), tags)
+        );
         assert_eq!(identity.options.verbose, Some(true));
     }
 }

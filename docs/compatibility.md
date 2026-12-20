@@ -68,6 +68,7 @@ They work in both YAML and TOML, but they only matter for compatibility if you s
     - [A positive integer for `pass_filenames`](reference/configuration.md#pass_filenames)
     - [An options map for `language_version`](reference/configuration.md#language_version)
     - [`files` and `exclude` glob mappings](reference/configuration.md#files-exclude)
+    - [`match_any`](reference/configuration.md#match_any)
 
 See [Configuration](configuration.md) for config format guidance,
 [Configuration Reference](reference/configuration.md) for key-level details, and
