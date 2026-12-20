@@ -126,6 +126,7 @@ Options:
 ### `PREK_DOCKER_NO_INIT`
 
 Disable passing the runtime's `--init` flag when running `docker` and `docker_image` hooks.
+This takes precedence over the [hook's `init` setting](language-support.md#docker).
 This is a compatibility escape hatch for container environments that cannot run the init helper.
 Disabling `--init` can leave containers running after Ctrl-C if the container's PID 1 does not handle forwarded signals.
 

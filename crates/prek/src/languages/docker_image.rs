@@ -50,7 +50,7 @@ impl LanguageBackend for DockerImage {
 
         let entry = hook.entry.argv()?;
         let run = async |batch: &[&Path]| {
-            let mut cmd = Docker::docker_run_cmd(hook.work_dir());
+            let mut cmd = Docker::docker_run_cmd(hook);
             let output = cmd
                 .current_dir(hook.work_dir())
                 .args(&env_args)

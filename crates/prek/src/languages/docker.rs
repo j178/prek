@@ -13,6 +13,7 @@ use tracing::{trace, warn};
 use crate::cli::reporter::HookInstallReporter;
 use crate::cli::run::HookRunReporter;
 use crate::concurrency::run_by_batch;
+use crate::config::LanguageSpec;
 use crate::hook::{Hook, InstallInfo, InstalledHook};
 use crate::hooks::HookOutput;
 use crate::languages::LanguageBackend;
@@ -317,11 +318,7 @@ impl Docker {
         Ok(tag)
     }
 
-    pub(crate) fn docker_run_cmd(work_dir: &Path) -> Cmd {
-        Self::docker_run_cmd_with_env(work_dir, &EnvVars)
-    }
-
-    fn docker_run_cmd_with_env(work_dir: &Path, env: &impl EnvVarsRead) -> Cmd {
+    pub(crate) fn docker_run_cmd(hook: &Hook) -> Cmd {
         let mut command = Cmd::new(CONTAINER_RUNTIME.cmd());
         command.arg("run").arg("--rm");
 
@@ -356,10 +353,10 @@ impl Docker {
         // https://docs.docker.com/reference/cli/docker/container/run/#volumes-from
         // The `Z` option tells Docker to label the content with a private
         // unshared label. Only the current container can use a private volume.
-        let work_dir = CONTAINER_RUNTIME.map_to_host_path(work_dir);
+        let work_dir = CONTAINER_RUNTIME.map_to_host_path(hook.work_dir());
         let volume = format!("{}:/src:rw,Z", work_dir.display());
 
-        if Self::should_add_init(env) {
+        if Self::should_add_init(&hook.language, &EnvVars) {
             // Run an init inside the container that forwards signals and reaps processes
             command.arg("--init");
         }
@@ -372,7 +369,10 @@ impl Docker {
         command
     }
 
-    fn should_add_init(env: &impl EnvVarsRead) -> bool {
+    fn should_add_init(language: &LanguageSpec, env: &impl EnvVarsRead) -> bool {
+        if !language.docker_init() {
+            return false;
+        }
         let no_init = EnvVars::PREK_DOCKER_NO_INIT
             .in_env(env)
             .bool()
@@ -448,7 +448,7 @@ impl LanguageBackend for Docker {
 
         let run = async |batch: &[&Path]| {
             // docker run [OPTIONS] IMAGE [COMMAND] [ARG...]
-            let mut cmd = Docker::docker_run_cmd(hook.work_dir());
+            let mut cmd = Docker::docker_run_cmd(hook);
             let output = cmd
                 .current_dir(hook.work_dir())
                 .args(&env_args)
@@ -732,19 +732,29 @@ mod tests {
             runtime_with_override("invalid", false, false, false),
             RuntimeKind::Docker
         );
+    }
 
-        assert!(Docker::should_add_init(&EnvVars::from_map(&[])));
-        assert!(!Docker::should_add_init(&EnvVars::from_map(&[(
-            EnvVars::PREK_DOCKER_NO_INIT,
-            "1",
-        )])));
-        assert!(Docker::should_add_init(&EnvVars::from_map(&[(
-            EnvVars::PREK_DOCKER_NO_INIT,
-            "0",
-        )])));
-        assert!(Docker::should_add_init(&EnvVars::from_map(&[(
-            EnvVars::PREK_DOCKER_NO_INIT,
-            "maybe",
-        )])));
+    /// Both backends honor a hook opt-out and the host can disable init for every hook.
+    #[test]
+    fn container_init() -> Result<()> {
+        let default = EnvVars::from_map(&[]);
+        let disabled = EnvVars::from_map(&[(EnvVars::PREK_DOCKER_NO_INIT, "1")]);
+        let enabled = EnvVars::from_map(&[(EnvVars::PREK_DOCKER_NO_INIT, "0")]);
+        let invalid = EnvVars::from_map(&[(EnvVars::PREK_DOCKER_NO_INIT, "maybe")]);
+        for name in ["docker", "docker_image"] {
+            let language = serde_saphyr::from_str(name)?;
+            let off = serde_saphyr::from_str(&format!("{{{name}: {{init: false}}}}"))?;
+            let on = serde_saphyr::from_str(&format!("{{{name}: {{init: true}}}}"))?;
+            assert!(Docker::should_add_init(&language, &default));
+            assert!(Docker::should_add_init(&language, &enabled));
+            assert!(Docker::should_add_init(&language, &invalid));
+            assert!(!Docker::should_add_init(&language, &disabled));
+            assert!(!Docker::should_add_init(&on, &disabled));
+            assert!(!Docker::should_add_init(&off, &default));
+            assert!(!Docker::should_add_init(&off, &enabled));
+            assert!(off.is_satisfied_by(&language));
+            assert!(language.is_satisfied_by(&on));
+        }
+        Ok(())
     }
 }

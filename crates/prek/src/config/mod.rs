@@ -1134,6 +1134,7 @@ mod tests {
             "{rust: {components: ['--help']}}",
             "{rust: {components: ['clippy,rustfmt']}}",
             "{rust: {components: [true]}}",
+            "{docker_image: {init: null}}",
         ] {
             assert!(
                 serde_saphyr::from_str::<LanguageSpec>(language).is_err(),

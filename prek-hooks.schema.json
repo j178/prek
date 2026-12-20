@@ -187,15 +187,53 @@
       ]
     },
     "LanguageOptions": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "docker": {
+              "$ref": "#/definitions/DockerOptions"
+            }
+          },
+          "required": [
+            "docker"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "docker_image": {
+              "$ref": "#/definitions/DockerOptions"
+            }
+          },
+          "required": [
+            "docker_image"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "rust": {
+              "$ref": "#/definitions/RustOptions"
+            }
+          },
+          "required": [
+            "rust"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "DockerOptions": {
       "type": "object",
       "properties": {
-        "rust": {
-          "$ref": "#/definitions/RustOptions"
+        "init": {
+          "description": "Pass `--init` to the container runtime. Defaults to true.",
+          "type": "boolean"
         }
       },
-      "required": [
-        "rust"
-      ],
       "additionalProperties": false
     },
     "RustOptions": {

@@ -64,7 +64,22 @@ pub(crate) enum LanguageSpec {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub(crate) enum LanguageOptions {
+    Docker(DockerOptions),
+    DockerImage(DockerOptions),
     Rust(RustOptions),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub(crate) struct DockerOptions {
+    /// Pass `--init` to the container runtime. Defaults to true.
+    #[serde(default, deserialize_with = "deserialize_init")]
+    init: Option<bool>,
+}
+
+fn deserialize_init<'de, D: Deserializer<'de>>(de: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(de).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -132,7 +147,18 @@ impl LanguageSpec {
     pub(crate) fn kind(&self) -> Language {
         match self {
             Self::Name(language) => *language,
+            Self::Options(LanguageOptions::Docker(_)) => Language::Docker,
+            Self::Options(LanguageOptions::DockerImage(_)) => Language::DockerImage,
             Self::Options(LanguageOptions::Rust(_)) => Language::Rust,
+        }
+    }
+
+    pub(crate) fn docker_init(&self) -> bool {
+        match self {
+            Self::Options(
+                LanguageOptions::Docker(options) | LanguageOptions::DockerImage(options),
+            ) => options.init.unwrap_or(true),
+            _ => true,
         }
     }
 
@@ -176,6 +202,8 @@ impl LanguageSpec {
             return false;
         }
         match self.kind() {
+            // The init process is selected at run time and does not affect the image.
+            Language::Docker | Language::DockerImage => true,
             Language::Rust => {
                 self.rust_package() == installed.rust_package()
                     && self
@@ -218,14 +246,19 @@ impl<'de> Deserialize<'de> for LanguageSpec {
                 }
                 // Empty options must inherit the same settings and reuse the same
                 // environment as the bare language name.
-                if let LanguageOptions::Rust(RustOptions {
-                    package: None,
-                    components: None,
-                }) = options
-                {
-                    return Ok(LanguageSpec::Name(Language::Rust));
-                }
-                Ok(LanguageSpec::Options(options))
+                Ok(match options {
+                    LanguageOptions::Docker(DockerOptions { init: None }) => {
+                        Language::Docker.into()
+                    }
+                    LanguageOptions::DockerImage(DockerOptions { init: None }) => {
+                        Language::DockerImage.into()
+                    }
+                    LanguageOptions::Rust(RustOptions {
+                        package: None,
+                        components: None,
+                    }) => Language::Rust.into(),
+                    options => LanguageSpec::Options(options),
+                })
             }
         }
 

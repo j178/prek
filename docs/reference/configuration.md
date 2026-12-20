@@ -906,9 +906,10 @@ How `prek` should run the hook (and whether it should create a managed environme
 
 Common values include `system`, `python`, `node`, `php`, `rust`, `golang`, `ruby`, and `docker`.
 
-[Rust](language-support.md#rust) hooks can request toolchain components with
-`language: {rust: {components: [clippy]}}`. Remote Rust hooks can also select a Cargo package
-with `language.rust.package`.
+You can configure [Rust](language-support.md#rust), [Docker](language-support.md#docker), and
+[`docker_image`](language-support.md#docker_image) hooks with a single language key and its
+options. For example, `language: {rust: {components: [clippy]}}` requests a Rust toolchain with
+Clippy. Remote Rust hooks can also select a Cargo package with `language.rust.package`.
 Use a plain language name in files shared with `pre-commit`, which cannot parse the object form.
 
 When the project and manifest select the same language, the project overrides only the options
