@@ -48,6 +48,15 @@ EXTENSION_OVERRIDES = {
     "mts": {"text", "ts"},
     # Upstream change was rejected: https://github.com/pre-commit/identify/pull/514
     "jsonc": {"text", "jsonc"},
+    # https://github.com/pre-commit/identify/pull/478
+    "just": {"text", "just"},
+}
+
+# Map whole filenames to an extension's tags. Unlike NAMES, these aliases
+# never match individual parts of a dotted filename.
+CASE_INSENSITIVE_NAMES = {
+    ".justfile": "just",
+    "justfile": "just",
 }
 
 SELF_DIR = Path(__file__).parent
@@ -101,6 +110,11 @@ def gen():
             f.write(f"    // [{tag_names_str}]\n")
             f.write(f'    "{ext}" => {tagset_expr(EXTENSIONS[ext])},\n')
         f.write("};\n\n")
+
+        f.write("pub const CASE_INSENSITIVE_NAMES: &[(&str, TagSet)] = &[\n")
+        for name, ext in sorted(CASE_INSENSITIVE_NAMES.items()):
+            f.write(f'    ("{name}", {tagset_expr(EXTENSIONS[ext])}),\n')
+        f.write("];\n\n")
 
         f.write("pub const NAMES: phf::Map<&str, TagSet> = phf::phf_map! {\n")
         for name in sorted(NAMES):

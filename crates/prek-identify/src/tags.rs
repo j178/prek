@@ -2,7 +2,7 @@
 
 use crate::TagSet;
 
-pub const ALL_TAGS: [&str; 324] = [
+pub const ALL_TAGS: [&str; 325] = [
     "adobe-illustrator",
     "alpm",
     "apinotes",
@@ -147,6 +147,7 @@ pub const ALL_TAGS: [&str; 324] = [
     "jsx",
     "julia",
     "jupyter",
+    "just",
     "kml",
     "kotlin",
     "ksh",
@@ -331,123 +332,123 @@ pub const ALL_TAGS: [&str; 324] = [
 
 pub const TAG_FILE: u16 = 78;
 pub const TAG_DIRECTORY: u16 = 58;
-pub const TAG_SYMLINK: u16 = 255;
-pub const TAG_SOCKET: u16 = 245;
+pub const TAG_SYMLINK: u16 = 256;
+pub const TAG_SOCKET: u16 = 246;
 pub const TAG_EXECUTABLE: u16 = 74;
-pub const TAG_NON_EXECUTABLE: u16 = 179;
-pub const TAG_TEXT: u16 = 262;
+pub const TAG_NON_EXECUTABLE: u16 = 180;
+pub const TAG_TEXT: u16 = 263;
 pub const TAG_BINARY: u16 = 21;
 
 pub const TAG_SET_FILE: TagSet = TagSet::new(&[78]);
 pub const TAG_SET_DIRECTORY: TagSet = TagSet::new(&[58]);
-pub const TAG_SET_SYMLINK: TagSet = TagSet::new(&[255]);
-pub const TAG_SET_SOCKET: TagSet = TagSet::new(&[245]);
+pub const TAG_SET_SYMLINK: TagSet = TagSet::new(&[256]);
+pub const TAG_SET_SOCKET: TagSet = TagSet::new(&[246]);
 pub const TAG_SET_INTERPRETER: TagSet = TagSet::new(&[
-    5, 12, 14, 16, 35, 43, 54, 73, 75, 130, 146, 182, 192, 193, 194, 195, 219, 220, 221, 230, 241,
-    242, 258, 323,
+    5, 12, 14, 16, 35, 43, 54, 73, 75, 130, 147, 183, 193, 194, 195, 196, 220, 221, 222, 231, 242,
+    243, 259, 324,
 ]);
-pub const TAG_SET_TEXT: TagSet = TagSet::new(&[262]);
-pub const TAG_SET_TEXT_OR_BINARY: TagSet = TagSet::new(&[21, 262]);
-pub const TAG_SET_EXECUTABLE_TEXT: TagSet = TagSet::new(&[74, 262]);
+pub const TAG_SET_TEXT: TagSet = TagSet::new(&[263]);
+pub const TAG_SET_TEXT_OR_BINARY: TagSet = TagSet::new(&[21, 263]);
+pub const TAG_SET_EXECUTABLE_TEXT: TagSet = TagSet::new(&[74, 263]);
 pub const TAG_SET_JSON: TagSet = TagSet::new(&[136]);
 pub const TAG_SET_JSON5: TagSet = TagSet::new(&[137]);
 pub const TAG_SET_JSONC: TagSet = TagSet::new(&[138]);
-pub const TAG_SET_TOML: TagSet = TagSet::new(&[267]);
-pub const TAG_SET_XML: TagSet = TagSet::new(&[310]);
-pub const TAG_SET_YAML: TagSet = TagSet::new(&[314]);
+pub const TAG_SET_TOML: TagSet = TagSet::new(&[268]);
+pub const TAG_SET_XML: TagSet = TagSet::new(&[311]);
+pub const TAG_SET_YAML: TagSet = TagSet::new(&[315]);
 
 pub const INTERPRETERS: phf::Map<&str, TagSet> = phf::phf_map! {
     // ["ash", "shell"]
-    "ash" => TagSet::new(&[5, 242]),
+    "ash" => TagSet::new(&[5, 243]),
     // ["awk"]
     "awk" => TagSet::new(&[12]),
     // ["bash", "shell"]
-    "bash" => TagSet::new(&[14, 242]),
+    "bash" => TagSet::new(&[14, 243]),
     // ["bash", "bats", "shell"]
-    "bats" => TagSet::new(&[14, 16, 242]),
+    "bats" => TagSet::new(&[14, 16, 243]),
     // ["cbsd", "shell"]
-    "cbsd" => TagSet::new(&[35, 242]),
+    "cbsd" => TagSet::new(&[35, 243]),
     // ["csh", "shell"]
-    "csh" => TagSet::new(&[43, 242]),
+    "csh" => TagSet::new(&[43, 243]),
     // ["dash", "shell"]
-    "dash" => TagSet::new(&[54, 242]),
+    "dash" => TagSet::new(&[54, 243]),
     // ["erlang"]
     "escript" => TagSet::new(&[73]),
     // ["expect"]
     "expect" => TagSet::new(&[75]),
     // ["ksh", "shell"]
-    "ksh" => TagSet::new(&[146, 242]),
+    "ksh" => TagSet::new(&[147, 243]),
     // ["javascript"]
     "node" => TagSet::new(&[130]),
     // ["javascript"]
     "nodejs" => TagSet::new(&[130]),
     // ["nushell"]
-    "nu" => TagSet::new(&[182]),
+    "nu" => TagSet::new(&[183]),
     // ["nushell"]
-    "nushell" => TagSet::new(&[182]),
+    "nushell" => TagSet::new(&[183]),
     // ["perl"]
-    "perl" => TagSet::new(&[192]),
+    "perl" => TagSet::new(&[193]),
     // ["php"]
-    "php" => TagSet::new(&[193]),
+    "php" => TagSet::new(&[194]),
     // ["php", "php7"]
-    "php7" => TagSet::new(&[193, 194]),
+    "php7" => TagSet::new(&[194, 195]),
     // ["php", "php8"]
-    "php8" => TagSet::new(&[193, 195]),
+    "php8" => TagSet::new(&[194, 196]),
     // ["python"]
-    "python" => TagSet::new(&[219]),
+    "python" => TagSet::new(&[220]),
     // ["python", "python2"]
-    "python2" => TagSet::new(&[219, 220]),
+    "python2" => TagSet::new(&[220, 221]),
     // ["python", "python3"]
-    "python3" => TagSet::new(&[219, 221]),
+    "python3" => TagSet::new(&[220, 222]),
     // ["ruby"]
-    "ruby" => TagSet::new(&[230]),
+    "ruby" => TagSet::new(&[231]),
     // ["sh", "shell"]
-    "sh" => TagSet::new(&[241, 242]),
+    "sh" => TagSet::new(&[242, 243]),
     // ["shell", "tcsh"]
-    "tcsh" => TagSet::new(&[242, 258]),
+    "tcsh" => TagSet::new(&[243, 259]),
     // ["shell", "zsh"]
-    "zsh" => TagSet::new(&[242, 323]),
+    "zsh" => TagSet::new(&[243, 324]),
 };
 
 pub const EXTENSIONS: phf::Map<&str, TagSet> = phf::phf_map! {
     // ["asciidoc", "text"]
-    "adoc" => TagSet::new(&[4, 262]),
+    "adoc" => TagSet::new(&[4, 263]),
     // ["adobe-illustrator", "binary"]
     "ai" => TagSet::new(&[0, 21]),
     // ["aspectj", "text"]
-    "aj" => TagSet::new(&[7, 262]),
+    "aj" => TagSet::new(&[7, 263]),
     // ["apinotes", "text"]
-    "apinotes" => TagSet::new(&[2, 262]),
+    "apinotes" => TagSet::new(&[2, 263]),
     // ["asar", "binary"]
     "asar" => TagSet::new(&[3, 21]),
     // ["asciidoc", "text"]
-    "asciidoc" => TagSet::new(&[4, 262]),
+    "asciidoc" => TagSet::new(&[4, 263]),
     // ["asm", "text"]
-    "asm" => TagSet::new(&[6, 262]),
+    "asm" => TagSet::new(&[6, 263]),
     // ["astro", "text"]
-    "astro" => TagSet::new(&[8, 262]),
+    "astro" => TagSet::new(&[8, 263]),
     // ["avif", "binary", "image"]
     "avif" => TagSet::new(&[10, 21, 118]),
     // ["avro-schema", "text"]
-    "avsc" => TagSet::new(&[11, 262]),
+    "avsc" => TagSet::new(&[11, 263]),
     // ["bash", "shell", "text"]
-    "bash" => TagSet::new(&[14, 242, 262]),
+    "bash" => TagSet::new(&[14, 243, 263]),
     // ["batch", "text"]
-    "bat" => TagSet::new(&[15, 262]),
+    "bat" => TagSet::new(&[15, 263]),
     // ["bash", "bats", "shell", "text"]
-    "bats" => TagSet::new(&[14, 16, 242, 262]),
+    "bats" => TagSet::new(&[14, 16, 243, 263]),
     // ["bazel", "text"]
-    "bazel" => TagSet::new(&[17, 262]),
+    "bazel" => TagSet::new(&[17, 263]),
     // ["bitbake", "text"]
-    "bb" => TagSet::new(&[22, 262]),
+    "bb" => TagSet::new(&[22, 263]),
     // ["bitbake", "text"]
-    "bbappend" => TagSet::new(&[22, 262]),
+    "bbappend" => TagSet::new(&[22, 263]),
     // ["bitbake", "text"]
-    "bbclass" => TagSet::new(&[22, 262]),
+    "bbclass" => TagSet::new(&[22, 263]),
     // ["beancount", "text"]
-    "beancount" => TagSet::new(&[19, 262]),
+    "beancount" => TagSet::new(&[19, 263]),
     // ["bib", "text"]
-    "bib" => TagSet::new(&[20, 262]),
+    "bib" => TagSet::new(&[20, 263]),
     // ["binary", "bitmap", "image"]
     "bmp" => TagSet::new(&[21, 23, 118]),
     // ["binary", "bzip2"]
@@ -455,856 +456,863 @@ pub const EXTENSIONS: phf::Map<&str, TagSet> = phf::phf_map! {
     // ["binary", "bzip3"]
     "bz3" => TagSet::new(&[21, 27]),
     // ["bazel", "text"]
-    "bzl" => TagSet::new(&[17, 262]),
+    "bzl" => TagSet::new(&[17, 263]),
     // ["c", "text"]
-    "c" => TagSet::new(&[28, 262]),
+    "c" => TagSet::new(&[28, 263]),
     // ["c++", "text"]
-    "c++" => TagSet::new(&[31, 262]),
+    "c++" => TagSet::new(&[31, 263]),
     // ["c++", "text"]
-    "c++m" => TagSet::new(&[31, 262]),
+    "c++m" => TagSet::new(&[31, 263]),
     // ["c++", "text"]
-    "cc" => TagSet::new(&[31, 262]),
+    "cc" => TagSet::new(&[31, 263]),
     // ["c++", "text"]
-    "ccm" => TagSet::new(&[31, 262]),
+    "ccm" => TagSet::new(&[31, 263]),
     // ["text"]
-    "cfg" => TagSet::new(&[262]),
+    "cfg" => TagSet::new(&[263]),
     // ["c2hs", "text"]
-    "chs" => TagSet::new(&[32, 262]),
+    "chs" => TagSet::new(&[32, 263]),
     // ["javascript", "text"]
-    "cjs" => TagSet::new(&[130, 262]),
+    "cjs" => TagSet::new(&[130, 263]),
     // ["clojure", "text"]
-    "clj" => TagSet::new(&[36, 262]),
+    "clj" => TagSet::new(&[36, 263]),
     // ["clojure", "text"]
-    "cljc" => TagSet::new(&[36, 262]),
+    "cljc" => TagSet::new(&[36, 263]),
     // ["clojure", "clojurescript", "text"]
-    "cljs" => TagSet::new(&[36, 37, 262]),
+    "cljs" => TagSet::new(&[36, 37, 263]),
     // ["cmake", "text"]
-    "cmake" => TagSet::new(&[38, 262]),
+    "cmake" => TagSet::new(&[38, 263]),
     // ["batch", "text"]
-    "cmd" => TagSet::new(&[15, 262]),
+    "cmd" => TagSet::new(&[15, 263]),
     // ["text"]
-    "cnf" => TagSet::new(&[262]),
+    "cnf" => TagSet::new(&[263]),
     // ["coffee", "text"]
-    "coffee" => TagSet::new(&[40, 262]),
+    "coffee" => TagSet::new(&[40, 263]),
     // ["text"]
-    "conf" => TagSet::new(&[262]),
+    "conf" => TagSet::new(&[263]),
     // ["c++", "text"]
-    "cpp" => TagSet::new(&[31, 262]),
+    "cpp" => TagSet::new(&[31, 263]),
     // ["c++", "text"]
-    "cppm" => TagSet::new(&[31, 262]),
+    "cppm" => TagSet::new(&[31, 263]),
     // ["crystal", "text"]
-    "cr" => TagSet::new(&[42, 262]),
+    "cr" => TagSet::new(&[42, 263]),
     // ["pem", "text"]
-    "crt" => TagSet::new(&[191, 262]),
+    "crt" => TagSet::new(&[192, 263]),
     // ["c#", "text"]
-    "cs" => TagSet::new(&[29, 262]),
+    "cs" => TagSet::new(&[29, 263]),
     // ["csh", "shell", "text"]
-    "csh" => TagSet::new(&[43, 242, 262]),
+    "csh" => TagSet::new(&[43, 243, 263]),
     // ["cson", "text"]
-    "cson" => TagSet::new(&[44, 262]),
+    "cson" => TagSet::new(&[44, 263]),
     // ["csproj", "msbuild", "text", "xml"]
-    "csproj" => TagSet::new(&[45, 171, 262, 310]),
+    "csproj" => TagSet::new(&[45, 172, 263, 311]),
     // ["css", "text"]
-    "css" => TagSet::new(&[46, 262]),
+    "css" => TagSet::new(&[46, 263]),
     // ["csv", "text"]
-    "csv" => TagSet::new(&[48, 262]),
+    "csv" => TagSet::new(&[48, 263]),
     // ["c#", "c#script", "text"]
-    "csx" => TagSet::new(&[29, 30, 262]),
+    "csx" => TagSet::new(&[29, 30, 263]),
     // ["text", "ts"]
-    "cts" => TagSet::new(&[262, 268]),
+    "cts" => TagSet::new(&[263, 269]),
     // ["cuda", "text"]
-    "cu" => TagSet::new(&[49, 262]),
+    "cu" => TagSet::new(&[49, 263]),
     // ["cue", "text"]
-    "cue" => TagSet::new(&[50, 262]),
+    "cue" => TagSet::new(&[50, 263]),
     // ["cuda", "text"]
-    "cuh" => TagSet::new(&[49, 262]),
+    "cuh" => TagSet::new(&[49, 263]),
     // ["c++", "text"]
-    "cxx" => TagSet::new(&[31, 262]),
+    "cxx" => TagSet::new(&[31, 263]),
     // ["c++", "text"]
-    "cxxm" => TagSet::new(&[31, 262]),
+    "cxxm" => TagSet::new(&[31, 263]),
     // ["cylc", "text"]
-    "cylc" => TagSet::new(&[51, 262]),
+    "cylc" => TagSet::new(&[51, 263]),
     // ["dart", "text"]
-    "dart" => TagSet::new(&[53, 262]),
+    "dart" => TagSet::new(&[53, 263]),
     // ["dbc", "text"]
-    "dbc" => TagSet::new(&[55, 262]),
+    "dbc" => TagSet::new(&[55, 263]),
     // ["def", "text"]
-    "def" => TagSet::new(&[56, 262]),
+    "def" => TagSet::new(&[56, 263]),
     // ["diff", "text"]
-    "diff" => TagSet::new(&[57, 262]),
+    "diff" => TagSet::new(&[57, 263]),
     // ["binary"]
     "dll" => TagSet::new(&[21]),
     // ["dtd", "text"]
-    "dtd" => TagSet::new(&[62, 262]),
+    "dtd" => TagSet::new(&[62, 263]),
     // ["binary", "jar", "zip"]
-    "ear" => TagSet::new(&[21, 127, 321]),
+    "ear" => TagSet::new(&[21, 127, 322]),
     // ["clojure", "edn", "text"]
-    "edn" => TagSet::new(&[36, 64, 262]),
+    "edn" => TagSet::new(&[36, 64, 263]),
     // ["ejs", "text"]
-    "ejs" => TagSet::new(&[65, 262]),
+    "ejs" => TagSet::new(&[65, 263]),
     // ["ejson", "json", "text"]
-    "ejson" => TagSet::new(&[66, 136, 262]),
+    "ejson" => TagSet::new(&[66, 136, 263]),
     // ["elm", "text"]
-    "elm" => TagSet::new(&[68, 262]),
+    "elm" => TagSet::new(&[68, 263]),
     // ["entitlements", "plist"]
-    "entitlements" => TagSet::new(&[69, 201]),
+    "entitlements" => TagSet::new(&[69, 202]),
     // ["dotenv", "text"]
-    "env" => TagSet::new(&[61, 262]),
+    "env" => TagSet::new(&[61, 263]),
     // ["binary", "eot"]
     "eot" => TagSet::new(&[21, 70]),
     // ["binary", "eps"]
     "eps" => TagSet::new(&[21, 71]),
     // ["erb", "text"]
-    "erb" => TagSet::new(&[72, 262]),
+    "erb" => TagSet::new(&[72, 263]),
     // ["erlang", "text"]
-    "erl" => TagSet::new(&[73, 262]),
+    "erl" => TagSet::new(&[73, 263]),
     // ["erlang", "text"]
-    "escript" => TagSet::new(&[73, 262]),
+    "escript" => TagSet::new(&[73, 263]),
     // ["elixir", "text"]
-    "ex" => TagSet::new(&[67, 262]),
+    "ex" => TagSet::new(&[67, 263]),
     // ["binary"]
     "exe" => TagSet::new(&[21]),
     // ["elixir", "text"]
-    "exs" => TagSet::new(&[67, 262]),
+    "exs" => TagSet::new(&[67, 263]),
     // ["text", "yaml"]
-    "eyaml" => TagSet::new(&[262, 314]),
+    "eyaml" => TagSet::new(&[263, 315]),
     // ["fortran", "text"]
-    "f03" => TagSet::new(&[82, 262]),
+    "f03" => TagSet::new(&[82, 263]),
     // ["fortran", "text"]
-    "f08" => TagSet::new(&[82, 262]),
+    "f08" => TagSet::new(&[82, 263]),
     // ["fortran", "text"]
-    "f90" => TagSet::new(&[82, 262]),
+    "f90" => TagSet::new(&[82, 263]),
     // ["fortran", "text"]
-    "f95" => TagSet::new(&[82, 262]),
+    "f95" => TagSet::new(&[82, 263]),
     // ["gherkin", "text"]
-    "feature" => TagSet::new(&[88, 262]),
+    "feature" => TagSet::new(&[88, 263]),
     // ["fish", "text"]
-    "fish" => TagSet::new(&[79, 262]),
+    "fish" => TagSet::new(&[79, 263]),
     // ["binary", "fits"]
     "fits" => TagSet::new(&[21, 80]),
     // ["f#", "text"]
-    "fs" => TagSet::new(&[76, 262]),
+    "fs" => TagSet::new(&[76, 263]),
     // ["fsproj", "msbuild", "text", "xml"]
-    "fsproj" => TagSet::new(&[83, 171, 262, 310]),
+    "fsproj" => TagSet::new(&[83, 172, 263, 311]),
     // ["f#", "f#script", "text"]
-    "fsx" => TagSet::new(&[76, 77, 262]),
+    "fsx" => TagSet::new(&[76, 77, 263]),
     // ["gdscript", "text"]
-    "gd" => TagSet::new(&[84, 262]),
+    "gd" => TagSet::new(&[84, 263]),
     // ["ruby", "text"]
-    "gemspec" => TagSet::new(&[230, 262]),
+    "gemspec" => TagSet::new(&[231, 263]),
     // ["geojson", "json", "text"]
-    "geojson" => TagSet::new(&[86, 136, 262]),
+    "geojson" => TagSet::new(&[86, 136, 263]),
     // ["binary", "ggb", "zip"]
-    "ggb" => TagSet::new(&[21, 87, 321]),
+    "ggb" => TagSet::new(&[21, 87, 322]),
     // ["binary", "gif", "image"]
     "gif" => TagSet::new(&[21, 89, 118]),
     // ["gleam", "text"]
-    "gleam" => TagSet::new(&[95, 262]),
+    "gleam" => TagSet::new(&[95, 263]),
     // ["go", "text"]
-    "go" => TagSet::new(&[96, 262]),
+    "go" => TagSet::new(&[96, 263]),
     // ["gotmpl", "text"]
-    "gotmpl" => TagSet::new(&[99, 262]),
+    "gotmpl" => TagSet::new(&[99, 263]),
     // ["gpx", "text", "xml"]
-    "gpx" => TagSet::new(&[100, 262, 310]),
+    "gpx" => TagSet::new(&[100, 263, 311]),
     // ["groovy", "text"]
-    "gradle" => TagSet::new(&[102, 262]),
+    "gradle" => TagSet::new(&[102, 263]),
     // ["graphql", "text"]
-    "graphql" => TagSet::new(&[101, 262]),
+    "graphql" => TagSet::new(&[101, 263]),
     // ["groovy", "text"]
-    "groovy" => TagSet::new(&[102, 262]),
+    "groovy" => TagSet::new(&[102, 263]),
     // ["gyb", "text"]
-    "gyb" => TagSet::new(&[103, 262]),
+    "gyb" => TagSet::new(&[103, 263]),
     // ["gyp", "python", "text"]
-    "gyp" => TagSet::new(&[104, 219, 262]),
+    "gyp" => TagSet::new(&[104, 220, 263]),
     // ["gyp", "python", "text"]
-    "gypi" => TagSet::new(&[104, 219, 262]),
+    "gypi" => TagSet::new(&[104, 220, 263]),
     // ["binary", "gzip"]
     "gz" => TagSet::new(&[21, 105]),
     // ["c", "c++", "header", "text"]
-    "h" => TagSet::new(&[28, 31, 109, 262]),
+    "h" => TagSet::new(&[28, 31, 109, 263]),
     // ["handlebars", "text"]
-    "hbs" => TagSet::new(&[106, 262]),
+    "hbs" => TagSet::new(&[106, 263]),
     // ["hcl", "text"]
-    "hcl" => TagSet::new(&[108, 262]),
+    "hcl" => TagSet::new(&[108, 263]),
     // ["c++", "header", "text"]
-    "hh" => TagSet::new(&[31, 109, 262]),
+    "hh" => TagSet::new(&[31, 109, 263]),
     // ["hlsl", "text"]
-    "hlsl" => TagSet::new(&[111, 262]),
+    "hlsl" => TagSet::new(&[111, 263]),
     // ["hlsl", "text"]
-    "hlsli" => TagSet::new(&[111, 262]),
+    "hlsli" => TagSet::new(&[111, 263]),
     // ["c++", "header", "text"]
-    "hpp" => TagSet::new(&[31, 109, 262]),
+    "hpp" => TagSet::new(&[31, 109, 263]),
     // ["erlang", "text"]
-    "hrl" => TagSet::new(&[73, 262]),
+    "hrl" => TagSet::new(&[73, 263]),
     // ["haskell", "text"]
-    "hs" => TagSet::new(&[107, 262]),
+    "hs" => TagSet::new(&[107, 263]),
     // ["html", "text"]
-    "htm" => TagSet::new(&[112, 262]),
+    "htm" => TagSet::new(&[112, 263]),
     // ["html", "text"]
-    "html" => TagSet::new(&[112, 262]),
+    "html" => TagSet::new(&[112, 263]),
     // ["c++", "header", "text"]
-    "hxx" => TagSet::new(&[31, 109, 262]),
+    "hxx" => TagSet::new(&[31, 109, 263]),
     // ["binary", "icns"]
     "icns" => TagSet::new(&[21, 114]),
     // ["binary", "icon"]
     "ico" => TagSet::new(&[21, 115]),
     // ["icalendar", "text"]
-    "ics" => TagSet::new(&[113, 262]),
+    "ics" => TagSet::new(&[113, 263]),
     // ["idl", "text"]
-    "idl" => TagSet::new(&[116, 262]),
+    "idl" => TagSet::new(&[116, 263]),
     // ["idris", "text"]
-    "idr" => TagSet::new(&[117, 262]),
+    "idr" => TagSet::new(&[117, 263]),
     // ["inc", "text"]
-    "inc" => TagSet::new(&[119, 262]),
+    "inc" => TagSet::new(&[119, 263]),
     // ["ini", "text"]
-    "ini" => TagSet::new(&[120, 262]),
+    "ini" => TagSet::new(&[120, 263]),
     // ["c++", "inl", "text"]
-    "inl" => TagSet::new(&[31, 121, 262]),
+    "inl" => TagSet::new(&[31, 121, 263]),
     // ["c++", "ino", "text"]
-    "ino" => TagSet::new(&[31, 122, 262]),
+    "ino" => TagSet::new(&[31, 122, 263]),
     // ["inx", "text", "xml"]
-    "inx" => TagSet::new(&[123, 262, 310]),
+    "inx" => TagSet::new(&[123, 263, 311]),
     // ["c++", "text"]
-    "ipp" => TagSet::new(&[31, 262]),
+    "ipp" => TagSet::new(&[31, 263]),
     // ["ipxe", "text"]
-    "ipxe" => TagSet::new(&[124, 262]),
+    "ipxe" => TagSet::new(&[124, 263]),
     // ["json", "jupyter", "text"]
-    "ipynb" => TagSet::new(&[136, 143, 262]),
+    "ipynb" => TagSet::new(&[136, 143, 263]),
     // ["c++", "text"]
-    "ixx" => TagSet::new(&[31, 262]),
+    "ixx" => TagSet::new(&[31, 263]),
     // ["jinja", "text"]
-    "j2" => TagSet::new(&[133, 262]),
+    "j2" => TagSet::new(&[133, 263]),
     // ["jade", "text"]
-    "jade" => TagSet::new(&[126, 262]),
+    "jade" => TagSet::new(&[126, 263]),
     // ["binary", "jar", "zip"]
-    "jar" => TagSet::new(&[21, 127, 321]),
+    "jar" => TagSet::new(&[21, 127, 322]),
     // ["java", "text"]
-    "java" => TagSet::new(&[128, 262]),
+    "java" => TagSet::new(&[128, 263]),
     // ["jbuilder", "ruby", "text"]
-    "jbuilder" => TagSet::new(&[131, 230, 262]),
+    "jbuilder" => TagSet::new(&[131, 231, 263]),
     // ["groovy", "jenkins", "text"]
-    "jenkins" => TagSet::new(&[102, 132, 262]),
+    "jenkins" => TagSet::new(&[102, 132, 263]),
     // ["groovy", "jenkins", "text"]
-    "jenkinsfile" => TagSet::new(&[102, 132, 262]),
+    "jenkinsfile" => TagSet::new(&[102, 132, 263]),
     // ["jinja", "text"]
-    "jinja" => TagSet::new(&[133, 262]),
+    "jinja" => TagSet::new(&[133, 263]),
     // ["jinja", "text"]
-    "jinja2" => TagSet::new(&[133, 262]),
+    "jinja2" => TagSet::new(&[133, 263]),
     // ["julia", "text"]
-    "jl" => TagSet::new(&[142, 262]),
+    "jl" => TagSet::new(&[142, 263]),
     // ["binary", "image", "jpeg"]
     "jpeg" => TagSet::new(&[21, 118, 134]),
     // ["binary", "image", "jpeg"]
     "jpg" => TagSet::new(&[21, 118, 134]),
     // ["javascript", "text"]
-    "js" => TagSet::new(&[130, 262]),
+    "js" => TagSet::new(&[130, 263]),
     // ["json", "text"]
-    "json" => TagSet::new(&[136, 262]),
+    "json" => TagSet::new(&[136, 263]),
     // ["json5", "text"]
-    "json5" => TagSet::new(&[137, 262]),
+    "json5" => TagSet::new(&[137, 263]),
     // ["jsonc", "text"]
-    "jsonc" => TagSet::new(&[138, 262]),
+    "jsonc" => TagSet::new(&[138, 263]),
     // ["json", "jsonld", "text"]
-    "jsonld" => TagSet::new(&[136, 139, 262]),
+    "jsonld" => TagSet::new(&[136, 139, 263]),
     // ["jsonnet", "text"]
-    "jsonnet" => TagSet::new(&[140, 262]),
+    "jsonnet" => TagSet::new(&[140, 263]),
     // ["jsx", "text"]
-    "jsx" => TagSet::new(&[141, 262]),
+    "jsx" => TagSet::new(&[141, 263]),
+    // ["just", "text"]
+    "just" => TagSet::new(&[144, 263]),
     // ["pem", "text"]
-    "key" => TagSet::new(&[191, 262]),
+    "key" => TagSet::new(&[192, 263]),
     // ["kml", "text", "xml"]
-    "kml" => TagSet::new(&[144, 262, 310]),
+    "kml" => TagSet::new(&[145, 263, 311]),
     // ["kotlin", "text"]
-    "kt" => TagSet::new(&[145, 262]),
+    "kt" => TagSet::new(&[146, 263]),
     // ["kotlin", "text"]
-    "kts" => TagSet::new(&[145, 262]),
+    "kts" => TagSet::new(&[146, 263]),
     // ["lean", "text"]
-    "lean" => TagSet::new(&[149, 262]),
+    "lean" => TagSet::new(&[150, 263]),
     // ["ini", "lektorproject", "text"]
-    "lektorproject" => TagSet::new(&[120, 151, 262]),
+    "lektorproject" => TagSet::new(&[120, 152, 263]),
     // ["less", "text"]
-    "less" => TagSet::new(&[152, 262]),
+    "less" => TagSet::new(&[153, 263]),
     // ["lazarus", "lazarus-form", "text"]
-    "lfm" => TagSet::new(&[147, 148, 262]),
+    "lfm" => TagSet::new(&[148, 149, 263]),
     // ["literate-haskell", "text"]
-    "lhs" => TagSet::new(&[154, 262]),
+    "lhs" => TagSet::new(&[155, 263]),
     // ["jsonnet", "text"]
-    "libsonnet" => TagSet::new(&[140, 262]),
+    "libsonnet" => TagSet::new(&[140, 263]),
     // ["idris", "text"]
-    "lidr" => TagSet::new(&[117, 262]),
+    "lidr" => TagSet::new(&[117, 263]),
     // ["liquid", "text"]
-    "liquid" => TagSet::new(&[153, 262]),
+    "liquid" => TagSet::new(&[154, 263]),
     // ["lazarus", "text", "xml"]
-    "lpi" => TagSet::new(&[147, 262, 310]),
+    "lpi" => TagSet::new(&[148, 263, 311]),
     // ["lazarus", "pascal", "text"]
-    "lpr" => TagSet::new(&[147, 188, 262]),
+    "lpr" => TagSet::new(&[148, 189, 263]),
     // ["lektor", "text"]
-    "lr" => TagSet::new(&[150, 262]),
+    "lr" => TagSet::new(&[151, 263]),
     // ["lua", "text"]
-    "lua" => TagSet::new(&[155, 262]),
+    "lua" => TagSet::new(&[156, 263]),
     // ["luau", "text"]
-    "luau" => TagSet::new(&[156, 262]),
+    "luau" => TagSet::new(&[157, 263]),
     // ["objective-c", "text"]
-    "m" => TagSet::new(&[183, 262]),
+    "m" => TagSet::new(&[184, 263]),
     // ["m4", "text"]
-    "m4" => TagSet::new(&[157, 262]),
+    "m4" => TagSet::new(&[158, 263]),
     // ["magik", "text"]
-    "magik" => TagSet::new(&[158, 262]),
+    "magik" => TagSet::new(&[159, 263]),
     // ["makefile", "text"]
-    "make" => TagSet::new(&[160, 262]),
+    "make" => TagSet::new(&[161, 263]),
     // ["manifest", "text"]
-    "manifest" => TagSet::new(&[161, 262]),
+    "manifest" => TagSet::new(&[162, 263]),
     // ["map", "text"]
-    "map" => TagSet::new(&[162, 262]),
+    "map" => TagSet::new(&[163, 263]),
     // ["markdown", "text"]
-    "markdown" => TagSet::new(&[163, 262]),
+    "markdown" => TagSet::new(&[164, 263]),
     // ["markdown", "text"]
-    "md" => TagSet::new(&[163, 262]),
+    "md" => TagSet::new(&[164, 263]),
     // ["mdx", "text"]
-    "mdx" => TagSet::new(&[164, 262]),
+    "mdx" => TagSet::new(&[165, 263]),
     // ["meson", "text"]
-    "meson" => TagSet::new(&[166, 262]),
+    "meson" => TagSet::new(&[167, 263]),
     // ["metal", "text"]
-    "metal" => TagSet::new(&[168, 262]),
+    "metal" => TagSet::new(&[169, 263]),
     // ["mib", "text"]
-    "mib" => TagSet::new(&[169, 262]),
+    "mib" => TagSet::new(&[170, 263]),
     // ["javascript", "text"]
-    "mjs" => TagSet::new(&[130, 262]),
+    "mjs" => TagSet::new(&[130, 263]),
     // ["makefile", "text"]
-    "mk" => TagSet::new(&[160, 262]),
+    "mk" => TagSet::new(&[161, 263]),
     // ["ocaml", "text"]
-    "ml" => TagSet::new(&[185, 262]),
+    "ml" => TagSet::new(&[186, 263]),
     // ["ocaml", "text"]
-    "mli" => TagSet::new(&[185, 262]),
+    "mli" => TagSet::new(&[186, 263]),
     // ["c++", "objective-c++", "text"]
-    "mm" => TagSet::new(&[31, 184, 262]),
+    "mm" => TagSet::new(&[31, 185, 263]),
     // ["modulemap", "text"]
-    "modulemap" => TagSet::new(&[170, 262]),
+    "modulemap" => TagSet::new(&[171, 263]),
     // ["musescore", "text", "xml"]
-    "mscx" => TagSet::new(&[172, 262, 310]),
+    "mscx" => TagSet::new(&[173, 263, 311]),
     // ["binary", "musescore", "zip"]
-    "mscz" => TagSet::new(&[21, 172, 321]),
+    "mscz" => TagSet::new(&[21, 173, 322]),
     // ["text", "ts"]
-    "mts" => TagSet::new(&[262, 268]),
+    "mts" => TagSet::new(&[263, 269]),
     // ["mustache", "text"]
-    "mustache" => TagSet::new(&[173, 262]),
+    "mustache" => TagSet::new(&[174, 263]),
     // ["myst", "text"]
-    "myst" => TagSet::new(&[174, 262]),
+    "myst" => TagSet::new(&[175, 263]),
     // ["ngdoc", "text"]
-    "ngdoc" => TagSet::new(&[175, 262]),
+    "ngdoc" => TagSet::new(&[176, 263]),
     // ["nim", "text"]
-    "nim" => TagSet::new(&[176, 262]),
+    "nim" => TagSet::new(&[177, 263]),
     // ["nimble", "text"]
-    "nimble" => TagSet::new(&[177, 262]),
+    "nimble" => TagSet::new(&[178, 263]),
     // ["nim", "text"]
-    "nims" => TagSet::new(&[176, 262]),
+    "nims" => TagSet::new(&[177, 263]),
     // ["nix", "text"]
-    "nix" => TagSet::new(&[178, 262]),
+    "nix" => TagSet::new(&[179, 263]),
     // ["nunjucks", "text"]
-    "njk" => TagSet::new(&[181, 262]),
+    "njk" => TagSet::new(&[182, 263]),
     // ["nushell", "text"]
-    "nu" => TagSet::new(&[182, 262]),
+    "nu" => TagSet::new(&[183, 263]),
     // ["binary", "otf"]
-    "otf" => TagSet::new(&[21, 186]),
+    "otf" => TagSet::new(&[21, 187]),
     // ["binary", "p12"]
-    "p12" => TagSet::new(&[21, 187]),
+    "p12" => TagSet::new(&[21, 188]),
     // ["pascal", "text"]
-    "pas" => TagSet::new(&[188, 262]),
+    "pas" => TagSet::new(&[189, 263]),
     // ["diff", "text"]
-    "patch" => TagSet::new(&[57, 262]),
+    "patch" => TagSet::new(&[57, 263]),
     // ["binary", "pdf"]
-    "pdf" => TagSet::new(&[21, 190]),
+    "pdf" => TagSet::new(&[21, 191]),
     // ["pem", "text"]
-    "pem" => TagSet::new(&[191, 262]),
+    "pem" => TagSet::new(&[192, 263]),
     // ["php", "text"]
-    "php" => TagSet::new(&[193, 262]),
+    "php" => TagSet::new(&[194, 263]),
     // ["php", "text"]
-    "php4" => TagSet::new(&[193, 262]),
+    "php4" => TagSet::new(&[194, 263]),
     // ["php", "text"]
-    "php5" => TagSet::new(&[193, 262]),
+    "php5" => TagSet::new(&[194, 263]),
     // ["php", "text"]
-    "phtml" => TagSet::new(&[193, 262]),
+    "phtml" => TagSet::new(&[194, 263]),
     // ["json", "piskel", "text"]
-    "piskel" => TagSet::new(&[136, 197, 262]),
+    "piskel" => TagSet::new(&[136, 198, 263]),
     // ["perl", "text"]
-    "pl" => TagSet::new(&[192, 262]),
+    "pl" => TagSet::new(&[193, 263]),
     // ["plantuml", "text"]
-    "plantuml" => TagSet::new(&[200, 262]),
+    "plantuml" => TagSet::new(&[201, 263]),
     // ["plist"]
-    "plist" => TagSet::new(&[201]),
+    "plist" => TagSet::new(&[202]),
     // ["perl", "text"]
-    "pm" => TagSet::new(&[192, 262]),
+    "pm" => TagSet::new(&[193, 263]),
     // ["binary", "image", "png"]
-    "png" => TagSet::new(&[21, 118, 202]),
+    "png" => TagSet::new(&[21, 118, 203]),
     // ["pofile", "text"]
-    "po" => TagSet::new(&[204, 262]),
+    "po" => TagSet::new(&[205, 263]),
     // ["pom", "text", "xml"]
-    "pom" => TagSet::new(&[205, 262, 310]),
+    "pom" => TagSet::new(&[206, 263, 311]),
     // ["puppet", "text"]
-    "pp" => TagSet::new(&[212, 262]),
+    "pp" => TagSet::new(&[213, 263]),
     // ["image", "ppm"]
-    "ppm" => TagSet::new(&[118, 207]),
+    "ppm" => TagSet::new(&[118, 208]),
     // ["prisma", "text"]
-    "prisma" => TagSet::new(&[209, 262]),
+    "prisma" => TagSet::new(&[210, 263]),
     // ["java-properties", "text"]
-    "properties" => TagSet::new(&[129, 262]),
+    "properties" => TagSet::new(&[129, 263]),
     // ["msbuild", "text", "xml"]
-    "props" => TagSet::new(&[171, 262, 310]),
+    "props" => TagSet::new(&[172, 263, 311]),
     // ["proto", "text"]
-    "proto" => TagSet::new(&[210, 262]),
+    "proto" => TagSet::new(&[211, 263]),
     // ["powershell", "text"]
-    "ps1" => TagSet::new(&[206, 262]),
+    "ps1" => TagSet::new(&[207, 263]),
     // ["powershell", "text"]
-    "psd1" => TagSet::new(&[206, 262]),
+    "psd1" => TagSet::new(&[207, 263]),
     // ["powershell", "text"]
-    "psm1" => TagSet::new(&[206, 262]),
+    "psm1" => TagSet::new(&[207, 263]),
     // ["pug", "text"]
-    "pug" => TagSet::new(&[211, 262]),
+    "pug" => TagSet::new(&[212, 263]),
     // ["plantuml", "text"]
-    "puml" => TagSet::new(&[200, 262]),
+    "puml" => TagSet::new(&[201, 263]),
     // ["purescript", "text"]
-    "purs" => TagSet::new(&[213, 262]),
+    "purs" => TagSet::new(&[214, 263]),
     // ["cython", "text"]
-    "pxd" => TagSet::new(&[52, 262]),
+    "pxd" => TagSet::new(&[52, 263]),
     // ["cython", "text"]
-    "pxi" => TagSet::new(&[52, 262]),
+    "pxi" => TagSet::new(&[52, 263]),
     // ["python", "text"]
-    "py" => TagSet::new(&[219, 262]),
+    "py" => TagSet::new(&[220, 263]),
     // ["pyi", "text"]
-    "pyi" => TagSet::new(&[214, 262]),
+    "pyi" => TagSet::new(&[215, 263]),
     // ["msbuild", "pyproj", "text", "xml"]
-    "pyproj" => TagSet::new(&[171, 217, 262, 310]),
+    "pyproj" => TagSet::new(&[172, 218, 263, 311]),
     // ["python", "text"]
-    "pyt" => TagSet::new(&[219, 262]),
+    "pyt" => TagSet::new(&[220, 263]),
     // ["python", "text"]
-    "pyw" => TagSet::new(&[219, 262]),
+    "pyw" => TagSet::new(&[220, 263]),
     // ["cython", "text"]
-    "pyx" => TagSet::new(&[52, 262]),
+    "pyx" => TagSet::new(&[52, 263]),
     // ["binary", "pyz"]
-    "pyz" => TagSet::new(&[21, 222]),
+    "pyz" => TagSet::new(&[21, 223]),
     // ["binary", "pyz"]
-    "pyzw" => TagSet::new(&[21, 222]),
+    "pyzw" => TagSet::new(&[21, 223]),
     // ["quarto", "text"]
-    "qmd" => TagSet::new(&[224, 262]),
+    "qmd" => TagSet::new(&[225, 263]),
     // ["qml", "text"]
-    "qml" => TagSet::new(&[223, 262]),
+    "qml" => TagSet::new(&[224, 263]),
     // ["r", "text"]
-    "r" => TagSet::new(&[225, 262]),
+    "r" => TagSet::new(&[226, 263]),
     // ["ruby", "text"]
-    "rake" => TagSet::new(&[230, 262]),
+    "rake" => TagSet::new(&[231, 263]),
     // ["ruby", "text"]
-    "rb" => TagSet::new(&[230, 262]),
+    "rb" => TagSet::new(&[231, 263]),
     // ["resx", "text", "xml"]
-    "resx" => TagSet::new(&[227, 262, 310]),
+    "resx" => TagSet::new(&[228, 263, 311]),
     // ["relax-ng", "text", "xml"]
-    "rng" => TagSet::new(&[226, 262, 310]),
+    "rng" => TagSet::new(&[227, 263, 311]),
     // ["robot", "text"]
-    "robot" => TagSet::new(&[228, 262]),
+    "robot" => TagSet::new(&[229, 263]),
     // ["rust", "text"]
-    "rs" => TagSet::new(&[231, 262]),
+    "rs" => TagSet::new(&[232, 263]),
     // ["rst", "text"]
-    "rst" => TagSet::new(&[229, 262]),
+    "rst" => TagSet::new(&[230, 263]),
     // ["asm", "text"]
-    "s" => TagSet::new(&[6, 262]),
+    "s" => TagSet::new(&[6, 263]),
     // ["sas", "text"]
-    "sas" => TagSet::new(&[234, 262]),
+    "sas" => TagSet::new(&[235, 263]),
     // ["sass", "text"]
-    "sass" => TagSet::new(&[235, 262]),
+    "sass" => TagSet::new(&[236, 263]),
     // ["sbt", "scala", "text"]
-    "sbt" => TagSet::new(&[236, 237, 262]),
+    "sbt" => TagSet::new(&[237, 238, 263]),
     // ["scala", "text"]
-    "sc" => TagSet::new(&[237, 262]),
+    "sc" => TagSet::new(&[238, 263]),
     // ["scala", "text"]
-    "scala" => TagSet::new(&[237, 262]),
+    "scala" => TagSet::new(&[238, 263]),
     // ["scheme", "text"]
-    "scm" => TagSet::new(&[238, 262]),
+    "scm" => TagSet::new(&[239, 263]),
     // ["scss", "text"]
-    "scss" => TagSet::new(&[240, 262]),
+    "scss" => TagSet::new(&[241, 263]),
     // ["shell", "text"]
-    "sh" => TagSet::new(&[242, 262]),
+    "sh" => TagSet::new(&[243, 263]),
     // ["sln", "text"]
-    "sln" => TagSet::new(&[243, 262]),
+    "sln" => TagSet::new(&[244, 263]),
     // ["msbuild", "slnx", "text", "xml"]
-    "slnx" => TagSet::new(&[171, 244, 262, 310]),
+    "slnx" => TagSet::new(&[172, 245, 263, 311]),
     // ["salt", "text"]
-    "sls" => TagSet::new(&[232, 262]),
+    "sls" => TagSet::new(&[233, 263]),
     // ["binary"]
     "so" => TagSet::new(&[21]),
     // ["solidity", "text"]
-    "sol" => TagSet::new(&[246, 262]),
+    "sol" => TagSet::new(&[247, 263]),
     // ["spec", "text"]
-    "spec" => TagSet::new(&[247, 262]),
+    "spec" => TagSet::new(&[248, 263]),
     // ["sql", "text"]
-    "sql" => TagSet::new(&[248, 262]),
+    "sql" => TagSet::new(&[249, 263]),
     // ["scheme", "text"]
-    "ss" => TagSet::new(&[238, 262]),
+    "ss" => TagSet::new(&[239, 263]),
     // ["tex", "text"]
-    "sty" => TagSet::new(&[261, 262]),
+    "sty" => TagSet::new(&[262, 263]),
     // ["stylus", "text"]
-    "styl" => TagSet::new(&[249, 262]),
+    "styl" => TagSet::new(&[250, 263]),
     // ["system-verilog", "text"]
-    "sv" => TagSet::new(&[256, 262]),
+    "sv" => TagSet::new(&[257, 263]),
     // ["svelte", "text"]
-    "svelte" => TagSet::new(&[250, 262]),
+    "svelte" => TagSet::new(&[251, 263]),
     // ["image", "svg", "text", "xml"]
-    "svg" => TagSet::new(&[118, 251, 262, 310]),
+    "svg" => TagSet::new(&[118, 252, 263, 311]),
     // ["system-verilog", "text"]
-    "svh" => TagSet::new(&[256, 262]),
+    "svh" => TagSet::new(&[257, 263]),
     // ["binary", "swf"]
-    "swf" => TagSet::new(&[21, 252]),
+    "swf" => TagSet::new(&[21, 253]),
     // ["swift", "text"]
-    "swift" => TagSet::new(&[253, 262]),
+    "swift" => TagSet::new(&[254, 263]),
     // ["swiftdeps", "text"]
-    "swiftdeps" => TagSet::new(&[254, 262]),
+    "swiftdeps" => TagSet::new(&[255, 263]),
     // ["python", "text", "twisted"]
-    "tac" => TagSet::new(&[219, 262, 273]),
+    "tac" => TagSet::new(&[220, 263, 274]),
     // ["binary", "tar"]
-    "tar" => TagSet::new(&[21, 257]),
+    "tar" => TagSet::new(&[21, 258]),
     // ["msbuild", "text", "xml"]
-    "targets" => TagSet::new(&[171, 262, 310]),
+    "targets" => TagSet::new(&[172, 263, 311]),
     // ["templ", "text"]
-    "templ" => TagSet::new(&[259, 262]),
+    "templ" => TagSet::new(&[260, 263]),
     // ["tex", "text"]
-    "tex" => TagSet::new(&[261, 262]),
+    "tex" => TagSet::new(&[262, 263]),
     // ["text", "textproto"]
-    "textproto" => TagSet::new(&[262, 263]),
+    "textproto" => TagSet::new(&[263, 264]),
     // ["terraform", "text"]
-    "tf" => TagSet::new(&[260, 262]),
+    "tf" => TagSet::new(&[261, 263]),
     // ["terraform", "text"]
-    "tfvars" => TagSet::new(&[260, 262]),
+    "tfvars" => TagSet::new(&[261, 263]),
     // ["binary", "gzip"]
     "tgz" => TagSet::new(&[21, 105]),
     // ["text", "thrift"]
-    "thrift" => TagSet::new(&[262, 264]),
+    "thrift" => TagSet::new(&[263, 265]),
     // ["binary", "image", "tiff"]
-    "tif" => TagSet::new(&[21, 118, 265]),
+    "tif" => TagSet::new(&[21, 118, 266]),
     // ["binary", "image", "tiff"]
-    "tiff" => TagSet::new(&[21, 118, 265]),
+    "tiff" => TagSet::new(&[21, 118, 266]),
     // ["text", "toml"]
-    "toml" => TagSet::new(&[262, 267]),
+    "toml" => TagSet::new(&[263, 268]),
     // ["c++", "text"]
-    "tpp" => TagSet::new(&[31, 262]),
+    "tpp" => TagSet::new(&[31, 263]),
     // ["text", "ts"]
-    "ts" => TagSet::new(&[262, 268]),
+    "ts" => TagSet::new(&[263, 269]),
     // ["text", "tsv"]
-    "tsv" => TagSet::new(&[262, 269]),
+    "tsv" => TagSet::new(&[263, 270]),
     // ["text", "tsx"]
-    "tsx" => TagSet::new(&[262, 270]),
+    "tsx" => TagSet::new(&[263, 271]),
     // ["binary", "ttf"]
-    "ttf" => TagSet::new(&[21, 271]),
+    "ttf" => TagSet::new(&[21, 272]),
     // ["text", "twig"]
-    "twig" => TagSet::new(&[262, 272]),
+    "twig" => TagSet::new(&[263, 273]),
     // ["ini", "text", "txsprofile"]
-    "txsprofile" => TagSet::new(&[120, 262, 274]),
+    "txsprofile" => TagSet::new(&[120, 263, 275]),
     // ["plain-text", "text"]
-    "txt" => TagSet::new(&[199, 262]),
+    "txt" => TagSet::new(&[200, 263]),
     // ["text", "textproto"]
-    "txtpb" => TagSet::new(&[262, 263]),
+    "txtpb" => TagSet::new(&[263, 264]),
     // ["text", "urdf", "xml"]
-    "urdf" => TagSet::new(&[262, 275, 310]),
+    "urdf" => TagSet::new(&[263, 276, 311]),
     // ["text", "verilog"]
-    "v" => TagSet::new(&[262, 282]),
+    "v" => TagSet::new(&[263, 283]),
     // ["text", "vala"]
-    "vala" => TagSet::new(&[262, 277]),
+    "vala" => TagSet::new(&[263, 278]),
     // ["text", "vb"]
-    "vb" => TagSet::new(&[262, 278]),
+    "vb" => TagSet::new(&[263, 279]),
     // ["msbuild", "text", "vbproj", "xml"]
-    "vbproj" => TagSet::new(&[171, 262, 279, 310]),
+    "vbproj" => TagSet::new(&[172, 263, 280, 311]),
     // ["msbuild", "text", "vcxproj", "xml"]
-    "vcxproj" => TagSet::new(&[171, 262, 280, 310]),
+    "vcxproj" => TagSet::new(&[172, 263, 281, 311]),
     // ["text", "vdx"]
-    "vdx" => TagSet::new(&[262, 281]),
+    "vdx" => TagSet::new(&[263, 282]),
     // ["text", "verilog"]
-    "vh" => TagSet::new(&[262, 282]),
+    "vh" => TagSet::new(&[263, 283]),
     // ["text", "vhdl"]
-    "vhd" => TagSet::new(&[262, 283]),
+    "vhd" => TagSet::new(&[263, 284]),
     // ["text", "vim"]
-    "vim" => TagSet::new(&[262, 284]),
+    "vim" => TagSet::new(&[263, 285]),
     // ["text", "vtl"]
-    "vtl" => TagSet::new(&[262, 285]),
+    "vtl" => TagSet::new(&[263, 286]),
     // ["text", "vue"]
-    "vue" => TagSet::new(&[262, 286]),
+    "vue" => TagSet::new(&[263, 287]),
     // ["binary", "jar", "zip"]
-    "war" => TagSet::new(&[21, 127, 321]),
+    "war" => TagSet::new(&[21, 127, 322]),
     // ["audio", "binary", "wav"]
-    "wav" => TagSet::new(&[9, 21, 287]),
+    "wav" => TagSet::new(&[9, 21, 288]),
     // ["binary", "image", "webp"]
-    "webp" => TagSet::new(&[21, 118, 288]),
+    "webp" => TagSet::new(&[21, 118, 289]),
     // ["binary", "wheel", "zip"]
-    "whl" => TagSet::new(&[21, 289, 321]),
+    "whl" => TagSet::new(&[21, 290, 322]),
     // ["text", "wixproj", "xml"]
-    "wixproj" => TagSet::new(&[262, 290, 310]),
+    "wixproj" => TagSet::new(&[263, 291, 311]),
     // ["text", "wkt"]
-    "wkt" => TagSet::new(&[262, 291]),
+    "wkt" => TagSet::new(&[263, 292]),
     // ["binary", "woff"]
-    "woff" => TagSet::new(&[21, 292]),
+    "woff" => TagSet::new(&[21, 293]),
     // ["binary", "woff2"]
-    "woff2" => TagSet::new(&[21, 293]),
+    "woff2" => TagSet::new(&[21, 294]),
     // ["text", "wsdl", "xml"]
-    "wsdl" => TagSet::new(&[262, 294, 310]),
+    "wsdl" => TagSet::new(&[263, 295, 311]),
     // ["python", "text", "wsgi"]
-    "wsgi" => TagSet::new(&[219, 262, 295]),
+    "wsgi" => TagSet::new(&[220, 263, 296]),
     // ["text", "wxi", "xml"]
-    "wxi" => TagSet::new(&[262, 296, 310]),
+    "wxi" => TagSet::new(&[263, 297, 311]),
     // ["text", "wxl", "xml"]
-    "wxl" => TagSet::new(&[262, 297, 310]),
+    "wxl" => TagSet::new(&[263, 298, 311]),
     // ["text", "wxs", "xml"]
-    "wxs" => TagSet::new(&[262, 298, 310]),
+    "wxs" => TagSet::new(&[263, 299, 311]),
     // ["text", "urdf", "xacro", "xml"]
-    "xacro" => TagSet::new(&[262, 275, 299, 310]),
+    "xacro" => TagSet::new(&[263, 276, 300, 311]),
     // ["text", "xaml", "xml"]
-    "xaml" => TagSet::new(&[262, 300, 310]),
+    "xaml" => TagSet::new(&[263, 301, 311]),
     // ["text", "xcconfig", "xcodebuild"]
-    "xcconfig" => TagSet::new(&[262, 301, 302]),
+    "xcconfig" => TagSet::new(&[263, 302, 303]),
     // ["plist", "xcodebuild", "xcprivacy"]
-    "xcprivacy" => TagSet::new(&[201, 302, 303]),
+    "xcprivacy" => TagSet::new(&[202, 303, 304]),
     // ["text", "xcodebuild", "xcscheme", "xml"]
-    "xcscheme" => TagSet::new(&[262, 302, 304, 310]),
+    "xcscheme" => TagSet::new(&[263, 303, 305, 311]),
     // ["plist", "xcodebuild", "xcsettings"]
-    "xcsettings" => TagSet::new(&[201, 302, 305]),
+    "xcsettings" => TagSet::new(&[202, 303, 306]),
     // ["json", "text", "xcodebuild", "xctestplan"]
-    "xctestplan" => TagSet::new(&[136, 262, 302, 306]),
+    "xctestplan" => TagSet::new(&[136, 263, 303, 307]),
     // ["text", "xcodebuild", "xcworkspacedata", "xml"]
-    "xcworkspacedata" => TagSet::new(&[262, 302, 307, 310]),
+    "xcworkspacedata" => TagSet::new(&[263, 303, 308, 311]),
     // ["html", "text", "xhtml", "xml"]
-    "xhtml" => TagSet::new(&[112, 262, 308, 310]),
+    "xhtml" => TagSet::new(&[112, 263, 309, 311]),
     // ["text", "xliff", "xml"]
-    "xlf" => TagSet::new(&[262, 309, 310]),
+    "xlf" => TagSet::new(&[263, 310, 311]),
     // ["text", "xliff", "xml"]
-    "xliff" => TagSet::new(&[262, 309, 310]),
+    "xliff" => TagSet::new(&[263, 310, 311]),
     // ["text", "xml"]
-    "xml" => TagSet::new(&[262, 310]),
+    "xml" => TagSet::new(&[263, 311]),
     // ["text", "xquery"]
-    "xq" => TagSet::new(&[262, 311]),
+    "xq" => TagSet::new(&[263, 312]),
     // ["text", "xquery"]
-    "xql" => TagSet::new(&[262, 311]),
+    "xql" => TagSet::new(&[263, 312]),
     // ["text", "xquery"]
-    "xqm" => TagSet::new(&[262, 311]),
+    "xqm" => TagSet::new(&[263, 312]),
     // ["text", "xquery"]
-    "xqu" => TagSet::new(&[262, 311]),
+    "xqu" => TagSet::new(&[263, 312]),
     // ["text", "xquery"]
-    "xquery" => TagSet::new(&[262, 311]),
+    "xquery" => TagSet::new(&[263, 312]),
     // ["text", "xquery"]
-    "xqy" => TagSet::new(&[262, 311]),
+    "xqy" => TagSet::new(&[263, 312]),
     // ["text", "xml", "xsd"]
-    "xsd" => TagSet::new(&[262, 310, 312]),
+    "xsd" => TagSet::new(&[263, 311, 313]),
     // ["text", "xml", "xsl"]
-    "xsl" => TagSet::new(&[262, 310, 313]),
+    "xsl" => TagSet::new(&[263, 311, 314]),
     // ["text", "xml", "xsl"]
-    "xslt" => TagSet::new(&[262, 310, 313]),
+    "xslt" => TagSet::new(&[263, 311, 314]),
     // ["text", "yaml"]
-    "yaml" => TagSet::new(&[262, 314]),
+    "yaml" => TagSet::new(&[263, 315]),
     // ["text", "yaml", "yamlld"]
-    "yamlld" => TagSet::new(&[262, 314, 315]),
+    "yamlld" => TagSet::new(&[263, 315, 316]),
     // ["text", "yang"]
-    "yang" => TagSet::new(&[262, 317]),
+    "yang" => TagSet::new(&[263, 318]),
     // ["text", "xml", "yin"]
-    "yin" => TagSet::new(&[262, 310, 318]),
+    "yin" => TagSet::new(&[263, 311, 319]),
     // ["text", "yaml"]
-    "yml" => TagSet::new(&[262, 314]),
+    "yml" => TagSet::new(&[263, 315]),
     // ["text", "xml", "zcml"]
-    "zcml" => TagSet::new(&[262, 310, 319]),
+    "zcml" => TagSet::new(&[263, 311, 320]),
     // ["text", "zig"]
-    "zig" => TagSet::new(&[262, 320]),
+    "zig" => TagSet::new(&[263, 321]),
     // ["binary", "zip"]
-    "zip" => TagSet::new(&[21, 321]),
+    "zip" => TagSet::new(&[21, 322]),
     // ["text", "zpt"]
-    "zpt" => TagSet::new(&[262, 322]),
+    "zpt" => TagSet::new(&[263, 323]),
     // ["shell", "text", "zsh"]
-    "zsh" => TagSet::new(&[242, 262, 323]),
+    "zsh" => TagSet::new(&[243, 263, 324]),
 };
+
+pub const CASE_INSENSITIVE_NAMES: &[(&str, TagSet)] = &[
+    (".justfile", TagSet::new(&[144, 263])),
+    ("justfile", TagSet::new(&[144, 263])),
+];
 
 pub const NAMES: phf::Map<&str, TagSet> = phf::phf_map! {
     // ["text", "yaml"]
-    ".ansible-lint" => TagSet::new(&[262, 314]),
+    ".ansible-lint" => TagSet::new(&[263, 315]),
     // ["babelrc", "json", "text"]
-    ".babelrc" => TagSet::new(&[13, 136, 262]),
+    ".babelrc" => TagSet::new(&[13, 136, 263]),
     // ["bash", "shell", "text"]
-    ".bash_aliases" => TagSet::new(&[14, 242, 262]),
+    ".bash_aliases" => TagSet::new(&[14, 243, 263]),
     // ["bash", "shell", "text"]
-    ".bash_profile" => TagSet::new(&[14, 242, 262]),
+    ".bash_profile" => TagSet::new(&[14, 243, 263]),
     // ["bash", "shell", "text"]
-    ".bashrc" => TagSet::new(&[14, 242, 262]),
+    ".bashrc" => TagSet::new(&[14, 243, 263]),
     // ["bazelrc", "text"]
-    ".bazelrc" => TagSet::new(&[18, 262]),
+    ".bazelrc" => TagSet::new(&[18, 263]),
     // ["bowerrc", "json", "text"]
-    ".bowerrc" => TagSet::new(&[24, 136, 262]),
+    ".bowerrc" => TagSet::new(&[24, 136, 263]),
     // ["browserslistrc", "text"]
-    ".browserslistrc" => TagSet::new(&[25, 262]),
+    ".browserslistrc" => TagSet::new(&[25, 263]),
     // ["text", "yaml"]
-    ".clang-format" => TagSet::new(&[262, 314]),
+    ".clang-format" => TagSet::new(&[263, 315]),
     // ["text", "yaml"]
-    ".clang-tidy" => TagSet::new(&[262, 314]),
+    ".clang-tidy" => TagSet::new(&[263, 315]),
     // ["codespellrc", "ini", "text"]
-    ".codespellrc" => TagSet::new(&[39, 120, 262]),
+    ".codespellrc" => TagSet::new(&[39, 120, 263]),
     // ["coveragerc", "ini", "text"]
-    ".coveragerc" => TagSet::new(&[41, 120, 262]),
+    ".coveragerc" => TagSet::new(&[41, 120, 263]),
     // ["csh", "shell", "text"]
-    ".cshrc" => TagSet::new(&[43, 242, 262]),
+    ".cshrc" => TagSet::new(&[43, 243, 263]),
     // ["csslintrc", "json", "text"]
-    ".csslintrc" => TagSet::new(&[47, 136, 262]),
+    ".csslintrc" => TagSet::new(&[47, 136, 263]),
     // ["dockerignore", "text"]
-    ".dockerignore" => TagSet::new(&[60, 262]),
+    ".dockerignore" => TagSet::new(&[60, 263]),
     // ["editorconfig", "text"]
-    ".editorconfig" => TagSet::new(&[63, 262]),
+    ".editorconfig" => TagSet::new(&[63, 263]),
     // ["bash", "shell", "text"]
-    ".envrc" => TagSet::new(&[14, 242, 262]),
+    ".envrc" => TagSet::new(&[14, 243, 263]),
     // ["flake8", "ini", "text"]
-    ".flake8" => TagSet::new(&[81, 120, 262]),
+    ".flake8" => TagSet::new(&[81, 120, 263]),
     // ["gitattributes", "text"]
-    ".gitattributes" => TagSet::new(&[90, 262]),
+    ".gitattributes" => TagSet::new(&[90, 263]),
     // ["gitconfig", "ini", "text"]
-    ".gitconfig" => TagSet::new(&[91, 120, 262]),
+    ".gitconfig" => TagSet::new(&[91, 120, 263]),
     // ["gitignore", "text"]
-    ".gitignore" => TagSet::new(&[92, 262]),
+    ".gitignore" => TagSet::new(&[92, 263]),
     // ["gitlint", "ini", "text"]
-    ".gitlint" => TagSet::new(&[93, 120, 262]),
+    ".gitlint" => TagSet::new(&[93, 120, 263]),
     // ["gitmodules", "text"]
-    ".gitmodules" => TagSet::new(&[94, 262]),
+    ".gitmodules" => TagSet::new(&[94, 263]),
     // ["hgrc", "ini", "text"]
-    ".hgrc" => TagSet::new(&[110, 120, 262]),
+    ".hgrc" => TagSet::new(&[110, 120, 263]),
     // ["ini", "isort", "text"]
-    ".isort.cfg" => TagSet::new(&[120, 125, 262]),
+    ".isort.cfg" => TagSet::new(&[120, 125, 263]),
     // ["jshintrc", "json", "text"]
-    ".jshintrc" => TagSet::new(&[135, 136, 262]),
+    ".jshintrc" => TagSet::new(&[135, 136, 263]),
     // ["mailmap", "text"]
-    ".mailmap" => TagSet::new(&[159, 262]),
+    ".mailmap" => TagSet::new(&[160, 263]),
     // ["json", "mention-bot", "text"]
-    ".mention-bot" => TagSet::new(&[136, 165, 262]),
+    ".mention-bot" => TagSet::new(&[136, 166, 263]),
     // ["npmignore", "text"]
-    ".npmignore" => TagSet::new(&[180, 262]),
+    ".npmignore" => TagSet::new(&[181, 263]),
     // ["pdbrc", "python", "text"]
-    ".pdbrc" => TagSet::new(&[189, 219, 262]),
+    ".pdbrc" => TagSet::new(&[190, 220, 263]),
     // ["gitignore", "prettierignore", "text"]
-    ".prettierignore" => TagSet::new(&[92, 208, 262]),
+    ".prettierignore" => TagSet::new(&[92, 209, 263]),
     // ["shell", "text"]
-    ".profile" => TagSet::new(&[242, 262]),
+    ".profile" => TagSet::new(&[243, 263]),
     // ["ini", "pypirc", "text"]
-    ".pypirc" => TagSet::new(&[120, 216, 262]),
+    ".pypirc" => TagSet::new(&[120, 217, 263]),
     // ["ini", "text"]
-    ".rstcheck.cfg" => TagSet::new(&[120, 262]),
+    ".rstcheck.cfg" => TagSet::new(&[120, 263]),
     // ["salt-lint", "text", "yaml"]
-    ".salt-lint" => TagSet::new(&[233, 262, 314]),
+    ".salt-lint" => TagSet::new(&[234, 263, 315]),
     // ["ini", "text"]
-    ".sqlfluff" => TagSet::new(&[120, 262]),
+    ".sqlfluff" => TagSet::new(&[120, 263]),
     // ["text", "yaml", "yamllint"]
-    ".yamllint" => TagSet::new(&[262, 314, 316]),
+    ".yamllint" => TagSet::new(&[263, 315, 317]),
     // ["shell", "text", "zsh"]
-    ".zlogin" => TagSet::new(&[242, 262, 323]),
+    ".zlogin" => TagSet::new(&[243, 263, 324]),
     // ["shell", "text", "zsh"]
-    ".zlogout" => TagSet::new(&[242, 262, 323]),
+    ".zlogout" => TagSet::new(&[243, 263, 324]),
     // ["shell", "text", "zsh"]
-    ".zprofile" => TagSet::new(&[242, 262, 323]),
+    ".zprofile" => TagSet::new(&[243, 263, 324]),
     // ["shell", "text", "zsh"]
-    ".zshenv" => TagSet::new(&[242, 262, 323]),
+    ".zshenv" => TagSet::new(&[243, 263, 324]),
     // ["shell", "text", "zsh"]
-    ".zshrc" => TagSet::new(&[242, 262, 323]),
+    ".zshrc" => TagSet::new(&[243, 263, 324]),
     // ["plain-text", "text"]
-    "AUTHORS" => TagSet::new(&[199, 262]),
+    "AUTHORS" => TagSet::new(&[200, 263]),
     // ["bazel", "text"]
-    "BUILD" => TagSet::new(&[17, 262]),
+    "BUILD" => TagSet::new(&[17, 263]),
     // ["ruby", "text"]
-    "Brewfile" => TagSet::new(&[230, 262]),
+    "Brewfile" => TagSet::new(&[231, 263]),
     // ["plain-text", "text"]
-    "CHANGELOG" => TagSet::new(&[199, 262]),
+    "CHANGELOG" => TagSet::new(&[200, 263]),
     // ["cmake", "text"]
-    "CMakeLists.txt" => TagSet::new(&[38, 262]),
+    "CMakeLists.txt" => TagSet::new(&[38, 263]),
     // ["plain-text", "text"]
-    "CONTRIBUTING" => TagSet::new(&[199, 262]),
+    "CONTRIBUTING" => TagSet::new(&[200, 263]),
     // ["plain-text", "text"]
-    "COPYING" => TagSet::new(&[199, 262]),
+    "COPYING" => TagSet::new(&[200, 263]),
     // ["cargo-lock", "text", "toml"]
-    "Cargo.lock" => TagSet::new(&[34, 262, 267]),
+    "Cargo.lock" => TagSet::new(&[34, 263, 268]),
     // ["cargo", "text", "toml"]
-    "Cargo.toml" => TagSet::new(&[33, 262, 267]),
+    "Cargo.toml" => TagSet::new(&[33, 263, 268]),
     // ["dockerfile", "text"]
-    "Containerfile" => TagSet::new(&[59, 262]),
+    "Containerfile" => TagSet::new(&[59, 263]),
     // ["dockerfile", "text"]
-    "Dockerfile" => TagSet::new(&[59, 262]),
+    "Dockerfile" => TagSet::new(&[59, 263]),
     // ["ruby", "text"]
-    "Fastfile" => TagSet::new(&[230, 262]),
+    "Fastfile" => TagSet::new(&[231, 263]),
     // ["makefile", "text"]
-    "GNUmakefile" => TagSet::new(&[160, 262]),
+    "GNUmakefile" => TagSet::new(&[161, 263]),
     // ["ruby", "text"]
-    "Gemfile" => TagSet::new(&[230, 262]),
+    "Gemfile" => TagSet::new(&[231, 263]),
     // ["gemfile-lock", "text"]
-    "Gemfile.lock" => TagSet::new(&[85, 262]),
+    "Gemfile.lock" => TagSet::new(&[85, 263]),
     // ["groovy", "jenkins", "text"]
-    "Jenkinsfile" => TagSet::new(&[102, 132, 262]),
+    "Jenkinsfile" => TagSet::new(&[102, 132, 263]),
     // ["plain-text", "text"]
-    "LICENSE" => TagSet::new(&[199, 262]),
+    "LICENSE" => TagSet::new(&[200, 263]),
     // ["plain-text", "text"]
-    "MAINTAINERS" => TagSet::new(&[199, 262]),
+    "MAINTAINERS" => TagSet::new(&[200, 263]),
     // ["makefile", "text"]
-    "Makefile" => TagSet::new(&[160, 262]),
+    "Makefile" => TagSet::new(&[161, 263]),
     // ["plain-text", "text"]
-    "NEWS" => TagSet::new(&[199, 262]),
+    "NEWS" => TagSet::new(&[200, 263]),
     // ["plain-text", "text"]
-    "NOTICE" => TagSet::new(&[199, 262]),
+    "NOTICE" => TagSet::new(&[200, 263]),
     // ["plain-text", "text"]
-    "PATENTS" => TagSet::new(&[199, 262]),
+    "PATENTS" => TagSet::new(&[200, 263]),
     // ["alpm", "bash", "pkgbuild", "shell", "text"]
-    "PKGBUILD" => TagSet::new(&[1, 14, 198, 242, 262]),
+    "PKGBUILD" => TagSet::new(&[1, 14, 199, 243, 263]),
     // ["text", "toml"]
-    "Pipfile" => TagSet::new(&[262, 267]),
+    "Pipfile" => TagSet::new(&[263, 268]),
     // ["json", "pipfile-lock", "text"]
-    "Pipfile.lock" => TagSet::new(&[136, 196, 262]),
+    "Pipfile.lock" => TagSet::new(&[136, 197, 263]),
     // ["plain-text", "text"]
-    "README" => TagSet::new(&[199, 262]),
+    "README" => TagSet::new(&[200, 263]),
     // ["ruby", "text"]
-    "Rakefile" => TagSet::new(&[230, 262]),
+    "Rakefile" => TagSet::new(&[231, 263]),
     // ["scons", "text"]
-    "SConscript" => TagSet::new(&[239, 262]),
+    "SConscript" => TagSet::new(&[240, 263]),
     // ["scons", "text"]
-    "SConstruct" => TagSet::new(&[239, 262]),
+    "SConstruct" => TagSet::new(&[240, 263]),
     // ["scons", "text"]
-    "SCsub" => TagSet::new(&[239, 262]),
+    "SCsub" => TagSet::new(&[240, 263]),
     // ["text", "tiltfile"]
-    "Tiltfile" => TagSet::new(&[262, 266]),
+    "Tiltfile" => TagSet::new(&[263, 267]),
     // ["ruby", "text"]
-    "Vagrantfile" => TagSet::new(&[230, 262]),
+    "Vagrantfile" => TagSet::new(&[231, 263]),
     // ["bazel", "text"]
-    "WORKSPACE" => TagSet::new(&[17, 262]),
+    "WORKSPACE" => TagSet::new(&[17, 263]),
     // ["bitbake", "text"]
-    "bblayers.conf" => TagSet::new(&[22, 262]),
+    "bblayers.conf" => TagSet::new(&[22, 263]),
     // ["bitbake", "text"]
-    "bitbake.conf" => TagSet::new(&[22, 262]),
+    "bitbake.conf" => TagSet::new(&[22, 263]),
     // ["ruby", "text"]
-    "config.ru" => TagSet::new(&[230, 262]),
+    "config.ru" => TagSet::new(&[231, 263]),
     // ["bazel", "text"]
-    "copy.bara.sky" => TagSet::new(&[17, 262]),
+    "copy.bara.sky" => TagSet::new(&[17, 263]),
     // ["bash", "shell", "text"]
-    "direnvrc" => TagSet::new(&[14, 242, 262]),
+    "direnvrc" => TagSet::new(&[14, 243, 263]),
     // ["go-mod", "text"]
-    "go.mod" => TagSet::new(&[97, 262]),
+    "go.mod" => TagSet::new(&[97, 263]),
     // ["go-sum", "text"]
-    "go.sum" => TagSet::new(&[98, 262]),
+    "go.sum" => TagSet::new(&[98, 263]),
     // ["makefile", "text"]
-    "makefile" => TagSet::new(&[160, 262]),
+    "makefile" => TagSet::new(&[161, 263]),
     // ["meson", "text"]
-    "meson.build" => TagSet::new(&[166, 262]),
+    "meson.build" => TagSet::new(&[167, 263]),
     // ["meson", "meson-options", "text"]
-    "meson.options" => TagSet::new(&[166, 167, 262]),
+    "meson.options" => TagSet::new(&[167, 168, 263]),
     // ["meson", "meson-options", "text"]
-    "meson_options.txt" => TagSet::new(&[166, 167, 262]),
+    "meson_options.txt" => TagSet::new(&[167, 168, 263]),
     // ["poetry-lock", "text", "toml"]
-    "poetry.lock" => TagSet::new(&[203, 262, 267]),
+    "poetry.lock" => TagSet::new(&[204, 263, 268]),
     // ["pom", "text", "xml"]
-    "pom.xml" => TagSet::new(&[205, 262, 310]),
+    "pom.xml" => TagSet::new(&[206, 263, 311]),
     // ["ini", "pylintrc", "text"]
-    "pylintrc" => TagSet::new(&[120, 215, 262]),
+    "pylintrc" => TagSet::new(&[120, 216, 263]),
     // ["pyproject", "text", "toml"]
-    "pyproject.toml" => TagSet::new(&[218, 262, 267]),
+    "pyproject.toml" => TagSet::new(&[219, 263, 268]),
     // ["erlang", "text"]
-    "rebar.config" => TagSet::new(&[73, 262]),
+    "rebar.config" => TagSet::new(&[73, 263]),
     // ["ini", "text"]
-    "setup.cfg" => TagSet::new(&[120, 262]),
+    "setup.cfg" => TagSet::new(&[120, 263]),
     // ["erlang", "text"]
-    "sys.config" => TagSet::new(&[73, 262]),
+    "sys.config" => TagSet::new(&[73, 263]),
     // ["erlang", "text"]
-    "sys.config.src" => TagSet::new(&[73, 262]),
+    "sys.config.src" => TagSet::new(&[73, 263]),
     // ["text", "toml", "uv-lock"]
-    "uv.lock" => TagSet::new(&[262, 267, 276]),
+    "uv.lock" => TagSet::new(&[263, 268, 277]),
     // ["python", "text"]
-    "wscript" => TagSet::new(&[219, 262]),
+    "wscript" => TagSet::new(&[220, 263]),
 };
