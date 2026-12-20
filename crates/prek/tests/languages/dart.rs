@@ -115,19 +115,17 @@ fn script_with_files() {
 
 #[test]
 fn with_pubspec_and_dependencies() {
-    let context = TestEnv::new()
-        .with_config(indoc::indoc! {r"
-        repos:
-          - repo: local
-            hooks:
-              - id: dart
-                name: dart
-                language: dart
-                entry: hello-world-dart
-                always_run: true
-                verbose: true
-                pass_filenames: false
-    "})
+    let context = TestEnv::new();
+    let config = context
+        .create_hook_repo(
+            "dart-hook",
+            indoc::indoc! {r"
+            - id: dart
+              name: dart
+              language: dart
+              entry: hello-world-dart
+        "},
+        )
         .with_file(
             "pubspec.yaml",
             indoc::indoc! {r"
@@ -154,7 +152,8 @@ fn with_pubspec_and_dependencies() {
             }
         "#},
         )
-        .init_git();
+        .build_hook_config("dart");
+    let context = context.with_config(config).init_git();
 
     cmd_snapshot!(context, context.run(), @r"
     success: true
@@ -171,7 +170,7 @@ fn with_pubspec_and_dependencies() {
 }
 
 #[test]
-fn with_pubspec() {
+fn local_script_ignores_project_pubspec() {
     let context = TestEnv::new()
         .with_config(indoc::indoc! {r"
         repos:
@@ -188,11 +187,12 @@ fn with_pubspec() {
         .with_file(
             "pubspec.yaml",
             indoc::indoc! {r"
-            name: test_package
-            description: A test package
-            version: 1.0.0
+            name: unrelated_project
             environment:
               sdk: '>=2.17.0 <4.0.0'
+            dependencies:
+              missing:
+                path: ../missing
         "},
         )
         .with_file(
@@ -226,20 +226,18 @@ fn with_pubspec() {
 
 #[test]
 fn with_pubspec_and_additional_dependencies() {
-    let context = TestEnv::new()
-        .with_config(indoc::indoc! {r#"
-        repos:
-          - repo: local
-            hooks:
-              - id: dart
-                name: dart
-                language: dart
-                entry: dart ./bin/hello.dart
-                additional_dependencies: ["path"]
-                always_run: true
-                verbose: true
-                pass_filenames: false
-    "#})
+    let context = TestEnv::new();
+    let config = context
+        .create_hook_repo(
+            "dart-hook",
+            indoc::indoc! {r"
+            - id: dart
+              name: dart
+              language: dart
+              entry: dart ./bin/hello.dart
+              additional_dependencies: [path]
+        "},
+        )
         .with_file(
             "pubspec.yaml",
             indoc::indoc! {r"
@@ -256,6 +254,11 @@ fn with_pubspec_and_additional_dependencies() {
             String greet(String subject) => 'Hello $subject!';
         "},
         )
+        .build_hook_config("dart");
+
+    // The script runs in the user's project with packages from the hook repository.
+    let context = context
+        .with_config(config)
         .with_file(
             "bin/hello.dart",
             indoc::indoc! {r"
@@ -373,19 +376,17 @@ fn additional_dependencies_with_version() {
 
 #[test]
 fn executable_alias() {
-    let context = TestEnv::new()
-        .with_config(indoc::indoc! {r"
-        repos:
-          - repo: local
-            hooks:
-              - id: dart
-                name: dart
-                language: dart
-                entry: cli
-                always_run: true
-                verbose: true
-                pass_filenames: false
-    "})
+    let context = TestEnv::new();
+    let config = context
+        .create_hook_repo(
+            "dart-hook",
+            indoc::indoc! {r"
+            - id: dart
+              name: dart
+              language: dart
+              entry: cli
+        "},
+        )
         .with_file(
             "pubspec.yaml",
             indoc::indoc! {r"
@@ -405,7 +406,8 @@ fn executable_alias() {
             }
         "},
         )
-        .init_git();
+        .build_hook_config("dart");
+    let context = context.with_config(config).init_git();
 
     cmd_snapshot!(context, context.run(), @r"
     success: true

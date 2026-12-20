@@ -246,9 +246,10 @@ executables:
 - `entry: dart run bin/hook.dart`
 - `entry: my-package-executable`
 
-If the hook repository contains `pubspec.yaml`, prek uses it to resolve package
-dependencies and declared executables. `additional_dependencies` are supported
-for both package hooks and standalone Dart scripts.
+For remote hooks, prek uses the hook repository's `pubspec.yaml` to resolve
+dependencies and compile declared executables. For `repo: local`, prek ignores
+the project's `pubspec.yaml` during installation. Use `additional_dependencies`
+to install packages for either kind of hook.
 
 #### `pubspec.yaml` executables
 
@@ -426,7 +427,10 @@ and `toolchain` directives in the hook repository's `go.mod`.
 
 ### haskell
 
-prek installs Haskell hooks via Cabal and runs the configured entry. Please ensure the repository contains a `.cabal` file or configured `additional_dependencies` for proper dependency management.
+prek uses Cabal to install executables from the remote hook repository's
+`.cabal` files and any `additional_dependencies`. For `repo: local`, list the
+packages to install in `additional_dependencies`. To run an executable from
+the current project, use `language: system` with `entry: cabal run <executable> --`.
 
 #### `language_version`
 
@@ -439,6 +443,10 @@ The hook `entry` should point at an executable installed by `cabal`.
 prek installs Julia hooks into an isolated environment using Julia's built-in package manager (`Pkg`).
 
 The hook repository can include a `Project.toml` (or `JuliaProject.toml`) and optionally a `Manifest.toml` (or `JuliaManifest.toml`). If these files are present, prek will use them to instantiate the environment. If no project file is found, an empty one is created to ensure the environment is correctly initialized.
+
+For `repo: local`, prek starts with an empty Julia project and installs only
+`additional_dependencies`. To use the current project's environment, use
+`language: system` with `entry: julia --project=. script.jl`.
 
 `additional_dependencies` supports Julia's Pkg REPL `add` syntax, including version specifiers such as `Runic@1.10.0`.
 

@@ -2,9 +2,11 @@ use prek_consts::env_vars::EnvVars;
 
 use crate::common::{TestEnv, cmd_snapshot};
 
+/// A local hook cannot use the current project's Cabal package as its executable.
 #[test]
-fn local_hook() {
+fn local_hook_requires_additional_dependencies() {
     let context = TestEnv::new()
+        .with_file("hello.cabal", "name: hello\nversion: 1.0.0\n")
         .with_config(indoc::indoc! {r"
         repos:
           - repo: local
@@ -14,9 +16,33 @@ fn local_hook() {
                 language: haskell
                 entry: hello
                 always_run: true
-                verbose: true
-                pass_filenames: false
     "})
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to install hook `hello`
+      caused by: Local Haskell hooks require `additional_dependencies`
+    ");
+}
+
+#[test]
+fn package_executable() {
+    let context = TestEnv::new();
+    let config = context
+        .create_hook_repo(
+            "haskell-hook",
+            indoc::indoc! {r"
+            - id: hello
+              name: hello
+              language: haskell
+              entry: hello
+        "},
+        )
         .with_file(
             "hello.cabal",
             indoc::indoc! {r"
@@ -39,7 +65,8 @@ fn local_hook() {
             main = putStrLn "Hello Haskell!"
         "#},
         )
-        .init_git();
+        .build_hook_config("hello");
+    let context = context.with_config(config).init_git();
 
     cmd_snapshot!(context, context.run().env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1"), @"
     success: true
@@ -71,19 +98,17 @@ fn local_hook() {
 
 #[test]
 fn library_and_executable_share_name() {
-    let context = TestEnv::new()
-        .with_config(indoc::indoc! {r"
-        repos:
-          - repo: local
-            hooks:
-              - id: hello
-                name: hello
-                language: haskell
-                entry: hello
-                always_run: true
-                verbose: true
-                pass_filenames: false
-    "})
+    let context = TestEnv::new();
+    let config = context
+        .create_hook_repo(
+            "haskell-hook",
+            indoc::indoc! {r"
+            - id: hello
+              name: hello
+              language: haskell
+              entry: hello
+        "},
+        )
         .with_file(
             "hello.cabal",
             indoc::indoc! {r"
@@ -121,7 +146,8 @@ fn library_and_executable_share_name() {
             main = putStrLn "Hello from exe"
         "#},
         )
-        .init_git();
+        .build_hook_config("hello");
+    let context = context.with_config(config).init_git();
 
     cmd_snapshot!(context, context.run().env(EnvVars::PREK_INTERNAL__SKIP_CABAL_UPDATE, "1"), @"
     success: true

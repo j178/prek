@@ -192,6 +192,21 @@ impl TestRepo {
         self.git().add(".").commit("Initial commit").tag("v1.0.0");
         self.path().to_string_lossy().replace('\\', "/")
     }
+
+    /// Commit the fixture and configure one verbose hook to run without filenames.
+    pub fn build_hook_config(self, id: &str) -> String {
+        let repo = self.build();
+        indoc::formatdoc! {r"
+            repos:
+              - repo: {repo}
+                rev: v1.0.0
+                hooks:
+                  - id: {id}
+                    always_run: true
+                    verbose: true
+                    pass_filenames: false
+        "}
+    }
 }
 
 pub struct TestEnv {

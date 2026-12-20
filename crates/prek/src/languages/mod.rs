@@ -54,8 +54,8 @@ trait LanguageBackend: Sync {
     /// Provisions the environment required by `hook` and returns the prepared hook.
     ///
     /// `install_cwd` is the cloned repository for remote hooks and an empty temporary directory
-    /// for local hooks. Installer arguments that depend on the process working directory should
-    /// resolve from it rather than the user's work tree.
+    /// for local hooks. Resolve project files and relative installer arguments from this
+    /// directory. Local hooks can share an environment across unrelated working trees.
     async fn install(
         &self,
         store: &Store,
