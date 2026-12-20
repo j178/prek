@@ -1,14 +1,18 @@
-//! Single-pass JSON, JSONC, and JSON5 validation over UTF-8 input.
+//! Single-pass JSON, JSONC, and JSON5 validation and strict JSON formatting.
 //!
 //! Numbers are checked lexically. Object keys are compared after unescaping,
 //! without applying Unicode normalization.
 
+mod format;
 mod json5;
 mod keys;
 mod string;
 
+use std::borrow::Cow;
+
 use thiserror::Error;
 
+pub use format::FormatOptions;
 use keys::{KeyBuffer, Keys};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,24 +84,62 @@ pub enum ErrorKind {
     InvalidUnicode,
     #[error("unterminated block comment")]
     UnterminatedComment,
+    #[error("formatting nesting limit exceeded")]
+    NestingLimit,
 }
 
 /// Check syntax in the selected dialect. Duplicate object names are allowed.
 /// Strings must represent Unicode scalar values, so unpaired surrogates fail.
 pub fn validate(input: &str, dialect: Dialect) -> Result<(), Error> {
-    Parser::new(input, dialect, DuplicateKeys::Allow).parse()
+    Parser::new(input, dialect, DuplicateKeys::Allow).parse(&mut ())
 }
 
 /// Validate a document in the selected dialect and reject duplicate keys
 /// within each object. Only JSON5 treats a UTF-8 BOM as whitespace.
 pub fn check(input: &str, dialect: Dialect) -> Result<(), Error> {
-    Parser::new(input, dialect, DuplicateKeys::Reject).parse()
+    Parser::new(input, dialect, DuplicateKeys::Reject).parse(&mut ())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DuplicateKeys {
     Allow,
     Reject,
+}
+
+// The parser owns the traversal stack, including the lifetime of each
+// object's layout state. A validator needs no state beyond duplicate checks.
+trait Visitor<'a> {
+    type Object: Copy;
+    const MAX_DEPTH: usize = usize::MAX;
+
+    fn begin_object(&mut self) -> Self::Object;
+
+    #[expect(
+        clippy::ptr_arg,
+        reason = "Sorting can retain a borrowed input key. A &str would lose its input lifetime."
+    )]
+    fn key(&mut self, _object: Self::Object, _key: &Cow<'a, str>) {}
+    fn end_member(&mut self, _object: Self::Object) {}
+    fn end_object(&mut self, _object: Self::Object) {}
+
+    fn begin_array(&mut self) {}
+    fn end_array(&mut self) {}
+    fn comma(&mut self) {}
+    fn literal(&mut self, _raw: &str) {}
+    fn exponent(&mut self, _base: &str, _digits: &str) {}
+    fn string(&mut self, _value: Cow<'a, str>) {}
+
+    // A layout mismatch can make the remaining text unnecessary. The parser
+    // must still validate the rest of the input, including duplicate keys.
+    fn active(&self) -> bool {
+        false
+    }
+}
+
+impl Visitor<'_> for () {
+    type Object = ();
+
+    fn begin_object(&mut self) {}
 }
 
 struct Parser<'a> {
@@ -108,9 +150,9 @@ struct Parser<'a> {
     keys: KeyBuffer<'a>,
 }
 
-enum Frame<'a> {
+enum Frame<'a, O> {
     Array,
-    Object(Keys<'a>),
+    Object { keys: Keys<'a>, layout: O },
 }
 
 impl<'a> Parser<'a> {
@@ -159,7 +201,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse(&mut self) -> Result<(), Error> {
+    fn parse<V: Visitor<'a>>(&mut self, visitor: &mut V) -> Result<(), Error> {
         let mut stack = Vec::new();
         self.whitespace()?;
         if self.peek().is_none() && matches!(self.dialect, Dialect::Jsonc { .. }) {
@@ -168,7 +210,7 @@ impl<'a> Parser<'a> {
 
         // Closing a container also completes one value in its parent.
         loop {
-            if let Some(frame) = self.value()? {
+            if let Some(frame) = self.value(stack.len(), visitor)? {
                 stack.push(frame);
                 continue;
             }
@@ -183,47 +225,69 @@ impl<'a> Parser<'a> {
                 };
                 let close = match frame {
                     Frame::Array => b']',
-                    Frame::Object(_) => b'}',
+                    Frame::Object { layout, .. } => {
+                        visitor.end_member(*layout);
+                        b'}'
+                    }
                 };
                 if self.next_member(close)? {
-                    if let Frame::Object(keys) = frame {
-                        self.key(keys)?;
+                    visitor.comma();
+                    if let Frame::Object { keys, layout } = frame {
+                        self.key(keys, *layout, visitor)?;
                     }
                     break;
                 }
-                if let Some(Frame::Object(keys)) = stack.pop() {
+                if let Some(Frame::Object { keys, layout }) = stack.pop() {
                     self.keys.close(keys);
+                    visitor.end_object(layout);
+                } else {
+                    visitor.end_array();
                 }
             }
         }
     }
 
     // A nonempty container leaves a frame waiting for its first child.
-    fn value(&mut self) -> Result<Option<Frame<'a>>, Error> {
+    fn value<V: Visitor<'a>>(
+        &mut self,
+        depth: usize,
+        visitor: &mut V,
+    ) -> Result<Option<Frame<'a, V::Object>>, Error> {
         match self.peek() {
+            Some(b'[' | b'{') if depth >= V::MAX_DEPTH => {
+                return Err(self.error(ErrorKind::NestingLimit, self.pos));
+            }
             Some(b'[') => {
                 self.pos += 1;
                 self.whitespace()?;
                 if !self.eat(b']') {
+                    visitor.begin_array();
                     return Ok(Some(Frame::Array));
                 }
+                visitor.literal("[]");
             }
             Some(b'{') => {
                 self.pos += 1;
                 self.whitespace()?;
                 if !self.eat(b'}') {
                     let mut keys = self.keys.open();
-                    self.key(&mut keys)?;
-                    return Ok(Some(Frame::Object(keys)));
+                    let layout = visitor.begin_object();
+                    self.key(&mut keys, layout, visitor)?;
+                    return Ok(Some(Frame::Object { keys, layout }));
                 }
+                visitor.literal("{}");
             }
             Some(b) if self.dialect.is_quote(b) => {
-                self.string(false)?;
+                if visitor.active() {
+                    visitor.string(self.string(true)?);
+                } else {
+                    self.string(false)?;
+                }
             }
-            Some(b) if self.dialect.is_number_start(b) => self.number()?,
-            Some(b't') => self.literal("true")?,
-            Some(b'f') => self.literal("false")?,
-            Some(b'n') => self.literal("null")?,
+            Some(b) if self.dialect.is_number_start(b) => self.number(visitor)?,
+            Some(b't') => visitor.literal(self.literal("true")?),
+            Some(b'f') => visitor.literal(self.literal("false")?),
+            Some(b'n') => visitor.literal(self.literal("null")?),
             Some(_) => return Err(self.error(ErrorKind::ExpectedValue, self.pos)),
             None => return Err(self.error(ErrorKind::Eof, self.pos)),
         }
@@ -253,7 +317,12 @@ impl<'a> Parser<'a> {
         Err(self.error(ErrorKind::TrailingComma, comma))
     }
 
-    fn key(&mut self, keys: &mut Keys<'a>) -> Result<(), Error> {
+    fn key<V: Visitor<'a>>(
+        &mut self,
+        keys: &mut Keys<'a>,
+        layout: V::Object,
+        visitor: &mut V,
+    ) -> Result<(), Error> {
         let start = self.pos;
         let key = if self.peek().is_some_and(|b| self.dialect.is_quote(b)) {
             self.string(self.duplicates == DuplicateKeys::Reject)?
@@ -263,6 +332,9 @@ impl<'a> Parser<'a> {
             return Err(self.error(ErrorKind::ExpectedKey, start));
         };
 
+        if visitor.active() {
+            visitor.key(layout, &key);
+        }
         if self.duplicates == DuplicateKeys::Reject
             && let Some(duplicate) = self.keys.insert(keys, key)
         {
@@ -276,22 +348,24 @@ impl<'a> Parser<'a> {
         self.whitespace()
     }
 
-    fn literal(&mut self, value: &str) -> Result<(), Error> {
+    fn literal(&mut self, value: &'static str) -> Result<&'static str, Error> {
         for byte in value.bytes() {
             if !self.eat(byte) {
                 return Err(self.error(ErrorKind::ExpectedValue, self.pos));
             }
         }
-        Ok(())
+        Ok(value)
     }
 
-    fn number(&mut self) -> Result<(), Error> {
+    fn number(&mut self, visitor: &mut impl Visitor<'a>) -> Result<(), Error> {
+        let start = self.pos;
         let json5 = self.dialect == Dialect::Json5;
         if self.peek() == Some(b'-') || (json5 && self.peek() == Some(b'+')) {
             self.pos += 1;
         }
 
         if json5 && self.non_decimal_number()? {
+            visitor.literal(&self.input[start..self.pos]);
             return Ok(());
         }
 
@@ -305,11 +379,17 @@ impl<'a> Parser<'a> {
             }
         }
 
+        // Pass both parts through so formatting never needs to rescan a number.
+        let base = &self.input[start..self.pos];
         if self.eat(b'e') || self.eat(b'E') {
+            let exponent = self.pos;
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
             }
             self.digits(u8::is_ascii_digit)?;
+            visitor.exponent(base, &self.input[exponent..self.pos]);
+        } else {
+            visitor.literal(base);
         }
         Ok(())
     }

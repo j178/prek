@@ -1,6 +1,6 @@
 [package]
 name = "prek-json"
-description = "JSON, JSONC, and JSON5 validation for prek"
+description = "JSON formatting and JSON, JSONC, and JSON5 validation for prek"
 version = { workspace = true }
 edition = { workspace = true }
 rust-version = { workspace = true }
