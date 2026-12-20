@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use icu_properties::CodePointMapData;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 
-use super::{Error, ErrorKind, Parser};
+use super::{Error, ErrorKind, Parser, Syntax};
 
 pub(super) fn is_whitespace(ch: char) -> bool {
     matches!(ch, '\u{b}' | '\u{c}' | '\u{2028}' | '\u{2029}' | '\u{feff}')
@@ -33,7 +33,7 @@ fn is_identifier_char(ch: char, first: bool) -> bool {
                 )))
 }
 
-impl<'a> Parser<'a> {
+impl<'a, S: Syntax> Parser<'a, S> {
     pub(super) fn identifier(&mut self) -> Result<Cow<'a, str>, Error> {
         let start = self.pos;
         let mut part = start;

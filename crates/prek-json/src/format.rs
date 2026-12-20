@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use super::{Dialect, DuplicateKeys, Error, Parser, Visitor};
+use super::{DuplicateKeys, Error, Json, Parser, Visitor};
 
 /// Layout for strict JSON. Both operations reject duplicate keys and
 /// documents with more than 127 nested containers.
@@ -34,7 +34,7 @@ impl FormatOptions {
     pub fn format(&self, input: &str) -> Result<String, Error> {
         let mut text = String::with_capacity(input.len());
         let mut printer = Printer::new(self, Output::Write(&mut text));
-        Parser::new(input, Dialect::Json, DuplicateKeys::Reject).parse(&mut printer)?;
+        Parser::new(input, Json, DuplicateKeys::Reject).parse(&mut printer)?;
         text.push('\n');
         Ok(text)
     }
@@ -44,7 +44,7 @@ impl FormatOptions {
     /// names, is an error even after a formatting difference is found.
     pub fn is_formatted(&self, input: &str) -> Result<bool, Error> {
         let mut printer = Printer::new(self, Output::Compare(input));
-        Parser::new(input, Dialect::Json, DuplicateKeys::Reject).parse(&mut printer)?;
+        Parser::new(input, Json, DuplicateKeys::Reject).parse(&mut printer)?;
         printer.output.write("\n");
         Ok(matches!(printer.output, Output::Compare("")))
     }
@@ -57,6 +57,8 @@ enum Output<'a, 'out> {
 }
 
 impl Output<'_, '_> {
+    // Most calls write a short constant such as a quote or a separator.
+    #[inline]
     fn write(&mut self, text: &str) {
         match self {
             Self::Write(out) => out.push_str(text),
