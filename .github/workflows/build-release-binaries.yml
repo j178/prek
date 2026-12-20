@@ -117,7 +117,6 @@ jobs:
       - name: Install build tools
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            rustup target add "$TARGET"
             scripts/install-cargo-tools.sh cargo-portable
           fi
           scripts/install-cargo-tools.sh cargo-auditable

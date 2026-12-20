@@ -8,8 +8,8 @@ CARGO_AUDITABLE_VERSION=0.7.8
 RUST_AUDIT_INFO_VERSION=0.5.4
 
 # Pin the checksum manifest so the same release works on both Linux build hosts.
-CARGO_PORTABLE_VERSION=v0.7.3
-CARGO_PORTABLE_SUMS_SHA256=f930a72c1c75f15166cef00f6264a9e70975b716f3423c0f48459d9a7d7a3439
+CARGO_PORTABLE_VERSION=v0.9.0
+CARGO_PORTABLE_SUMS_SHA256=008b499fced5600fa395656101ab8fcd575d6b0796134c22cab7d08ffe5163b2
 
 install_cargo_portable() (
     name="cargo-portable-$(rustc --print host-tuple)"
