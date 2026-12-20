@@ -4084,7 +4084,7 @@ fn check_json5() {
         .init_git();
 
     // First run: hooks should fail
-    cmd_snapshot!(context, context.run(), @r"
+    cmd_snapshot!(context, context.run(), @"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -4093,7 +4093,7 @@ fn check_json5() {
     - description: Checks JSON5 files for parseable syntax
     - exit code: 1
 
-      invalid_missing_comma.json5: Failed to json5 decode (expected comma at line 3 column 5)
+      invalid_missing_comma.json5: Failed to json5 decode (expected `,` or `}` at line 3 column 5)
 
     ----- stderr -----
     ");

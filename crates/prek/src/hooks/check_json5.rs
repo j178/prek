@@ -1,7 +1,8 @@
 use std::path::Path;
 
+use prek_json::Dialect;
+
 use crate::hook::Hook;
-use crate::hooks::check_json::JsonDuplicateKeyChecker;
 use crate::hooks::{FileReadCache, HookOutput, run_blocking_file_checks};
 
 pub(crate) async fn check_json5(
@@ -30,8 +31,8 @@ fn check_file(
         return Ok(HookOutput::unchanged(0, Vec::new()));
     }
 
-    match json5::from_str::<JsonDuplicateKeyChecker>(content) {
-        Ok(_) => Ok(HookOutput::unchanged(0, Vec::new())),
+    match prek_json::check(content, Dialect::Json5) {
+        Ok(()) => Ok(HookOutput::unchanged(0, Vec::new())),
         Err(e) => {
             let error_message = format!(
                 "{}: Failed to json5 decode ({})\n",
@@ -88,8 +89,6 @@ mod tests {
 
     #[test]
     fn test_duplicate_keys() -> anyhow::Result<()> {
-        // JSON5 warns duplicate names are unpredictable; implementations may error or accept.
-        // Our custom deserializer rejects duplicates.
         let dir = tempdir()?;
         let content = indoc::indoc! {r#"
         {
