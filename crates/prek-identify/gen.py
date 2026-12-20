@@ -23,10 +23,6 @@ TAG_ID_CONSTS = [
     ("TAG_BINARY", "binary"),
 ]
 
-# Upstream closed the Just proposals without merging them.
-# https://github.com/pre-commit/identify/pull/478
-JUSTFILE_TAGS = {"just", "text"}
-
 TAG_SET_CONSTS = [
     ("TAG_SET_FILE", ["file"]),
     ("TAG_SET_DIRECTORY", ["directory"]),
@@ -39,7 +35,6 @@ TAG_SET_CONSTS = [
     ("TAG_SET_JSON", ["json"]),
     ("TAG_SET_JSON5", ["json5"]),
     ("TAG_SET_JSONC", ["jsonc"]),
-    ("TAG_SET_JUSTFILE", JUSTFILE_TAGS),
     ("TAG_SET_TOML", ["toml"]),
     ("TAG_SET_XML", ["xml"]),
     ("TAG_SET_YAML", ["yaml"]),
@@ -53,7 +48,15 @@ EXTENSION_OVERRIDES = {
     "mts": {"text", "ts"},
     # Upstream change was rejected: https://github.com/pre-commit/identify/pull/514
     "jsonc": {"text", "jsonc"},
-    "just": JUSTFILE_TAGS,
+    # https://github.com/pre-commit/identify/pull/478
+    "just": {"text", "just"},
+}
+
+# Map whole filenames to an extension's tags. Unlike NAMES, these aliases
+# never match individual parts of a dotted filename.
+CASE_INSENSITIVE_NAMES = {
+    ".justfile": "just",
+    "justfile": "just",
 }
 
 SELF_DIR = Path(__file__).parent
@@ -107,6 +110,11 @@ def gen():
             f.write(f"    // [{tag_names_str}]\n")
             f.write(f'    "{ext}" => {tagset_expr(EXTENSIONS[ext])},\n')
         f.write("};\n\n")
+
+        f.write("pub const CASE_INSENSITIVE_NAMES: &[(&str, TagSet)] = &[\n")
+        for name, ext in sorted(CASE_INSENSITIVE_NAMES.items()):
+            f.write(f'    ("{name}", {tagset_expr(EXTENSIONS[ext])}),\n')
+        f.write("];\n\n")
 
         f.write("pub const NAMES: phf::Map<&str, TagSet> = phf::phf_map! {\n")
         for name in sorted(NAMES):

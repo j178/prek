@@ -353,7 +353,6 @@ pub const TAG_SET_EXECUTABLE_TEXT: TagSet = TagSet::new(&[74, 263]);
 pub const TAG_SET_JSON: TagSet = TagSet::new(&[136]);
 pub const TAG_SET_JSON5: TagSet = TagSet::new(&[137]);
 pub const TAG_SET_JSONC: TagSet = TagSet::new(&[138]);
-pub const TAG_SET_JUSTFILE: TagSet = TagSet::new(&[144, 263]);
 pub const TAG_SET_TOML: TagSet = TagSet::new(&[268]);
 pub const TAG_SET_XML: TagSet = TagSet::new(&[311]);
 pub const TAG_SET_YAML: TagSet = TagSet::new(&[315]);
@@ -1117,6 +1116,11 @@ pub const EXTENSIONS: phf::Map<&str, TagSet> = phf::phf_map! {
     // ["shell", "text", "zsh"]
     "zsh" => TagSet::new(&[243, 263, 324]),
 };
+
+pub const CASE_INSENSITIVE_NAMES: &[(&str, TagSet)] = &[
+    (".justfile", TagSet::new(&[144, 263])),
+    ("justfile", TagSet::new(&[144, 263])),
+];
 
 pub const NAMES: phf::Map<&str, TagSet> = phf::phf_map! {
     // ["text", "yaml"]

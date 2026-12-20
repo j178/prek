@@ -360,10 +360,10 @@ pub fn tags_from_filename(filename: &Path) -> TagSet {
         return result;
     }
 
-    // Just accepts any capitalization, but only for the whole filename.
-    // Adding "justfile" to NAMES would also match "justfile.bak" below.
-    if filename.eq_ignore_ascii_case("justfile") || filename.eq_ignore_ascii_case(".justfile") {
-        return tags::TAG_SET_JUSTFILE;
+    for (name, tags) in tags::CASE_INSENSITIVE_NAMES {
+        if filename.eq_ignore_ascii_case(name) {
+            return *tags;
+        }
     }
 
     // Allow e.g. ".pylintrc" and "xenial.Dockerfile" to match their
