@@ -3,10 +3,10 @@ use prek_json::{Dialect, Error, ErrorKind, check, validate};
 #[test]
 fn trailing_comma_points_to_the_comma_across_line_endings() {
     for newline in ["\n", "\r\n", "\r"] {
-        let input = format!("{{{newline}  \"key\": 42,{newline}{newline}}}");
+        let input = format!("{{{newline}  \"x\": 1,{newline}  \"键\": 42,{newline}{newline}}}");
         let err = validate(&input, Dialect::Json).unwrap_err();
         assert_eq!(err.kind, ErrorKind::TrailingComma);
-        assert_eq!((err.line, err.column), (2, 12));
+        assert_eq!((err.line, err.column), (3, 12));
         assert_eq!(input.as_bytes()[err.offset], b',');
     }
 }

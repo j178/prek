@@ -221,7 +221,25 @@ impl<'a, S: Syntax> Parser<'a, S> {
 
     #[cold]
     fn error(&self, kind: ErrorKind, offset: usize) -> Error {
-        let prefix = &self.input[..offset];
+        let (line, line_start) = Self::line_number_and_start(&self.input[..offset]);
+        Error {
+            kind,
+            offset,
+            line,
+            column: offset - line_start + usize::from(offset < self.input.len()),
+        }
+    }
+
+    fn line_number_and_start(prefix: &str) -> (usize, usize) {
+        // Count LF in bulk unless we need to handle CRLF, bare CR, or
+        // JSON5's Unicode line separators.
+        let bytes = prefix.as_bytes();
+        if (!S::JSON5 || prefix.is_ascii()) && memchr::memchr(b'\r', bytes).is_none() {
+            let line = memchr::memchr_iter(b'\n', bytes).count() + 1;
+            let start = memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1);
+            return (line, start);
+        }
+
         let mut line = 1;
         let mut line_start = 0;
         for (i, ch) in prefix.char_indices() {
@@ -233,12 +251,7 @@ impl<'a, S: Syntax> Parser<'a, S> {
             }
             line_start = i + ch.len_utf8();
         }
-        Error {
-            kind,
-            offset,
-            line,
-            column: offset - line_start + usize::from(offset < self.input.len()),
-        }
+        (line, line_start)
     }
 
     fn peek(&self) -> Option<u8> {
