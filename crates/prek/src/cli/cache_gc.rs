@@ -4,7 +4,7 @@ use std::ops::AddAssign;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use owo_colors::OwoColorize;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
@@ -208,7 +208,10 @@ pub(crate) async fn cache_gc(
         };
         kept_configs.insert(config_path);
 
-        used_env_requirements.extend(hook_env_requirements_from_config(store, &config));
+        let config_dir = config_path.parent().context("Missing config directory")?;
+        used_env_requirements.extend(hook_env_requirements_from_config(
+            store, &config, config_dir,
+        ));
 
         // Mark repos referenced by this config (if present in store).
         // We do this via config parsing (no clone), so GC won't keep repos for missing configs.
@@ -390,6 +393,7 @@ fn print_removed_details(printer: Printer, verb: &str, removal: &Removal) -> Res
 fn hook_env_requirements_from_config(
     store: &Store,
     config: &config::Config,
+    config_dir: &Path,
 ) -> Vec<HookEnvRequirement> {
     let mut requirements = Vec::new();
 
@@ -414,7 +418,7 @@ fn hook_env_requirements_from_config(
                         continue;
                     };
 
-                    match HookEnvRequirement::from_hook_spec(config, hook_spec, repo.identity()) {
+                    match HookEnvRequirement::from_hook_spec(config, hook_spec, &repo, config_dir) {
                         Ok(Some(requirement)) => requirements.push(requirement),
                         Ok(None) => {}
                         Err(err) => {
@@ -426,7 +430,12 @@ fn hook_env_requirements_from_config(
             ConfigRepo::Local(repo_config) => {
                 for hook in &repo_config.hooks {
                     let hook_spec = HookSpec::from(hook.clone());
-                    match HookEnvRequirement::from_hook_spec(config, hook_spec, None) {
+                    match HookEnvRequirement::from_hook_spec(
+                        config,
+                        hook_spec,
+                        &HookRepo::Local,
+                        config_dir,
+                    ) {
                         Ok(Some(requirement)) => requirements.push(requirement),
                         Ok(None) => {}
                         Err(err) => {

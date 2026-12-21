@@ -732,12 +732,9 @@ Gems specified in hook gemspec files and `additional_dependencies` are installed
 
 prek installs binaries via `cargo install --bins --locked` and runs the specified executable. The repository should contain a `Cargo.toml` that produces the binary referenced by `entry`. `additional_dependencies` and `language_version` are supported.
 
-!!! warning "Hooks from different packages in one Cargo workspace"
-
-    When two hooks use the same repository and revision, compatible Rust versions,
-    and identical `additional_dependencies`, prek may install only the first hook's
-    package. The second hook can fail to find its binary or silently run another
-    program with the same name on `PATH`. See [#3191](https://github.com/j178/prek/issues/3191).
+For remote hooks, prek uses the executable in `entry` to select a Cargo workspace
+package. Hooks that name different executables get separate environments, even
+when their dependencies match. Changing only the arguments allows reuse.
 
 Only crates.io `cli:` dependencies use a preinstalled [`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall) when [`PREK_USE_CARGO_BINSTALL=1`](environment-variables.md#prek_use_cargo_binstall) is set. prek does not install cargo-binstall or change its telemetry settings. cargo-binstall falls back to compiling from source when it cannot find a suitable binary, unless the user disables its `compile` strategy.
 

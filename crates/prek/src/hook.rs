@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::{Display, Formatter};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -740,9 +740,18 @@ impl Hook {
         Some(HookEnvRequirementRef {
             language: self.language,
             repo: self.repo.identity(),
+            rust_binary: self.rust_binary(),
             dependencies: &self.additional_dependencies,
             language_request: &self.language_request,
         })
+    }
+
+    // Only remote Rust hooks use the entry executable to select a Cargo package.
+    fn rust_binary(&self) -> Option<&OsStr> {
+        if self.language == Language::Rust && self.repo_path().is_some() {
+            return self.entry.argv().ok()?.first().map(OsString::as_os_str);
+        }
+        None
     }
 }
 
@@ -750,6 +759,7 @@ impl Hook {
 pub(crate) struct HookEnvRequirement {
     pub(crate) language: Language,
     repo: Option<RepoIdentity>,
+    rust_binary: Option<OsString>,
     dependencies: Vec<String>,
     language_request: LanguageRequest,
 }
@@ -760,6 +770,7 @@ pub(crate) struct HookEnvRequirement {
 pub(crate) struct HookEnvRequirementRef<'a> {
     language: Language,
     repo: Option<RepoIdentityRef<'a>>,
+    rust_binary: Option<&'a OsStr>,
     dependencies: &'a [String],
     language_request: &'a LanguageRequest,
 }
@@ -771,7 +782,8 @@ impl HookEnvRequirement {
     pub(crate) fn from_hook_spec(
         config: &Config,
         hook_spec: HookSpec,
-        repo: Option<RepoIdentityRef<'_>>,
+        repo: &Repo,
+        config_dir: &Path,
     ) -> Result<Option<Self>> {
         let hook_spec = hook_spec.with_project_defaults(config);
         let language = hook_spec.language;
@@ -779,6 +791,16 @@ impl HookEnvRequirement {
             return Ok(None);
         }
 
+        let rust_binary = match (language, repo.path()) {
+            (Language::Rust, Some(hook_repo)) => {
+                let ctx = ExpandContext {
+                    hook_repo,
+                    config_dir,
+                };
+                ctx.parse_command(&hook_spec.entry)?.into_iter().next()
+            }
+            _ => None,
+        };
         let language_request =
             LanguageRequest::from_config(language, hook_spec.options.language_version.as_ref())
                 .with_context(|| format!("Invalid language_version for hook `{}`", hook_spec.id))?;
@@ -789,7 +811,8 @@ impl HookEnvRequirement {
 
         Ok(Some(Self {
             language,
-            repo: repo.map(RepoIdentity::from),
+            repo: repo.identity().map(RepoIdentity::from),
+            rust_binary,
             dependencies,
             language_request,
         }))
@@ -799,6 +822,7 @@ impl HookEnvRequirement {
         HookEnvRequirementRef {
             language: self.language,
             repo: self.repo.as_ref().map(RepoIdentity::as_ref),
+            rust_binary: self.rust_binary.as_deref(),
             dependencies: &self.dependencies,
             language_request: &self.language_request,
         }
@@ -812,6 +836,8 @@ impl HookEnvRequirementRef<'_> {
             && info.language == self.language
             && info.repo.as_ref().map(RepoIdentity::as_ref) == self.repo
             && info.dependencies == self.dependencies
+            && info.get_extra("rust_binary").map(String::as_str)
+                == self.rust_binary.map(OsStr::to_string_lossy).as_deref()
             && self.language_request.satisfied_by(info)
     }
 }
@@ -936,12 +962,16 @@ impl Clone for InstallInfo {
 
 impl InstallInfo {
     pub(crate) fn new(hook: &Hook, hooks_dir: &Path) -> Result<Self, Error> {
-        Self::create(
+        let mut info = Self::create(
             hook.language,
             hook.repo.identity().map(RepoIdentity::from),
             hook.additional_dependencies.clone(),
             hooks_dir,
-        )
+        )?;
+        if let Some(binary) = hook.rust_binary() {
+            info.with_extra("rust_binary", &binary.to_string_lossy());
+        }
+        Ok(info)
     }
 
     pub(crate) fn create(
@@ -1475,6 +1505,40 @@ mod tests {
         Ok(())
     }
 
+    /// Remote Rust hooks select a workspace package by executable, ignoring arguments.
+    #[tokio::test]
+    async fn rust_environment_requires_the_same_binary() -> Result<()> {
+        let (temp, project) = setup_hook_test()?;
+        let hook = |entry| {
+            build_hook(
+                project.clone(),
+                temp.path().join("remote-repo"),
+                Language::Rust,
+                entry,
+                None,
+            )
+        };
+        let first = hook("echo-one first").await?;
+        let same = hook("echo-one second").await?;
+        let other = hook("echo-two").await?;
+        let mut info = InstallInfo::new(&first, temp.path())?;
+        info.language_version = semver::Version::new(1, 90, 0);
+
+        let matches = |hook: &Hook, info: &InstallInfo| {
+            hook.environment_requirement()
+                .is_some_and(|requirement| requirement.is_satisfied_by(info))
+        };
+        assert!(matches(&same, &info));
+        assert!(!matches(&other, &info));
+
+        let cached = serde_json::from_value(serde_json::to_value(&info)?)?;
+        assert!(matches(&first, &cached));
+        assert!(!matches(&other, &cached));
+        info.extra.remove("rust_binary");
+        assert!(!matches(&first, &info));
+        Ok(())
+    }
+
     #[test]
     fn install_info_requires_schema_version() {
         let err = serde_json::from_value::<InstallInfo>(json!({
@@ -1512,6 +1576,7 @@ mod tests {
         let remote_requirement = HookEnvRequirementRef {
             language: Language::Python,
             repo: Some(repo),
+            rust_binary: None,
             dependencies: &dependencies,
             language_request: &language_request,
         };
@@ -1546,6 +1611,7 @@ mod tests {
             let requirement = HookEnvRequirementRef {
                 language: Language::Python,
                 repo: None,
+                rust_binary: None,
                 dependencies: &dependencies,
                 language_request: &language_request,
             };
