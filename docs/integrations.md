@@ -9,7 +9,7 @@ prek publishes container images under `ghcr.io/j178/prek`:
 
 | Tags | Base | Contents |
 | -- | -- | -- |
-| `X.Y.Z`, `X.Y`, `latest` | `scratch` | The `prek` binary and license notices |
+| `X.Y.Z`, `X.Y`, `latest` | `scratch` | The `prek` binary only |
 | `X.Y.Z-alpine`, `X.Y-alpine`, `alpine` | Current Alpine release | `prek`, Git, and CA certificates |
 | `X.Y.Z-alpine3.24`, `X.Y-alpine3.24`, `alpine3.24` | `alpine:3.24` | Version-pinned Alpine variant |
 
