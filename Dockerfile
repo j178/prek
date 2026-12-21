@@ -57,6 +57,6 @@ RUN readelf -l -d /prek > headers.txt && ! grep -E 'INTERP|NEEDED' headers.txt
 
 FROM scratch
 COPY --from=build /prek /
-COPY LICENSE crates/prek/THIRD_PARTY_NOTICES /usr/share/licenses/prek/
+COPY LICENSE THIRD_PARTY_NOTICES /usr/share/licenses/prek/
 WORKDIR /io
 ENTRYPOINT ["/prek"]
