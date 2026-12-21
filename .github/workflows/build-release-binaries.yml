@@ -174,20 +174,20 @@ jobs:
 
           target = os.environ["TARGET"]
           binary = Path("target", target, "release", "prek.exe" if os.name == "nt" else "prek")
-          notices = [Path("LICENSE"), *sorted(Path("licenses").glob("*.txt"))]
+          notices = [Path("LICENSE"), Path("crates/prek/THIRD_PARTY_NOTICES")]
 
           if os.name == "nt":
               archive = Path(f"prek-{target}.zip")
               with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
                   output.write(binary, "prek.exe")
                   for notice in notices:
-                      output.write(notice)
+                      output.write(notice, notice.name)
           else:
               archive = Path(f"prek-{target}.tar.gz")
               with tarfile.open(archive, "w:gz") as output:
                   output.add(binary, arcname=f"prek-{target}/prek")
                   for notice in notices:
-                      output.add(notice, arcname=f"prek-{target}/{notice}")
+                      output.add(notice, arcname=f"prek-{target}/{notice.name}")
 
           digest = hashlib.sha256(archive.read_bytes()).hexdigest()
           Path(f"{archive}.sha256").write_text(f"{digest}  {archive.name}\n")

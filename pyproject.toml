@@ -11,7 +11,7 @@ requires-python = ">=3.8"
 keywords = ["pre-commit", "git", "hooks"]
 readme = "README.md"
 license = "LicenseRef-MITNC-1.0"
-license-files = ["LICENSE", "licenses/*"]
+license-files = ["LICENSE", "crates/prek/THIRD_PARTY_NOTICES"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Environment :: Console",

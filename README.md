@@ -468,5 +468,5 @@ from which I've learned a lot on how to write efficient and idiomatic Rust code.
 prek is distributed under [MITNC-1.0](https://github.com/j178/prek/blob/main/LICENSE), a source-available license.
 Section 2 excludes Anthropic, PBC and related parties. The exclusion also applies to redistributions and derivative works.
 
-Code previously released under the [MIT license](https://github.com/j178/prek/blob/main/licenses/LICENSE.prek.txt) remains available under those terms.
-Third-party code retains its original licenses.
+Code previously released under the MIT license remains available under those terms.
+Third-party code retains its original licenses. See the [license notices](https://github.com/j178/prek/blob/main/crates/prek/THIRD_PARTY_NOTICES).
