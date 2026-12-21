@@ -69,10 +69,13 @@ jobs:
             pgo: true
           - target: powerpc64le-unknown-linux-gnu
             glibc: "2.17"
+            qemu_deb_arch: ppc64el
           - target: riscv64gc-unknown-linux-gnu
             glibc: "2.31"
+            qemu_deb_arch: riscv64
           - target: x86_64-unknown-linux-musl
           - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
           # The extra instrumented build is too slow on Intel macOS runners.
           - target: x86_64-apple-darwin
             runner: macos-15-intel
@@ -159,8 +162,19 @@ jobs:
               '.[0] | select(.arch == $arch and .interpreter == null and .needed == [])'
           fi
 
+      - name: Install QEMU and target runtime libraries
+        if: matrix.qemu_deb_arch
+        env:
+          DEB_ARCH: ${{ matrix.qemu_deb_arch }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-binfmt "libgcc-s1-$DEB_ARCH-cross"
+
+          # For example, ppc64el packages install the loader under /usr/powerpc64le-linux-gnu.
+          multiarch=$(dpkg-architecture -a"$DEB_ARCH" -qDEB_HOST_MULTIARCH)
+          echo "QEMU_LD_PREFIX=/usr/$multiarch" >> "$GITHUB_ENV"
+
       - name: Smoke-test release binary
-        if: runner.os != 'Linux' || matrix.pgo
         run: uv run scripts/pgo/train.py --verify "target/$TARGET/release/prek${{ runner.os == 'Windows' && '.exe' || '' }}"
 
       - name: Archive binary
