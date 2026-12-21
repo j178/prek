@@ -7,6 +7,7 @@ members = ["cargo:."]
 cargo-dist-version = "0.32.0"
 # The archive format to use for non-windows builds (defaults .tar.xz)
 unix-archive = ".tar.gz"
+include = ["licenses"]
 # CI backends to support
 ci = "github"
 # PyPI attestations require an inline publish job in release.yml.

@@ -185,6 +185,7 @@ jobs:
             && git config --system --add safe.directory /io
 
           COPY --from=prek /prek /usr/local/bin/prek
+          COPY LICENSE licenses/ /usr/share/licenses/prek/
           WORKDIR /io
           ENTRYPOINT ["/usr/local/bin/prek"]
           EOF

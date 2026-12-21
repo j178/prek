@@ -1,0 +1,5 @@
+[package]
+license = "MIT"
+# dist 0.32 resolves Cargo's ../../LICENSE from the workspace root.
+# Clear that path so dist discovers the root LICENSE itself.
+license-files = []

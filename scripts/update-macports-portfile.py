@@ -69,7 +69,7 @@ long_description    {*}${description}
 
 categories          devel
 installs_libs       no
-license             MIT
+license             {license}
 maintainers         {@j178 j178.dev:hi} openmaintainer
 homepage            https://prek.j178.dev
 
@@ -89,6 +89,10 @@ post-build {
 destroot {
     set bindir ${worksrcpath}/target/[cargo.rust_platform]/release
     xinstall -m 0755 ${bindir}/${name} ${destroot}${prefix}/bin/
+
+    set docdir ${destroot}${prefix}/share/doc/${name}
+    xinstall -d ${docdir}
+    xinstall -m 0644 ${worksrcpath}/LICENSE {*}[glob ${worksrcpath}/licenses/*.txt] ${docdir}
 
     set zsh_comp_path ${destroot}${prefix}/share/zsh/site-functions
     xinstall -d ${zsh_comp_path}
@@ -282,10 +286,17 @@ def create_macports_pull_request(version: str, portfile_text: str) -> str:
 
 
 def render_portfile(
-    *, version: str, rmd160: str, sha256: str, size: int, cargo_crates: str
+    *,
+    version: str,
+    license_name: str,
+    rmd160: str,
+    sha256: str,
+    size: int,
+    cargo_crates: str,
 ) -> str:
     return (
         PORTFILE_TEMPLATE.replace("{version}", version)
+        .replace("{license}", license_name)
         .replace("{rmd160}", rmd160)
         .replace("{sha256}", sha256)
         .replace("{size}", str(size))
@@ -304,7 +315,14 @@ def main() -> None:
     default_portfile = Path("/tmp/prek-Portfile")
     portfile = Path(os.environ.get("PORTFILE", str(default_portfile)))
 
-    version = current_tag(root).removeprefix("v")
+    tag = current_tag(root)
+    version = tag.removeprefix("v")
+    pyproject = run(
+        ["git", "-C", str(root), "show", f"{tag}:pyproject.toml"], capture=True
+    )
+    license_id = tomllib.loads(pyproject)["project"]["license"]
+    # MacPorts uses the license name and omits the .0 in whole versions.
+    license_name = license_id.removeprefix("LicenseRef-").removesuffix(".0")
 
     distfile = download_distfile(version)
     rmd160 = file_digest("ripemd160", distfile)
@@ -314,6 +332,7 @@ def main() -> None:
     cargo_crates = generate_cargo_crates(distfile, version)
     text = render_portfile(
         version=version,
+        license_name=license_name,
         rmd160=rmd160,
         sha256=sha256,
         size=size,
