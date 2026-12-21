@@ -61,8 +61,9 @@ pub struct RemovalStats {
 }
 
 // All processes must open the same lock file, including those that arrive during cleanup.
-fn cache_entries(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
+fn cache_entries(root: &Path) -> impl Iterator<Item = Result<walkdir::DirEntry, walkdir::Error>> {
     walkdir::WalkDir::new(root)
+        .max_open(crate::fs::WALKDIR_MAX_OPEN)
         .follow_root_links(false)
         .min_depth(1)
         .contents_first(true)
@@ -113,7 +114,7 @@ fn remove_entry(entry: &walkdir::DirEntry) -> io::Result<()> {
     let is_dir = entry.file_type().is_dir();
     #[cfg(windows)]
     let is_dir = {
-        use std::os::windows::fs::FileTypeExt;
+        use walkdir::os::windows::FileTypeExt;
         is_dir || entry.file_type().is_symlink_dir()
     };
     let remove = || {
@@ -206,6 +207,30 @@ mod tests {
         assert_eq!(stats.num_dirs, 0);
         assert_eq!(stats.total_bytes, 0);
 
+        Ok(())
+    }
+
+    #[test]
+    fn cache_size_and_cleanup_skip_linked_directories() -> anyhow::Result<()> {
+        use assert_fs::fixture::{PathChild, SymlinkToDir};
+
+        let cache = TempDir::new()?;
+        let outside = TempDir::new()?;
+        let keep = outside.child("keep");
+        fs_err::write(&keep, b"private")?;
+
+        let link = cache.child("link");
+        let result = link.symlink_to_dir(outside.path());
+        // Creating symlinks on Windows can require developer mode or elevation.
+        if cfg!(windows) && result.is_err() {
+            return Ok(());
+        }
+        result?;
+
+        assert_eq!(crate::cli::cache_size::dir_size_bytes(cache.path()), 0);
+        clear_cache(cache.path(), None)?;
+        assert!(!link.is_symlink());
+        assert_eq!(fs_err::read(&keep)?, b"private");
         Ok(())
     }
 
