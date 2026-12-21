@@ -24,6 +24,8 @@ fn duplicate_policy_compares_decoded_names_in_each_object() -> Result<(), Error>
 
     let escaped = fields.replace("field0", r"field\u0030");
     for input in [
+        // A new key after a long matching prefix still conflicts with an earlier key.
+        format!(r#"[{{{fields}}},{{{fields}}},{{{fields},"field\u0030":0}}]"#),
         format!(r#"{{{fields},"children":{children},"field\u0030":0}}"#),
         format!(r#"{{{escaped},"field0":0}}"#),
         format!(r#"{{{escaped},"fie\u006cd0":0}}"#),
@@ -35,6 +37,22 @@ fn duplicate_policy_compares_decoded_names_in_each_object() -> Result<(), Error>
         assert_eq!(err.kind, ErrorKind::DuplicateKey("field0".to_owned()));
         assert_eq!(input.as_bytes()[err.offset], b'"');
     }
+    Ok(())
+}
+
+#[test]
+fn repeated_keys_stay_scoped_when_objects_diverge() -> Result<(), Error> {
+    // A longer name is distinct, and a shorter object can omit earlier keys.
+    check(
+        r#"[{"id":1,"name":2},{"id":2,"names":3,"name":4},{"id":3},{"id":{"id":4},"name":5}]"#,
+        Dialect::Json,
+    )?;
+
+    // A nested object's keys must not replace the parent's matched prefix.
+    let input = r#"[{"id":1,"name":2},{"id":{"other":1,"id":2},"other":0,"\u0069d":3}]"#;
+    let err = check(input, Dialect::Json).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::DuplicateKey("id".into()));
+    assert_eq!(&input[err.offset..], r#""\u0069d":3}]"#);
     Ok(())
 }
 
