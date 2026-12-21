@@ -8,10 +8,11 @@ Released on 2026-12-21.
 
 #### Faster JSON validation and formatting
 
-The built-in `check-json`, `check-jsonc`, `check-json5`, and `pretty-format-json`
-hooks now share a single parser, `prek-json`. `check-json` pinpoints trailing
-commas, and `pretty-format-json --autofix` reports duplicate keys without
-rewriting the file.
+The built-in JSON hooks now report errors more accurately and handle invalid
+input more consistently. `check-json`, `check-jsonc`, `check-json5`, and
+`pretty-format-json` share a single parser, `prek-json`. For example,
+`check-json` pinpoints trailing commas, and `pretty-format-json --autofix`
+reports duplicate keys without rewriting the file.
 
 On a 5.7 MB array of JSON objects, `check-json` took **19% less time** and
 `pretty-format-json` took **61% less time** than in 0.6.1. Peak memory use for
