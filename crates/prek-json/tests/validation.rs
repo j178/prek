@@ -90,6 +90,21 @@ fn string_values_validate_escapes_even_when_no_decoding_is_needed() -> Result<()
 }
 
 #[test]
+fn malformed_hex_escapes_point_to_the_first_invalid_digit_or_eof() {
+    for (dialect, prefix, rest) in [
+        (Dialect::Json, r#""\u0061\u"#, r#"g000""#),
+        (Dialect::Json, r#""\ud83d\udc"#, r#"猫""#),
+        (Dialect::Json, r#""\u00"#, ""),
+        (Dialect::Json5, r"'\x41\xF", "z'"),
+    ] {
+        let input = format!("{prefix}{rest}");
+        let err = check(&input, dialect).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidUnicode, "{input}");
+        assert_eq!(err.offset, prefix.len(), "{input}");
+    }
+}
+
+#[test]
 fn jsonc_only_allows_comments_between_tokens() -> Result<(), Error> {
     let jsonc = Dialect::Jsonc {
         allow_trailing_commas: false,

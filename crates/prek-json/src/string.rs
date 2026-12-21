@@ -69,10 +69,15 @@ impl<'a, S: Syntax> Parser<'a, S> {
                 b if S::JSON5 && !matches!(b, b'\r' | b'\n') => self.pos += 1,
                 _ => return Err(self.error(ErrorKind::ControlCharacter, self.pos)),
             }
-            special = self.scan_to_special(quote)?;
+            // Consecutive escapes have no plain text for the word scanner to skip.
+            special = match self.peek() {
+                Some(b) if b == b'\\' || b == quote => b,
+                _ => self.scan_to_special(quote)?,
+            };
         }
     }
 
+    #[inline]
     fn escape(&mut self) -> Result<Option<char>, Error> {
         let start = self.pos;
         self.pos += 1;
@@ -107,20 +112,21 @@ impl<'a, S: Syntax> Parser<'a, S> {
             }
             '\n' | '\u{2028}' | '\u{2029}' => Ok(None),
             'v' => Ok(Some('\x0b')),
-            'x' => Ok(char::from_u32(self.hex_digits(2)?)),
+            'x' => Ok(char::from_u32(self.hex_digits::<2>()?)),
             '0' if !matches!(self.peek(), Some(b'0'..=b'9')) => Ok(Some('\0')),
             '0'..='9' => Err(self.error(ErrorKind::InvalidEscape, start)),
             _ => Ok(Some(ch)),
         }
     }
 
+    #[inline]
     pub(super) fn unicode_escape(&mut self, start: usize) -> Result<char, Error> {
-        let mut code = self.hex_digits(4)?;
+        let mut code = self.hex_digits::<4>()?;
         if (0xd800..=0xdbff).contains(&code) {
             if !self.eat(b'\\') || !self.eat(b'u') {
                 return Err(self.error(ErrorKind::InvalidUnicode, start));
             }
-            let low = self.hex_digits(4)?;
+            let low = self.hex_digits::<4>()?;
             if !(0xdc00..=0xdfff).contains(&low) {
                 return Err(self.error(ErrorKind::InvalidUnicode, start));
             }
@@ -129,16 +135,37 @@ impl<'a, S: Syntax> Parser<'a, S> {
         char::from_u32(code).ok_or_else(|| self.error(ErrorKind::InvalidUnicode, start))
     }
 
-    fn hex_digits(&mut self, count: usize) -> Result<u32, Error> {
-        let mut value = 0;
-        for _ in 0..count {
-            let Some(digit) = self.peek().and_then(|b| char::from(b).to_digit(16)) else {
-                return Err(self.error(ErrorKind::InvalidUnicode, self.pos));
-            };
-            self.pos += 1;
-            value = (value << 4) | digit;
+    #[inline]
+    fn hex_digits<const N: usize>(&mut self) -> Result<u32, Error> {
+        const HEX: [u32; 256] = {
+            let mut table = [u32::MAX; 256];
+            let mut byte = b'0';
+            while byte <= b'f' {
+                if let Some(digit) = (byte as char).to_digit(16) {
+                    table[byte as usize] = digit;
+                }
+                byte += 1;
+            }
+            table
+        };
+
+        let bytes = &self.input.as_bytes()[self.pos..];
+        if let Some(chunk) = bytes.first_chunk::<N>() {
+            let digits = chunk.map(|b| HEX[usize::from(b)]);
+            if !digits.contains(&u32::MAX) {
+                self.pos += N;
+                return Ok(digits.into_iter().fold(0, |n, digit| (n << 4) | digit));
+            }
         }
-        Ok(value)
+        Err(self.invalid_hex())
+    }
+
+    // Only malformed or truncated escapes need the exact position of the first bad digit.
+    #[cold]
+    fn invalid_hex(&self) -> Error {
+        let rest = &self.input.as_bytes()[self.pos..];
+        let valid = rest.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+        self.error(ErrorKind::InvalidUnicode, self.pos + valid)
     }
 }
 
