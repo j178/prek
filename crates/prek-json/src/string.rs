@@ -169,9 +169,38 @@ impl<'a, S: Syntax> Parser<'a, S> {
     }
 }
 
-// A string can end, contain an escape, or contain an unescaped control
-// character. Check for all three in the same pass over long UTF-8 strings.
+// Stop at the closing quote, an escape, or an unescaped control character.
 fn next_special(bytes: &[u8], delimiter: u8) -> Option<usize> {
+    const BLOCK: usize = 64;
+
+    // Most keys and values end in the first few words. A fixed-size prefix
+    // lets the compiler unroll the word scan and still stop at the first hit.
+    let Some((first, mut rest)) = bytes.split_first_chunk::<BLOCK>() else {
+        return scan_words(bytes, delimiter);
+    };
+    if let Some(index) = scan_words(first, delimiter) {
+        return Some(index);
+    }
+
+    // For longer strings, skip whole blocks of plain text. Accumulate all
+    // three comparisons without short-circuiting so LLVM can vectorize them.
+    while let Some((block, after)) = rest.split_first_chunk::<BLOCK>() {
+        let mut found = false;
+        for &b in block {
+            found |= b == delimiter;
+            found |= b == b'\\';
+            found |= b < 32;
+        }
+        if found {
+            break;
+        }
+        rest = after;
+    }
+    scan_words(rest, delimiter).map(|index| bytes.len() - rest.len() + index)
+}
+
+#[inline]
+fn scan_words(bytes: &[u8], delimiter: u8) -> Option<usize> {
     const fn repeat(byte: u8) -> u64 {
         u64::from_le_bytes([byte; 8])
     }
@@ -214,6 +243,25 @@ mod tests {
                         .position(|&b| b < 32 || b == b'"' || b == b'\\');
                     assert_eq!(next_special(slice, b'"'), expected, "{slice:?}");
                 }
+            }
+        }
+    }
+
+    // A block may contain multiple matches or a quote belonging to the other
+    // JSON5 string style. Only the first special byte for this delimiter counts.
+    #[test]
+    fn long_strings_stop_at_the_first_special_byte() {
+        for &delimiter in b"\"'" {
+            let mut bytes = [b'x'; 256];
+            for i in (0..bytes.len()).rev() {
+                for b in [b'"', b'\'', b'\\', 0, 31, b' ', 0x80, 0xff] {
+                    bytes[i] = b;
+                    let expected = bytes
+                        .iter()
+                        .position(|&b| b == delimiter || b == b'\\' || b < 32);
+                    assert_eq!(next_special(&bytes, delimiter), expected, "{i} {b}");
+                }
+                bytes[i] = delimiter;
             }
         }
     }
