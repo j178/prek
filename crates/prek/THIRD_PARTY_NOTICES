@@ -14,31 +14,49 @@ from the following projects. Some components are specific to a platform or
 build feature.
 
 pre-commit
+    prek uses current and historical script IDs to recognize Git hooks
+    installed by pre-commit.
     Copyright (c) 2014 pre-commit dev team: Anthony Sottile, Ken Struys
 
 identify
+    prek generates file type tables from identify's filename, extension,
+    and interpreter mappings.
     Copyright (c) 2017 Chris Kuehl, Anthony Sottile
 
 ripgrep's ignore crate (also available under the Unlicense)
+    prek-ignore is a fork that walks workspace directories and matches
+    ignore rules during project discovery.
     Copyright (c) 2015 Andrew Gallant
 
 uv and Ruff
+    prek adapts code from uv for file operations, archive extraction,
+    and PEP 723 metadata parsing. The version display follows Ruff's
+    format for Git commit details.
     Copyright (c) 2023 Astral Software Inc.
     Copyright (c) 2025 Astral Software Inc.
 
 axoprocess
+    prek adapts the command helpers to run child processes with Tokio.
     Copyright (c) 2023 Axo Developer Co.
 
 axoupdater
+    The standalone updater uses code adapted from axoupdater 0.10.2 to
+    validate install receipts, select GitHub releases, and run installers.
     Copyright (c) 2024 Axo Developer Co.
 
 pty-process
+    On Unix, prek uses pseudoterminal code based on pty-process 0.5.4
+    to preserve colors and progress indicators in hook output.
     This software is Copyright (c) 2021 by Jesse Luehrs.
 
 clap
+    The parser for boolean environment variables is adapted from
+    clap's BoolishValueParser.
     Copyright (c) Individual contributors
 
 argmax (https://github.com/sharkdp/argmax)
+    When batching files for a hook, prek estimates argument and
+    environment sizes using code adapted from argmax.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -62,10 +80,9 @@ Apache License 2.0
 ------------------
 
 OpenTelemetry Java instrumentation
+    prek adapts the cgroup v1 and v2 container ID detection logic to Rust.
+    https://github.com/open-telemetry/opentelemetry-java-instrumentation/pull/7167
     Copyright The OpenTelemetry Authors
-
-prek adapts the cgroup v1 and v2 container ID detection logic to Rust.
-https://github.com/open-telemetry/opentelemetry-java-instrumentation/pull/7167
 
                                  Apache License
                            Version 2.0, January 2004
