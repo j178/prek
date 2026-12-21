@@ -108,6 +108,7 @@ jobs:
           DOCKER_METADATA_ANNOTATIONS_LEVELS: index
         with:
           images: ${{ env.PREK_BASE_IMG }}
+          labels: org.opencontainers.image.licenses=LicenseRef-MITNC-1.0
           # Defining this makes sure the org.opencontainers.image.version OCI label becomes the actual release version and not the branch name
           tags: |
             type=raw,value=dry-run,enable=${{ needs.plan.outputs.push == 'false' }}
@@ -185,6 +186,7 @@ jobs:
             && git config --system --add safe.directory /io
 
           COPY --from=prek /prek /usr/local/bin/prek
+          COPY LICENSE licenses/ /usr/share/licenses/prek/
           WORKDIR /io
           ENTRYPOINT ["/usr/local/bin/prek"]
           EOF
@@ -196,6 +198,7 @@ jobs:
           DOCKER_METADATA_ANNOTATIONS_LEVELS: index
         with:
           images: ${{ env.PREK_BASE_IMG }}
+          labels: org.opencontainers.image.licenses=LicenseRef-MITNC-1.0
           flavor: latest=false
           tags: |
             type=raw,value=dry-run-alpine,enable=${{ needs.plan.outputs.push == 'false' }}

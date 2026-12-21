@@ -47,7 +47,7 @@ class PlatformSpec:
             "name": self.package_name,
             "version": version,
             "description": f"Native {self.platform_label()} binary for prek.",
-            "license": "MIT",
+            "license": "SEE LICENSE IN LICENSE",
             "repository": {
                 "type": "git",
                 "url": "git+https://github.com/j178/prek.git",
@@ -62,7 +62,7 @@ class PlatformSpec:
             "preferUnplugged": True,
             "os": self.os,
             "cpu": self.cpu,
-            "files": [self.binary_name, "README.md", "LICENSE"],
+            "files": [self.binary_name, "README.md", "LICENSE", "licenses"],
         }
         if self.libc is not None:
             package_json["libc"] = [self.libc]
@@ -227,6 +227,7 @@ def create_wrapper_package(
     shutil.copy2(REPO_ROOT / "README.md", output_dir / "README.md")
     shutil.copy2(REPO_ROOT / "CHANGELOG.md", output_dir / "CHANGELOG.md")
     shutil.copy2(REPO_ROOT / "LICENSE", output_dir / "LICENSE")
+    shutil.copytree(REPO_ROOT / "licenses", output_dir / "licenses")
 
     optional_dependencies = {platform.package_name: version for platform in platforms}
 
@@ -237,7 +238,7 @@ def create_wrapper_package(
             "A fast Git hook manager written in Rust, designed as a drop-in "
             "alternative to pre-commit, reimagined."
         ),
-        "license": "MIT",
+        "license": "SEE LICENSE IN LICENSE",
         "repository": {
             "type": "git",
             "url": "git+https://github.com/j178/prek.git",
@@ -253,7 +254,7 @@ def create_wrapper_package(
             "node": ">=18",
         },
         "preferUnplugged": True,
-        "files": ["bin", "platforms.json", "README.md", "CHANGELOG.md", "LICENSE"],
+        "files": ["bin", "platforms.json", "README.md", "CHANGELOG.md", "LICENSE", "licenses"],
         "optionalDependencies": optional_dependencies,
     }
     with (output_dir / "package.json").open("w", encoding="utf-8") as file:
@@ -269,6 +270,7 @@ def create_platform_package(
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(REPO_ROOT / "LICENSE", output_dir / "LICENSE")
+    shutil.copytree(REPO_ROOT / "licenses", output_dir / "licenses")
     (output_dir / "README.md").write_text(
         (
             f"{spec.package_name}\n\n"

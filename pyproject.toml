@@ -10,7 +10,7 @@ authors = [{ name = "j178", email = "hi@j178.dev" }]
 requires-python = ">=3.8"
 keywords = ["pre-commit", "git", "hooks"]
 readme = "README.md"
-license = "MIT"
+license = "LicenseRef-MITNC-1.0"
 license-files = ["LICENSE", "licenses/*"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
