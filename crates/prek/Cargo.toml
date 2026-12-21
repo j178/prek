@@ -8,7 +8,7 @@ edition = { workspace = true }
 rust-version = { workspace = true }
 repository = { workspace = true }
 homepage = { workspace = true }
-license-file = { workspace = true }
+license-file = "LICENSE"
 
 [features]
 default = ["docker"]
