@@ -1723,7 +1723,7 @@ dependencies = [
 
 [[package]]
 name = "prek"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "aho-corasick",
  "annotate-snippets",
@@ -1808,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "prek-consts"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "thiserror",
  "tracing",
@@ -1816,7 +1816,7 @@ dependencies = [
 
 [[package]]
 name = "prek-identify"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "fs-err",
@@ -1832,7 +1832,7 @@ dependencies = [
 
 [[package]]
 name = "prek-ignore"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "globset",
  "memchr",
@@ -1845,7 +1845,7 @@ dependencies = [
 
 [[package]]
 name = "prek-json"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "icu_properties",
  "memchr",
@@ -1855,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "prek-update"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "fs-err",

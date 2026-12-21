@@ -595,7 +595,7 @@ wheels = [
 
 [[package]]
 name = "prek"
-version = "0.6.1"
+version = "0.6.2"
 source = { virtual = "." }
 
 [package.dev-dependencies]
