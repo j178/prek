@@ -15,6 +15,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 NPM_ROOT = REPO_ROOT / "npm"
+LICENSE_FILES = ("LICENSE", "THIRD_PARTY_NOTICES")
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,7 @@ class PlatformSpec:
             "preferUnplugged": True,
             "os": self.os,
             "cpu": self.cpu,
-            "files": [self.binary_name, "README.md", "LICENSE"],
+            "files": [self.binary_name, "README.md", *LICENSE_FILES],
         }
         if self.libc is not None:
             package_json["libc"] = [self.libc]
@@ -224,9 +225,8 @@ def create_wrapper_package(
     with (output_dir / "platforms.json").open("w", encoding="utf-8") as file:
         json.dump([platform.runtime_config() for platform in platforms], file, indent=2)
         file.write("\n")
-    shutil.copy2(REPO_ROOT / "README.md", output_dir / "README.md")
-    shutil.copy2(REPO_ROOT / "CHANGELOG.md", output_dir / "CHANGELOG.md")
-    shutil.copy2(REPO_ROOT / "LICENSE", output_dir / "LICENSE")
+    for name in ("README.md", "CHANGELOG.md", *LICENSE_FILES):
+        shutil.copy2(REPO_ROOT / name, output_dir)
 
     optional_dependencies = {platform.package_name: version for platform in platforms}
 
@@ -253,7 +253,7 @@ def create_wrapper_package(
             "node": ">=18",
         },
         "preferUnplugged": True,
-        "files": ["bin", "platforms.json", "README.md", "CHANGELOG.md", "LICENSE"],
+        "files": ["bin", "platforms.json", "README.md", "CHANGELOG.md", *LICENSE_FILES],
         "optionalDependencies": optional_dependencies,
     }
     with (output_dir / "package.json").open("w", encoding="utf-8") as file:
@@ -268,7 +268,8 @@ def create_platform_package(
     version: str,
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(REPO_ROOT / "LICENSE", output_dir / "LICENSE")
+    for name in LICENSE_FILES:
+        shutil.copy2(REPO_ROOT / name, output_dir)
     (output_dir / "README.md").write_text(
         (
             f"{spec.package_name}\n\n"

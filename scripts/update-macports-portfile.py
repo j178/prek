@@ -90,6 +90,10 @@ destroot {
     set bindir ${worksrcpath}/target/[cargo.rust_platform]/release
     xinstall -m 0755 ${bindir}/${name} ${destroot}${prefix}/bin/
 
+    set docdir ${destroot}${prefix}/share/doc/${name}
+    xinstall -d ${docdir}
+    xinstall -m 0644 ${worksrcpath}/LICENSE ${worksrcpath}/THIRD_PARTY_NOTICES ${docdir}
+
     set zsh_comp_path ${destroot}${prefix}/share/zsh/site-functions
     xinstall -d ${zsh_comp_path}
     xinstall -m 0644 ${worksrcpath}/${name}.zsh ${zsh_comp_path}/_${name}
