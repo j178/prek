@@ -103,6 +103,7 @@ async fn install_partition(
 
             let installed_hook = hook
                 .language
+                .kind()
                 .install(store, hook.clone(), install_cwd, reporter)
                 .await
                 .with_context(|| format!("Failed to install hook `{hook}`"))?;
@@ -152,7 +153,7 @@ fn partition_hooks(hooks: Vec<Arc<Hook>>) -> Vec<Vec<Arc<Hook>>> {
 }
 
 fn same_install_partition(left: &Hook, right: &Hook) -> bool {
-    partition_language(left.language) == partition_language(right.language)
+    partition_language(left.language.kind()) == partition_language(right.language.kind())
         && left.repo().identity() == right.repo().identity()
         && left.additional_dependencies == right.additional_dependencies
 }

@@ -568,7 +568,7 @@ impl Language {
         self.backend().run(store, hook, filenames, reporter).await
     }
 
-    #[instrument(skip_all, fields(hook_id=%hook.id, language=%hook.language))]
+    #[instrument(skip_all, fields(hook_id=%hook.id, language=%hook.language.kind()))]
     pub(crate) async fn exec(
         &self,
         store: &Store,
@@ -593,7 +593,7 @@ impl Language {
 
 /// Try to extract metadata from the given hook.
 pub(crate) async fn extract_metadata(hook: &mut Hook) -> Result<()> {
-    match hook.language {
+    match hook.language.kind() {
         Language::Python => python::extract_metadata(hook).await,
         Language::Golang => golang::extract_go_mod_metadata(hook).await,
         Language::Bun

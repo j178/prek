@@ -26,7 +26,7 @@
         },
         "language": {
           "description": "The language of the hook. Tells prek how to install and run the hook.",
-          "$ref": "#/definitions/Language"
+          "$ref": "#/definitions/LanguageSpec"
         },
         "alias": {
           "description": "Not documented in the official docs.",
@@ -145,6 +145,17 @@
         "language"
       ]
     },
+    "LanguageSpec": {
+      "description": "A hook can select a language by name or configure one backend by name.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Language"
+        },
+        {
+          "$ref": "#/definitions/LanguageOptions"
+        }
+      ]
+    },
     "Language": {
       "type": "string",
       "enum": [
@@ -174,6 +185,26 @@
         "swift",
         "system"
       ]
+    },
+    "LanguageOptions": {
+      "type": "object",
+      "properties": {
+        "rust": {
+          "type": "object",
+          "properties": {
+            "package": {
+              "description": "Cargo package to install from the hook repository. Defaults to looking up the entry binary.",
+              "type": "string",
+              "pattern": "^\\S+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "rust"
+      ],
+      "additionalProperties": false
     },
     "FilePattern": {
       "description": "A file pattern, either a regex or glob pattern(s).",

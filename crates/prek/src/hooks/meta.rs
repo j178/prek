@@ -143,7 +143,7 @@ pub(crate) async fn check_hooks_apply(
         let hooks = project_hooks
             .iter()
             .filter(|hook| {
-                if hook.always_run || hook.language == Language::Fail {
+                if hook.always_run || hook.language.kind() == Language::Fail {
                     return false;
                 }
 

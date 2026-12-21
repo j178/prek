@@ -9,56 +9,10 @@ use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize};
 use strum::EnumCount;
 
+use super::language::{Language, LanguageSpec};
 use super::pattern::FilePattern;
 use super::priority::{Priority, deserialize_groups};
 use super::validate_minimum_version;
-
-#[derive(
-    Debug,
-    Copy,
-    Clone,
-    PartialEq,
-    Eq,
-    Hash,
-    Deserialize,
-    Serialize,
-    clap::ValueEnum,
-    strum::AsRefStr,
-    strum::Display,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[non_exhaustive]
-pub enum Language {
-    Bun,
-    Conda,
-    Coursier,
-    Dart,
-    Deno,
-    Docker,
-    DockerImage,
-    Dotnet,
-    Fail,
-    Golang,
-    Haskell,
-    Julia,
-    Lua,
-    Mise,
-    Node,
-    Perl,
-    Php,
-    Pygrep,
-    Python,
-    R,
-    Ruby,
-    Rust,
-    #[serde(alias = "unsupported_script")]
-    Script,
-    Swift,
-    #[serde(alias = "unsupported")]
-    System,
-}
 
 #[derive(
     Debug,
@@ -600,7 +554,7 @@ struct HookWire {
     id: String,
     name: Option<String>,
     entry: Option<String>,
-    language: Option<Language>,
+    language: Option<LanguageSpec>,
     priority: Option<Priority>,
     #[serde(default)]
     stage_fixed: bool,
@@ -673,7 +627,7 @@ pub(crate) struct ManifestHook {
     /// The command to run. It can contain arguments that will not be overridden.
     pub entry: String,
     /// The language of the hook. Tells prek how to install and run the hook.
-    pub language: Language,
+    pub language: LanguageSpec,
     #[cfg_attr(feature = "schemars", serde(flatten))]
     pub options: HookOptions,
 }
@@ -728,8 +682,8 @@ pub(crate) struct RemoteHook {
     pub name: Option<String>,
     /// Override the entrypoint. Not documented in the official docs but works.
     pub entry: Option<String>,
-    /// Override the language. Not documented in the official docs but works.
-    pub language: Option<Language>,
+    /// Override the hook language or configure its installation options.
+    pub language: Option<LanguageSpec>,
     /// Priority used by the scheduler to determine ordering and concurrency.
     /// Hooks with the same priority can run in parallel.
     ///
@@ -778,6 +732,10 @@ pub(crate) struct LocalHook {
     /// The command to run. It can contain arguments that will not be overridden.
     pub entry: String,
     /// The language of the hook. Tells prek how to install and run the hook.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(schema_with = "crate::schema::local_hook_language")
+    )]
     pub language: Language,
     /// Priority used by the scheduler to determine ordering and concurrency.
     /// Hooks with the same priority can run in parallel.
@@ -805,9 +763,15 @@ impl TryFrom<RemoteHook> for LocalHook {
             entry: hook
                 .entry
                 .ok_or_else(|| Self::Error::missing_field("entry"))?,
-            language: hook
-                .language
-                .ok_or_else(|| Self::Error::missing_field("language"))?,
+            language: match hook.language {
+                Some(LanguageSpec::Name(language)) => language,
+                Some(LanguageSpec::Options(_)) => {
+                    return Err(Self::Error::custom(
+                        "The Rust package option requires a remote hook repository",
+                    ));
+                }
+                None => return Err(Self::Error::missing_field("language")),
+            },
             priority: hook.priority,
             stage_fixed: hook.stage_fixed,
             groups: hook.groups,
@@ -878,7 +842,10 @@ impl TryFrom<RemoteHook> for MetaHook {
             }
         })?;
 
-        if hook_options.language.is_some_and(|l| l != Language::System) {
+        if hook_options
+            .language
+            .is_some_and(|language| language.kind() != Language::System)
+        {
             return Err(PredefinedHookWireError::InvalidLanguage {
                 kind: PredefinedHookKind::Meta,
             });
@@ -941,7 +908,10 @@ impl TryFrom<RemoteHook> for BuiltinHook {
             }
         })?;
 
-        if hook_options.language.is_some_and(|l| l != Language::System) {
+        if hook_options
+            .language
+            .is_some_and(|language| language.kind() != Language::System)
+        {
             return Err(PredefinedHookWireError::InvalidLanguage {
                 kind: PredefinedHookKind::Builtin,
             });

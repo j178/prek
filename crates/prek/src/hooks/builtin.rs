@@ -194,7 +194,7 @@ impl BuiltinHooks {
                 "Running hook `{}` with prek's bundled Rust implementation instead of `{}` (fast path); behavior and defaults may differ. Set `language: {}` for this hook or `PREK_NO_FAST_PATH=1` to run the pinned implementation",
                 hook.id,
                 hook.repo(),
-                hook.language,
+                hook.language.kind(),
             );
         }
         let future: HookFuture<'_> = match self {

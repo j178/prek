@@ -732,12 +732,39 @@ Gems specified in hook gemspec files and `additional_dependencies` are installed
 
 prek installs binaries via `cargo install --bins --locked` and runs the specified executable. The repository should contain a `Cargo.toml` that produces the binary referenced by `entry`. `additional_dependencies` and `language_version` are supported.
 
-!!! warning "Hooks from different packages in one Cargo workspace"
+When installing a remote hook, prek uses the executable name in `entry` to find the Cargo package
+by default. Hooks with different commands can still share an existing environment. If your hooks
+need different workspace members, set `language.rust.package` to the exact Cargo package name
+for each hook. For example, a hook with `entry: lint` can select the `lint-cli` package.
 
-    When two hooks use the same repository and revision, compatible Rust versions,
-    and identical `additional_dependencies`, prek may install only the first hook's
-    package. The second hook can fail to find its binary or silently run another
-    program with the same name on `PATH`. See [#3191](https://github.com/j178/prek/issues/3191).
+=== "prek.toml"
+
+    ```toml
+    [[repos]]
+    repo = "https://github.com/example/lint-hooks"
+    rev = "v1.0.0"
+
+    [[repos.hooks]]
+    id = "lint"
+    language.rust.package = "lint-cli"
+    ```
+
+=== ".pre-commit-config.yaml"
+
+    ```yaml
+    repos:
+      - repo: https://github.com/example/lint-hooks
+        rev: v1.0.0
+        hooks:
+          - id: lint
+            language:
+              rust:
+                package: lint-cli
+    ```
+
+The `package` option applies only to the remote hook repository and leaves `cli:` dependencies
+unchanged. Hooks that specify different package names get separate environments. See
+[`language`](configuration.md#language) for how to override options from a hook manifest.
 
 Only crates.io `cli:` dependencies use a preinstalled [`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall) when [`PREK_USE_CARGO_BINSTALL=1`](environment-variables.md#prek_use_cargo_binstall) is set. prek does not install cargo-binstall or change its telemetry settings. cargo-binstall falls back to compiling from source when it cannot find a suitable binary, unless the user disables its `compile` strategy.
 

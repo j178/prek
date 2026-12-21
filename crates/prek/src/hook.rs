@@ -18,8 +18,8 @@ use tracing::{instrument, trace};
 
 use crate::cli::run::HookRunReporter;
 use crate::config::{
-    self, BuiltinHook, Config, FilePattern, HookOptions, Language, LocalHook, ManifestHook,
-    MetaHook, PassFilenames, RemoteHook, Stages, read_manifest,
+    self, BuiltinHook, Config, FilePattern, HookOptions, Language, LanguageSpec, LocalHook,
+    ManifestHook, MetaHook, PassFilenames, RemoteHook, Stages, read_manifest,
 };
 use crate::hook_entry::{ExpandContext, HookEntry};
 use crate::hooks::{self, BuiltinHooks, FileReadCache, HookOutput, MetaHooks};
@@ -60,7 +60,7 @@ pub(crate) struct HookSpec {
     id: String,
     name: String,
     entry: String,
-    language: Language,
+    language: LanguageSpec,
     entry_overridden: bool,
     language_overridden: bool,
     priority: Option<config::Priority>,
@@ -81,7 +81,9 @@ impl HookSpec {
             spec.entry_overridden = true;
         }
         if let Some(language) = &config.language {
-            spec.language.clone_from(language);
+            if *language != LanguageSpec::Name(spec.language.kind()) {
+                spec.language.clone_from(language);
+            }
             spec.language_overridden = true;
         }
         spec.stage_fixed = config.stage_fixed;
@@ -97,7 +99,7 @@ impl HookSpec {
     }
 
     fn with_project_defaults(mut self, config: &Config) -> Self {
-        let language = self.language;
+        let language = self.language.kind();
         if let Some(default) = config
             .default_language_version
             .as_ref()
@@ -131,7 +133,7 @@ impl HookSpec {
     }
 
     fn validate(&self, repo: &Repo) -> Result<()> {
-        let language = self.language;
+        let language = self.language.kind();
         let additional_dependencies = self
             .options
             .additional_dependencies
@@ -201,7 +203,7 @@ impl From<LocalHook> for HookSpec {
             id: hook.id,
             name: hook.name,
             entry: hook.entry,
-            language: hook.language,
+            language: hook.language.into(),
             entry_overridden: false,
             language_overridden: false,
             priority: hook.priority,
@@ -218,7 +220,7 @@ impl From<MetaHook> for HookSpec {
             id: hook.id,
             name: hook.name,
             entry: String::new(),
-            language: Language::System,
+            language: Language::System.into(),
             entry_overridden: false,
             language_overridden: false,
             priority: hook.priority,
@@ -236,7 +238,7 @@ impl From<BuiltinHook> for HookSpec {
             entry: hook.id.clone(),
             id: hook.id,
             name: hook.name,
-            language: Language::System,
+            language: Language::System.into(),
             entry_overridden: false,
             language_overridden: false,
             priority: hook.priority,
@@ -468,7 +470,8 @@ impl HookImpl {
             return Ok((Self::Builtin(builtin), builtin.effect()));
         }
 
-        let mut effect = spec.language.effect();
+        let language = spec.language.kind();
+        let mut effect = language.effect();
         // Replacement commands and shell evaluation need not preserve a remote hook's effects.
         if effect == HookEffect::Unknown
             && !spec.entry_overridden
@@ -478,7 +481,7 @@ impl HookImpl {
         {
             effect = hooks::remote_hook_effect(remote, &spec.id);
         }
-        Ok((Self::Language(spec.language), effect))
+        Ok((Self::Language(language), effect))
     }
 }
 
@@ -493,7 +496,7 @@ pub(crate) struct Hook {
     pub id: String,
     pub name: String,
     pub entry: HookEntry,
-    pub language: Language,
+    pub language: LanguageSpec,
     pub alias: String,
     pub files: Option<FilePattern>,
     pub exclude: Option<FilePattern>,
@@ -593,8 +596,9 @@ impl Hook {
             _unused_keys: _,
         } = options;
 
-        let language_request = LanguageRequest::from_config(language, language_version.as_ref())
-            .map_err(|error| hook_error(&id, error))?;
+        let language_request =
+            LanguageRequest::from_config(language.kind(), language_version.as_ref())
+                .map_err(|error| hook_error(&id, error))?;
         let ctx = ExpandContext {
             hook_repo: repo.path().unwrap_or(project.path()),
             config_dir: project.config_dir(),
@@ -726,7 +730,8 @@ impl Hook {
     }
 
     pub(crate) fn needs_install_env(&self) -> bool {
-        !matches!(self.repo(), Repo::Meta | Repo::Builtin) && self.language.supports_install_env()
+        !matches!(self.repo(), Repo::Meta | Repo::Builtin)
+            && self.language.kind().supports_install_env()
     }
 
     /// Returns a lightweight view of the hook's environment requirement.
@@ -738,7 +743,7 @@ impl Hook {
         }
 
         Some(HookEnvRequirementRef {
-            language: self.language,
+            language: &self.language,
             repo: self.repo.identity(),
             dependencies: &self.additional_dependencies,
             language_request: &self.language_request,
@@ -748,7 +753,7 @@ impl Hook {
 
 #[derive(Debug)]
 pub(crate) struct HookEnvRequirement {
-    pub(crate) language: Language,
+    pub(crate) language: LanguageSpec,
     repo: Option<RepoIdentity>,
     dependencies: Vec<String>,
     language_request: LanguageRequest,
@@ -758,7 +763,7 @@ pub(crate) struct HookEnvRequirement {
 /// without allocating or cloning the dependency sequence.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HookEnvRequirementRef<'a> {
-    language: Language,
+    language: &'a LanguageSpec,
     repo: Option<RepoIdentityRef<'a>>,
     dependencies: &'a [String],
     language_request: &'a LanguageRequest,
@@ -775,13 +780,15 @@ impl HookEnvRequirement {
     ) -> Result<Option<Self>> {
         let hook_spec = hook_spec.with_project_defaults(config);
         let language = hook_spec.language;
-        if !language.supports_install_env() {
+        if !language.kind().supports_install_env() {
             return Ok(None);
         }
 
-        let language_request =
-            LanguageRequest::from_config(language, hook_spec.options.language_version.as_ref())
-                .with_context(|| format!("Invalid language_version for hook `{}`", hook_spec.id))?;
+        let language_request = LanguageRequest::from_config(
+            language.kind(),
+            hook_spec.options.language_version.as_ref(),
+        )
+        .with_context(|| format!("Invalid language_version for hook `{}`", hook_spec.id))?;
         let dependencies = hook_spec
             .options
             .additional_dependencies
@@ -797,7 +804,7 @@ impl HookEnvRequirement {
 
     pub(crate) fn as_ref(&self) -> HookEnvRequirementRef<'_> {
         HookEnvRequirementRef {
-            language: self.language,
+            language: &self.language,
             repo: self.repo.as_ref().map(RepoIdentity::as_ref),
             dependencies: &self.dependencies,
             language_request: &self.language_request,
@@ -809,7 +816,7 @@ impl HookEnvRequirementRef<'_> {
     /// Returns true if the installed environment satisfies this requirement.
     pub(crate) fn is_satisfied_by(&self, info: &InstallInfo) -> bool {
         info.is_current_schema()
-            && info.language == self.language
+            && &info.language == self.language
             && info.repo.as_ref().map(RepoIdentity::as_ref) == self.repo
             && info.dependencies == self.dependencies
             && self.language_request.satisfied_by(info)
@@ -847,7 +854,7 @@ const HOOK_MARKER: &str = ".prek-hook.json";
 pub(crate) const INSTALL_INFO_SCHEMA_VERSION: u8 = 1;
 
 impl InstalledHook {
-    #[instrument(skip_all, fields(hook_id=%self.id, language=%self.language))]
+    #[instrument(skip_all, fields(hook_id=%self.id, language=%self.language.kind()))]
     pub(crate) async fn run(
         &self,
         store: &Store,
@@ -906,7 +913,7 @@ impl InstalledHook {
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct InstallInfo {
     schema_version: u8,
-    pub(crate) language: Language,
+    pub(crate) language: LanguageSpec,
     pub(crate) language_version: semver::Version,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repo: Option<RepoIdentity>,
@@ -922,7 +929,7 @@ impl Clone for InstallInfo {
     fn clone(&self) -> Self {
         Self {
             schema_version: self.schema_version,
-            language: self.language,
+            language: self.language.clone(),
             language_version: self.language_version.clone(),
             repo: self.repo.clone(),
             dependencies: self.dependencies.clone(),
@@ -937,7 +944,7 @@ impl Clone for InstallInfo {
 impl InstallInfo {
     pub(crate) fn new(hook: &Hook, hooks_dir: &Path) -> Result<Self, Error> {
         Self::create(
-            hook.language,
+            hook.language.clone(),
             hook.repo.identity().map(RepoIdentity::from),
             hook.additional_dependencies.clone(),
             hooks_dir,
@@ -945,13 +952,14 @@ impl InstallInfo {
     }
 
     pub(crate) fn create(
-        language: Language,
+        language: impl Into<LanguageSpec>,
         repo: Option<RepoIdentity>,
         dependencies: Vec<String>,
         hooks_dir: &Path,
     ) -> Result<Self, Error> {
+        let language = language.into();
         let env_path = tempfile::Builder::new()
-            .prefix(&format!("{language}-"))
+            .prefix(&format!("{}-", language.kind()))
             .rand_bytes(20)
             .tempdir_in(hooks_dir)?;
 
@@ -995,7 +1003,7 @@ impl InstallInfo {
     }
 
     pub(crate) async fn check_health(&self) -> Result<()> {
-        self.language.check_health(self).await
+        self.language.kind().check_health(self).await
     }
 
     pub(crate) fn with_language_version(&mut self, version: semver::Version) -> &mut Self {
@@ -1077,7 +1085,7 @@ mod tests {
             id: "test-hook".to_string(),
             name: "original-name".to_string(),
             entry: "python3 -c 'print(1)'".to_string(),
-            language: Language::Python,
+            language: Language::Python.into(),
             options: HookOptions {
                 env: Some(base_env),
                 shell: Some(Shell::Sh),
@@ -1167,7 +1175,9 @@ mod tests {
                     shell: Bash,
                 },
             ),
-            language: Python,
+            language: Name(
+                Python,
+            ),
             alias: "alias-1",
             files: None,
             exclude: None,
@@ -1240,7 +1250,7 @@ mod tests {
             id: "test-hook".to_string(),
             name: "test-hook".to_string(),
             entry: "python3 -c 'print(1)'".to_string(),
-            language: Language::Python,
+            language: Language::Python.into(),
             entry_overridden: false,
             language_overridden: false,
             priority: None,
@@ -1266,7 +1276,7 @@ mod tests {
             id: "test-hook".to_string(),
             name: "test-hook".to_string(),
             entry: "python3 -c 'print(1)'".to_string(),
-            language: Language::Python,
+            language: Language::Python.into(),
             entry_overridden: false,
             language_overridden: false,
             priority: None,
@@ -1296,7 +1306,7 @@ mod tests {
             id: "test-hook".to_string(),
             name: "test-hook".to_string(),
             entry: "python -m test".to_string(),
-            language: Language::Python,
+            language: Language::Python.into(),
             entry_overridden: false,
             language_overridden: false,
             priority: None,
@@ -1333,7 +1343,7 @@ mod tests {
             id: "test-hook".to_string(),
             name: "test-hook".to_string(),
             entry: "python3 -c 'print(1)'".to_string(),
-            language: Language::Python,
+            language: Language::Python.into(),
             entry_overridden: false,
             language_overridden: false,
             priority: None,
@@ -1364,7 +1374,7 @@ mod tests {
             id: "test-hook".to_string(),
             name: "test-hook".to_string(),
             entry: "python3 -c 'print(1)'".to_string(),
-            language: Language::Python,
+            language: Language::Python.into(),
             entry_overridden: false,
             language_overridden: false,
             priority: None,
@@ -1395,7 +1405,7 @@ mod tests {
             id: "test-hook".to_string(),
             name: "test-hook".to_string(),
             entry: "python3 -c 'print(1)'".to_string(),
-            language: Language::Python,
+            language: Language::Python.into(),
             entry_overridden: false,
             language_overridden: false,
             priority: None,
@@ -1434,7 +1444,7 @@ mod tests {
             id: "test-hook".to_string(),
             name: "test-hook".to_string(),
             entry: "./hook.py".to_string(),
-            language: Language::Python,
+            language: Language::Python.into(),
             entry_overridden: false,
             language_overridden: false,
             priority: None,
@@ -1510,7 +1520,7 @@ mod tests {
         let dependencies = vec![repo.to_string()];
         let language_request = LanguageRequest::parse(Language::Python, "")?;
         let remote_requirement = HookEnvRequirementRef {
-            language: Language::Python,
+            language: &Language::Python.into(),
             repo: Some(repo),
             dependencies: &dependencies,
             language_request: &language_request,
@@ -1544,7 +1554,7 @@ mod tests {
             let language_request =
                 LanguageRequest::from_config(Language::Python, Some(&language_version))?;
             let requirement = HookEnvRequirementRef {
-                language: Language::Python,
+                language: &Language::Python.into(),
                 repo: None,
                 dependencies: &dependencies,
                 language_request: &language_request,
@@ -1592,7 +1602,7 @@ mod tests {
             id: "test-hook".to_string(),
             name: "test-hook".to_string(),
             entry: entry.to_string(),
-            language,
+            language: language.into(),
             entry_overridden: false,
             language_overridden: false,
             priority: None,

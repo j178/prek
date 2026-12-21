@@ -1,4 +1,5 @@
 mod hook;
+mod language;
 mod pattern;
 mod priority;
 mod project_toml;
@@ -15,11 +16,11 @@ use owo_colors::OwoColorize;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Deserializer};
 
-pub(crate) use hook::Language;
 pub(crate) use hook::{
     BuiltinHook, HookOptions, HookType, LanguageVersion, LocalHook, Manifest, ManifestHook,
     MetaHook, PassFilenames, RemoteHook, Shell, Stage, Stages, ToolchainPreference,
 };
+pub(crate) use language::{Language, LanguageOptions, LanguageSpec};
 pub(crate) use pattern::{FilePattern, GlobPatterns};
 pub(crate) use priority::{Priority, PriorityAlias, validate_group_name};
 pub(crate) use project_toml::{has_project_config, parse_project_toml, read_config_for_hash};
@@ -1099,6 +1100,57 @@ mod tests {
         8 |         exclude_types: [not-a-real-tag]
           |                        ^ Type tag `not-a-real-tag` is not recognized. Check for typos or upgrade prek to get new tags.
         "#);
+    }
+
+    /// A typo inside a language object should point to the offending field.
+    #[test]
+    fn language_option_error_location() {
+        let yaml = indoc::indoc! {r"
+            - id: lint
+              name: Lint
+              entry: lint
+              language:
+                rust:
+                  packages: lint-cli
+        "};
+        let err = serde_saphyr::from_str::<Manifest>(yaml).unwrap_err();
+        insta::assert_snapshot!(err, @"
+        error: line 6 column 7: unknown field `packages`, expected `package`
+         --> <input>:6:7
+          |
+        4 |   language:
+        5 |     rust:
+        6 |       packages: lint-cli
+          |       ^ unknown field `packages`, expected `package`
+        ");
+    }
+
+    /// A language object must select one language and use a valid package name.
+    #[test]
+    fn invalid_language_options() {
+        for language in ["{rust: {}, python: {}}", "{rust: {package: ''}}"] {
+            assert!(
+                serde_saphyr::from_str::<LanguageSpec>(language).is_err(),
+                "{language}"
+            );
+        }
+    }
+
+    /// A local Rust hook can use an empty object but cannot install a repository package.
+    #[test]
+    fn local_rust_language_options() -> Result<()> {
+        let local = |options: &str| {
+            serde_saphyr::from_str::<LocalHook>(&indoc::formatdoc! {r"
+                id: lint
+                name: Lint
+                entry: lint
+                language:
+                  rust: {options}
+            "})
+        };
+        assert_eq!(local("{}")?.language, Language::Rust);
+        assert!(local("{package: lint-cli}").is_err());
+        Ok(())
     }
 
     #[test]

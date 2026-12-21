@@ -221,8 +221,8 @@ pub(crate) async fn cache_gc(
 
     // Mark tools/caches from hook languages.
     for requirement in &used_env_requirements {
-        used_tools.extend(requirement.language.tool_buckets());
-        used_cache.extend(requirement.language.cache_buckets());
+        used_tools.extend(requirement.language.kind().tool_buckets());
+        used_cache.extend(requirement.language.kind().cache_buckets());
     }
 
     // Mark hook environments by matching already-installed env metadata.
@@ -450,7 +450,7 @@ fn mark_tool_versions_from_install_info(
     // NOTE: `InstallInfo.toolchain` is typically the executable path (e.g.
     // tools/go/1.24.0/bin/go). We keep the first path component under the tool bucket.
     // If we can't recognize it, we do nothing (and GC will keep all versions).
-    for bucket in info.language.tool_buckets() {
+    for bucket in info.language.kind().tool_buckets() {
         let bucket_root = store.tools_path(*bucket);
         if let Some(version) = tool_version_dir_name(&bucket_root, &info.toolchain) {
             used_tool_versions
@@ -615,7 +615,7 @@ fn sweep_dir_by_name(
                 }
                 RemovalKind::HookEnvs => {
                     if let Some(info) = InstallInfo::read(&path) {
-                        item.label = format!("{} env", info.language.as_ref());
+                        item.label = format!("{} env", info.language.kind());
                         item.lines = hook_detail_lines(&info);
                     }
                 }
@@ -735,7 +735,7 @@ fn hook_detail_lines(info: &InstallInfo) -> Vec<String> {
     lines.push(format!(
         "{}: {} ({})",
         "language".dimmed().bold(),
-        info.language.as_ref(),
+        info.language.kind(),
         info.language_version
     ));
 
