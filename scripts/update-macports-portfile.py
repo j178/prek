@@ -69,7 +69,7 @@ long_description    {*}${description}
 
 categories          devel
 installs_libs       no
-license             {license}
+license             MIT
 maintainers         {@j178 j178.dev:hi} openmaintainer
 homepage            https://prek.j178.dev
 
@@ -286,17 +286,10 @@ def create_macports_pull_request(version: str, portfile_text: str) -> str:
 
 
 def render_portfile(
-    *,
-    version: str,
-    license_name: str,
-    rmd160: str,
-    sha256: str,
-    size: int,
-    cargo_crates: str,
+    *, version: str, rmd160: str, sha256: str, size: int, cargo_crates: str
 ) -> str:
     return (
         PORTFILE_TEMPLATE.replace("{version}", version)
-        .replace("{license}", license_name)
         .replace("{rmd160}", rmd160)
         .replace("{sha256}", sha256)
         .replace("{size}", str(size))
@@ -315,14 +308,7 @@ def main() -> None:
     default_portfile = Path("/tmp/prek-Portfile")
     portfile = Path(os.environ.get("PORTFILE", str(default_portfile)))
 
-    tag = current_tag(root)
-    version = tag.removeprefix("v")
-    pyproject = run(
-        ["git", "-C", str(root), "show", f"{tag}:pyproject.toml"], capture=True
-    )
-    license_id = tomllib.loads(pyproject)["project"]["license"]
-    # MacPorts uses the license name and omits the .0 in whole versions.
-    license_name = license_id.removeprefix("LicenseRef-").removesuffix(".0")
+    version = current_tag(root).removeprefix("v")
 
     distfile = download_distfile(version)
     rmd160 = file_digest("ripemd160", distfile)
@@ -332,7 +318,6 @@ def main() -> None:
     cargo_crates = generate_cargo_crates(distfile, version)
     text = render_portfile(
         version=version,
-        license_name=license_name,
         rmd160=rmd160,
         sha256=sha256,
         size=size,

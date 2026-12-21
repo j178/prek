@@ -78,16 +78,5 @@ jobs:
             exit 1
           fi
           komac sync
-          output="$RUNNER_TEMP/winget"
-          komac update j178.Prek --version "$version" --output "$output" --exit --urls "${urls[@]}"
-
-          # komac carries over the previous release's license. Use the requested tag's terms.
-          license=$(gh api -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$GITHUB_REPOSITORY/contents/pyproject.toml?ref=$RELEASE_TAG" \
-            | yq -e -p toml '.project.license | sub("^LicenseRef-", "")')
-          LICENSE_NAME="$license" yq -i '
-            .License = strenv(LICENSE_NAME) |
-            .LicenseUrl = "https://github.com/\(strenv(GITHUB_REPOSITORY))/blob/\(strenv(RELEASE_TAG))/LICENSE"
-          ' "$output"/manifests/j/j178/Prek/*/*.locale.*.yaml
-          komac submit "$output" --yes
+          komac update j178.Prek --version "$version" --submit --urls "${urls[@]}"
           komac cleanup --only-merged
