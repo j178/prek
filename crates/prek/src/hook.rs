@@ -81,9 +81,7 @@ impl HookSpec {
             spec.entry_overridden = true;
         }
         if let Some(language) = &config.language {
-            if *language != LanguageSpec::Name(spec.language.kind()) {
-                spec.language.clone_from(language);
-            }
+            spec.language.apply_override(language);
             spec.language_overridden = true;
         }
         spec.stage_fixed = config.stage_fixed;
@@ -203,7 +201,7 @@ impl From<LocalHook> for HookSpec {
             id: hook.id,
             name: hook.name,
             entry: hook.entry,
-            language: hook.language.into(),
+            language: hook.language,
             entry_overridden: false,
             language_overridden: false,
             priority: hook.priority,
@@ -816,7 +814,7 @@ impl HookEnvRequirementRef<'_> {
     /// Returns true if the installed environment satisfies this requirement.
     pub(crate) fn is_satisfied_by(&self, info: &InstallInfo) -> bool {
         info.is_current_schema()
-            && &info.language == self.language
+            && self.language.is_satisfied_by(&info.language)
             && info.repo.as_ref().map(RepoIdentity::as_ref) == self.repo
             && info.dependencies == self.dependencies
             && self.language_request.satisfied_by(info)
@@ -1532,6 +1530,32 @@ mod tests {
 
         assert!(remote_requirement.is_satisfied_by(&install_info));
         assert!(!local_requirement.is_satisfied_by(&install_info));
+        Ok(())
+    }
+
+    /// A component override keeps the manifest's package and replaces, or clears,
+    /// its list. An environment with extra components is still usable.
+    #[test]
+    fn rust_component_overrides() -> Result<()> {
+        let manifest: ManifestHook = serde_saphyr::from_str(indoc::indoc! {r"
+            id: lint
+            name: lint
+            entry: lint
+            language: {rust: {package: lint-cli, components: [clippy]}}
+        "})?;
+        let project = |options: &str| -> Result<_> {
+            let hook =
+                serde_saphyr::from_str(&format!("id: lint\nlanguage: {{rust: {{{options}}}}}"))?;
+            Ok(HookSpec::from_remote(manifest.clone(), &hook).language)
+        };
+        let replacement = project("components: [rustfmt]")?;
+        assert_eq!(replacement.rust_package(), Some("lint-cli"));
+        assert_eq!(replacement.rust_components(), &["rustfmt"]);
+        assert_eq!(project("package: other")?.rust_components(), &["clippy"]);
+        let cleared = project("components: []")?;
+        assert!(cleared.is_satisfied_by(&manifest.language));
+        assert!(!manifest.language.is_satisfied_by(&cleared));
+        assert!(!replacement.is_satisfied_by(&manifest.language));
         Ok(())
     }
 

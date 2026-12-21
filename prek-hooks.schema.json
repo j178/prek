@@ -190,20 +190,31 @@
       "type": "object",
       "properties": {
         "rust": {
-          "type": "object",
-          "properties": {
-            "package": {
-              "description": "Cargo package to install from the hook repository. Defaults to looking up the entry binary.",
-              "type": "string",
-              "pattern": "^\\S+$"
-            }
-          },
-          "additionalProperties": false
+          "$ref": "#/definitions/RustOptions"
         }
       },
       "required": [
         "rust"
       ],
+      "additionalProperties": false
+    },
+    "RustOptions": {
+      "type": "object",
+      "properties": {
+        "package": {
+          "description": "Cargo package to install from the hook repository. Defaults to looking up the entry binary.",
+          "type": "string",
+          "pattern": "^\\S+$"
+        },
+        "components": {
+          "description": "Components required in the selected Rust toolchain.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+          }
+        }
+      },
       "additionalProperties": false
     },
     "FilePattern": {

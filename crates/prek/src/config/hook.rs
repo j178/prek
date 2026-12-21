@@ -736,7 +736,7 @@ pub(crate) struct LocalHook {
         feature = "schemars",
         schemars(schema_with = "crate::schema::local_hook_language")
     )]
-    pub language: Language,
+    pub language: LanguageSpec,
     /// Priority used by the scheduler to determine ordering and concurrency.
     /// Hooks with the same priority can run in parallel.
     pub priority: Option<Priority>,
@@ -764,12 +764,12 @@ impl TryFrom<RemoteHook> for LocalHook {
                 .entry
                 .ok_or_else(|| Self::Error::missing_field("entry"))?,
             language: match hook.language {
-                Some(LanguageSpec::Name(language)) => language,
-                Some(LanguageSpec::Options(_)) => {
+                Some(language) if language.rust_package().is_some() => {
                     return Err(Self::Error::custom(
                         "The Rust package option requires a remote hook repository",
                     ));
                 }
+                Some(language) => language,
                 None => return Err(Self::Error::missing_field("language")),
             },
             priority: hook.priority,

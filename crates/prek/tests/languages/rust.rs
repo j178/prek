@@ -66,6 +66,85 @@ repos:
         Ok(())
     }
 
+    /// Standalone tools satisfy component requests until a required executable disappears.
+    #[test]
+    fn standalone_components_are_checked_on_reuse() -> Result<()> {
+        use assert_cmd::assert::OutputAssertExt;
+
+        let (context, path) = context("stable")?;
+        context.write_config(
+            context
+                .read(".pre-commit-config.yaml")
+                .replace("language: rust", "language: {rust: {components: [clippy]}}"),
+        );
+        context.write_executable_file("rust/bin/cargo-clippy", "#!/bin/sh\n");
+        context.write_executable_file("rust/bin/clippy-driver", "#!/bin/sh\n");
+        context.git().add(".pre-commit-config.yaml");
+        context.run().env("PATH", &path).assert().success();
+
+        fs_err::remove_file(context.child("rust/bin/clippy-driver"))?;
+        cmd_snapshot!(context, context.run().env("PATH", &path), @"
+        success: false
+        exit_code: 2
+        ----- stdout -----
+
+        ----- stderr -----
+        error: Failed to install hook `rust`
+          caused by: Failed to install rust
+          caused by: No suitable Rust toolchain with components [clippy] found for toolchain policy: only-system (downloads disabled)
+        ");
+        Ok(())
+    }
+
+    /// A second hook can extend an existing managed compiler without reinstalling it.
+    #[test]
+    fn managed_components() -> Result<()> {
+        use assert_cmd::assert::OutputAssertExt;
+
+        let (context, path) = context("stable")?;
+        let config = context
+            .read(".pre-commit-config.yaml")
+            .replace("only-system", "only-managed");
+        context.write_executable_file("rust/bin/rustup", indoc::indoc! {r#"
+            #!/bin/sh
+            set -eu
+            bin="$RUSTUP_HOME/toolchains/stable-test/bin"
+            case "$*" in
+                "toolchain install "*"--component rustfmt "*)
+                    /bin/mkdir -p "$bin"
+                    /bin/cp "$RUST_TEST_ROOT/rust/bin/rustc" "$RUST_TEST_ROOT/rust/bin/cargo" "$bin/"
+                    /bin/cp "$bin/cargo" "$bin/cargo-fmt"
+                    /bin/cp "$bin/rustc" "$bin/rustfmt"
+                    echo "stable-test installed"
+                    ;;
+                "component add --toolchain stable-test clippy")
+                    /bin/cp "$bin/cargo" "$bin/cargo-clippy"
+                    /bin/cp "$bin/rustc" "$bin/clippy-driver"
+                    ;;
+                *) exit 1 ;;
+            esac
+        "#});
+        for components in ["rustfmt", "rustfmt, clippy"] {
+            context.write_config(config.replace(
+                "language: rust",
+                &format!("language: {{rust: {{components: [{components}]}}}}"),
+            ));
+            context.git().add(".");
+            context
+                .run()
+                .env("PATH", &path)
+                .env("RUST_TEST_ROOT", context.work_dir().path())
+                .assert()
+                .success();
+        }
+        let bin = context
+            .home_dir()
+            .child("tools/rustup/toolchains/stable-test/bin");
+        assert!(bin.child("rustfmt").is_file());
+        assert!(bin.child("cargo-clippy").is_file());
+        Ok(())
+    }
+
     #[test]
     fn requires_cargo_beside_rustc() -> Result<()> {
         let (context, _) = context("stable")?;

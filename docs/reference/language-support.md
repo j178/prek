@@ -784,9 +784,55 @@ Supported formats:
 prek supports Rust installed through system package managers as well as rustup.
 For system installations, `rustc` and `cargo` must be in the same directory.
 
+#### Toolchain components
+
+Use `language.rust.components` to request [rustup components](https://rust-lang.github.io/rustup/concepts/components.html)
+for a local or remote hook. For example, a local hook can run Clippy without asking each developer to
+install it first.
+
+=== "prek.toml"
+
+    ```toml
+    [[repos]]
+    repo = "local"
+
+    [[repos.hooks]]
+    id = "clippy"
+    name = "Clippy"
+    language.rust.components = ["clippy"]
+    entry = "cargo clippy"
+    types = ["rust"]
+    pass_filenames = false
+    ```
+
+=== ".pre-commit-config.yaml"
+
+    ```yaml
+    repos:
+      - repo: local
+        hooks:
+          - id: clippy
+            name: Clippy
+            language:
+              rust:
+                components: [clippy]
+            entry: cargo clippy
+            types: [rust]
+            pass_filenames: false
+    ```
+
+prek checks for the requested components even when reusing a cached environment. When downloads
+are allowed, prek can add missing components to a managed toolchain. It never modifies a system
+toolchain. With `preference: only-system`, a matching system toolchain must already have the components.
+
+The project's list replaces the manifest's list. Set `components: []` to clear the requirement.
+For components available only on nightly, such as `miri`, also set `language_version: nightly`.
+
 #### Toolchain profile
 
-When prek installs a managed Rust toolchain it uses `rustup`'s `minimal` profile by default (just `rustc`, `rust-std`, and `cargo`). Set the [`PREK_RUST_PROFILE`](environment-variables.md#prek_rust_profile) environment variable to `default` or `complete` to include extra components such as `rustfmt` and `clippy`.
+New managed toolchains use rustup's `minimal` profile (`rustc`, `rust-std`, and `cargo`) by default.
+[`PREK_RUST_PROFILE`](environment-variables.md#prek_rust_profile) changes the initial profile.
+Hook components are installed in addition to that profile.
 
 !!! note "prek-only"
 

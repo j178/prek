@@ -13,7 +13,9 @@ Config {
                         id: "cargo-fmt",
                         name: "cargo fmt",
                         entry: "cargo fmt --",
-                        language: System,
+                        language: Name(
+                            System,
+                        ),
                         priority: None,
                         stage_fixed: false,
                         groups: None,

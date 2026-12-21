@@ -149,7 +149,7 @@ available. prek does not install these tools. See
 ### `PREK_RUST_PROFILE`
 
 Override the `rustup` profile used when installing managed Rust toolchains (`minimal`, `default`, or `complete`). Defaults to `minimal`. Set to `default` to include `rustfmt` and `clippy`.
-See [Rust language support](language-support.md#rust) for details.
+To require components on existing toolchains as well, set [`language.rust.components`](language-support.md#toolchain-components).
 
 ### `PREK_USE_CARGO_BINSTALL`
 

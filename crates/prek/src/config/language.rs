@@ -64,12 +64,32 @@ pub(crate) enum LanguageSpec {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub(crate) enum LanguageOptions {
-    Rust {
-        /// Cargo package to install from the hook repository. Defaults to looking up the entry binary.
-        #[serde(default, deserialize_with = "deserialize_package")]
-        #[cfg_attr(feature = "schemars", schemars(regex(pattern = r"^\S+$")))]
-        package: Option<String>,
-    },
+    Rust(RustOptions),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub(crate) struct RustOptions {
+    /// Cargo package to install from the hook repository. Defaults to looking up the entry binary.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_package",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schemars", schemars(regex(pattern = r"^\S+$")))]
+    package: Option<String>,
+    /// Components required in the selected Rust toolchain.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_components",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(inner(regex(pattern = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")))
+    )]
+    components: Option<Vec<String>>,
 }
 
 fn deserialize_package<'de, D: Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
@@ -82,11 +102,88 @@ fn deserialize_package<'de, D: Deserializer<'de>>(de: D) -> Result<Option<String
     Ok(Some(name))
 }
 
+fn deserialize_components<'de, D: Deserializer<'de>>(
+    de: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    // Deserializing YAML directly into String also accepts numbers and booleans.
+    let values = Vec::<serde_json::Value>::deserialize(de)?;
+    let mut components = Vec::with_capacity(values.len());
+    for value in values {
+        let serde_json::Value::String(name) = value else {
+            return Err(D::Error::custom("expected a Rust component name"));
+        };
+        if !name.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(D::Error::custom(format!(
+                "invalid Rust component name `{name}`"
+            )));
+        }
+        components.push(name);
+    }
+    components.sort_unstable();
+    components.dedup();
+    Ok(Some(components))
+}
+
 impl LanguageSpec {
     pub(crate) fn kind(&self) -> Language {
         match self {
             Self::Name(language) => *language,
-            Self::Options(LanguageOptions::Rust { .. }) => Language::Rust,
+            Self::Options(LanguageOptions::Rust(_)) => Language::Rust,
+        }
+    }
+
+    pub(crate) fn rust_package(&self) -> Option<&str> {
+        match self {
+            Self::Options(LanguageOptions::Rust(options)) => options.package.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn rust_components(&self) -> &[String] {
+        match self {
+            Self::Options(LanguageOptions::Rust(options)) => {
+                options.components.as_deref().unwrap_or_default()
+            }
+            _ => &[],
+        }
+    }
+
+    /// Keep manifest options omitted by a project override of the same language.
+    pub(crate) fn apply_override(&mut self, project: &Self) {
+        match (self, project) {
+            (current, Self::Name(language)) if current.kind() == *language => {}
+            (
+                Self::Options(LanguageOptions::Rust(base)),
+                Self::Options(LanguageOptions::Rust(overrides)),
+            ) => {
+                if overrides.package.is_some() {
+                    base.package.clone_from(&overrides.package);
+                }
+                if overrides.components.is_some() {
+                    base.components.clone_from(&overrides.components);
+                }
+            }
+            (current, project) => current.clone_from(project),
+        }
+    }
+
+    pub(crate) fn is_satisfied_by(&self, installed: &Self) -> bool {
+        if self.kind() != installed.kind() {
+            return false;
+        }
+        match self.kind() {
+            Language::Rust => {
+                self.rust_package() == installed.rust_package()
+                    && self
+                        .rust_components()
+                        .iter()
+                        .all(|name| installed.rust_components().contains(name))
+            }
+            _ => self == installed,
         }
     }
 }
@@ -121,7 +218,11 @@ impl<'de> Deserialize<'de> for LanguageSpec {
                 }
                 // Empty options must inherit the same settings and reuse the same
                 // environment as the bare language name.
-                if let LanguageOptions::Rust { package: None } = options {
+                if let LanguageOptions::Rust(RustOptions {
+                    package: None,
+                    components: None,
+                }) = options
+                {
                     return Ok(LanguageSpec::Name(Language::Rust));
                 }
                 Ok(LanguageSpec::Options(options))

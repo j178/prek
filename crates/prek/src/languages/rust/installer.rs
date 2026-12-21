@@ -9,7 +9,7 @@ use tracing::{debug, trace, warn};
 use crate::fs::LockedFile;
 use crate::languages::rust::RustRequest;
 use crate::languages::rust::rustup::Rustup;
-use crate::languages::rust::toolchain::RustToolchain;
+use crate::languages::rust::toolchain::{RustToolchain, check_components, missing_components};
 use crate::languages::rust::version::Channel;
 use crate::languages::version::{ToolchainPolicy, ToolchainSource};
 use crate::store::{Store, ToolBucket};
@@ -19,14 +19,16 @@ pub(crate) struct RustInstaller<'a> {
     store: &'a Store,
     root: PathBuf,
     cwd: &'a Path,
+    components: &'a [String],
 }
 
 impl<'a> RustInstaller<'a> {
-    pub(crate) fn new(store: &'a Store, cwd: &'a Path) -> Self {
+    pub(crate) fn new(store: &'a Store, cwd: &'a Path, components: &'a [String]) -> Self {
         Self {
             store,
             root: store.tools_path(ToolBucket::Rustup),
             cwd,
+            components,
         }
     }
 
@@ -37,7 +39,7 @@ impl<'a> RustInstaller<'a> {
     ) -> Result<RustToolchain> {
         for &source in policy.search_order() {
             let result = match source {
-                ToolchainSource::Managed => self.find_managed(request).await?,
+                ToolchainSource::Managed => self.find_managed(request, self.components).await?,
                 ToolchainSource::System => self.find_system(request).await?,
             };
 
@@ -48,16 +50,26 @@ impl<'a> RustInstaller<'a> {
         }
 
         if !policy.allows_download() {
+            if !self.components.is_empty() {
+                anyhow::bail!(
+                    "No suitable Rust toolchain with components [{}] found for toolchain policy: {policy}",
+                    self.components.join(", ")
+                );
+            }
             anyhow::bail!("No suitable Rust version found for toolchain policy: {policy}");
         }
 
         self.download(request).await
     }
 
-    async fn find_managed(&self, request: &RustRequest) -> Result<Option<RustToolchain>> {
+    async fn find_managed(
+        &self,
+        request: &RustRequest,
+        components: &[String],
+    ) -> Result<Option<RustToolchain>> {
         let paths = self.list_managed_toolchains().await?;
 
-        Ok(Self::select_toolchain(paths, request, None).await)
+        Ok(Self::select_toolchain(paths, request, components, None).await)
     }
 
     async fn list_managed_toolchains(&self) -> Result<Vec<PathBuf>> {
@@ -94,7 +106,13 @@ impl<'a> RustInstaller<'a> {
         if let Some(rustup) = Rustup::find(&self.root) {
             let paths = rustup.list_toolchains().await?;
 
-            return Ok(Self::select_toolchain(paths, request, Some(&managed_root)).await);
+            return Ok(Self::select_toolchain(
+                paths,
+                request,
+                self.components,
+                Some(&managed_root),
+            )
+            .await);
         }
 
         Ok(None)
@@ -117,7 +135,7 @@ impl<'a> RustInstaller<'a> {
         }
 
         let version = RustToolchain::query_version(&rustc).await?;
-        if !request.matches(&version) {
+        if !request.matches(&version) || !missing_components(&rustc, self.components).is_empty() {
             return Ok(None);
         }
 
@@ -127,6 +145,7 @@ impl<'a> RustInstaller<'a> {
     async fn select_toolchain(
         paths: impl IntoIterator<Item = PathBuf>,
         request: &RustRequest,
+        components: &[String],
         excluded_root: Option<&Path>,
     ) -> Option<RustToolchain> {
         let mut toolchains: Vec<_> = futures_util::stream::iter(paths)
@@ -153,7 +172,9 @@ impl<'a> RustInstaller<'a> {
                 }
             }
 
-            if !request.matches(&toolchain.version) {
+            if !request.matches(&toolchain.version)
+                || !missing_components(&toolchain.rustc, components).is_empty()
+            {
                 continue;
             }
 
@@ -169,17 +190,26 @@ impl<'a> RustInstaller<'a> {
         fs_err::tokio::create_dir_all(&self.root).await?;
         let _lock = LockedFile::acquire(self.root.join(".lock"), "rustup").await?;
 
-        // Another process may have installed a matching toolchain while we waited.
-        if let Some(toolchain) = self.find_managed(request).await? {
-            return Ok(toolchain);
-        }
-
-        let toolchain = Self::resolve_version(request).await?;
-        debug!(%toolchain, "Installing Rust toolchain");
-
-        let path = rustup.install_toolchain(&self.root, &toolchain).await?;
-
-        RustToolchain::inspect_dir(&path).await
+        // Recheck under the lock. Another hook may have installed the compiler
+        // with a different set of components while we were waiting.
+        let toolchain = if let Some(toolchain) = self.find_managed(request, &[]).await? {
+            let missing = missing_components(&toolchain.rustc, self.components);
+            if !missing.is_empty() {
+                rustup
+                    .add_components(&self.root, &toolchain.rustc, &missing)
+                    .await?;
+            }
+            toolchain
+        } else {
+            let name = Self::resolve_version(request).await?;
+            debug!(%name, "Installing Rust toolchain");
+            let path = rustup
+                .install_toolchain(&self.root, &name, self.components)
+                .await?;
+            RustToolchain::inspect_dir(&path).await?
+        };
+        check_components(&toolchain.rustc, self.components)?;
+        Ok(toolchain)
     }
 
     async fn resolve_version(req: &RustRequest) -> Result<String> {

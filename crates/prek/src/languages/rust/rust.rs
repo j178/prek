@@ -12,13 +12,12 @@ use serde::Deserialize;
 use tracing::debug;
 
 use crate::cli::reporter::HookInstallReporter;
-use crate::config::{LanguageOptions, LanguageSpec};
 use crate::fs::is_executable;
 use crate::git::GitCommandExt;
 use crate::hook::{Hook, InstallInfo, InstalledHook, Repo};
 use crate::languages::rust::RustRequest;
 use crate::languages::rust::installer::RustInstaller;
-use crate::languages::rust::toolchain::RustToolchain;
+use crate::languages::rust::toolchain::{RustToolchain, check_components};
 use crate::languages::{ExecutionEnvironment, LanguageBackend};
 use crate::process::Cmd;
 use crate::store::{CacheBucket, Store};
@@ -302,10 +301,7 @@ async fn install_hook_project(
     new_path: &OsStr,
 ) -> anyhow::Result<()> {
     let binary;
-    let selector = if let LanguageSpec::Options(LanguageOptions::Rust {
-        package: Some(name),
-    }) = &hook.language
-    {
+    let selector = if let Some(name) = hook.language.rust_package() {
         PackageSelector::Package(name)
     } else {
         let argv = hook.entry.argv()?;
@@ -489,7 +485,7 @@ impl LanguageBackend for Rust {
 
         // 1. Install Rust
         let cargo_home = store.cache_path(CacheBucket::Cargo);
-        let installer = RustInstaller::new(store, install_cwd);
+        let installer = RustInstaller::new(store, install_cwd, hook.language.rust_components());
         let version: &RustRequest = hook.language_request.version();
         let rust = installer
             .install(version, hook.language_request.toolchain_policy())
@@ -552,7 +548,11 @@ impl LanguageBackend for Rust {
         })
     }
 
-    async fn check_health(&self, _info: &InstallInfo) -> anyhow::Result<()> {
+    async fn check_health(&self, info: &InstallInfo) -> anyhow::Result<()> {
+        let components = info.language.rust_components();
+        if !components.is_empty() {
+            check_components(&rustc_path(info), components)?;
+        }
         Ok(())
     }
 
