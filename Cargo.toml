@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.98"
 repository = "https://github.com/j178/prek"
 homepage = "https://prek.j178.dev/"
+license = "LicenseRef-MITNC-1.0"
 
 # tombi: format.rules.table-keys-order = "ascending"
 [workspace.dependencies]
