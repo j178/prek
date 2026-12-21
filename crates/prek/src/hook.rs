@@ -1069,8 +1069,8 @@ mod tests {
     use crate::workspace::Project;
 
     use super::{
-        Hook, HookEnvRequirementRef, INSTALL_INFO_SCHEMA_VERSION, InstallInfo, Repo,
-        RepoIdentityRef,
+        Hook, HookEnvRequirement, HookEnvRequirementRef, INSTALL_INFO_SCHEMA_VERSION, InstallInfo,
+        Repo, RepoIdentityRef,
     };
 
     #[test]
@@ -1536,6 +1536,48 @@ mod tests {
         assert!(!matches(&other, &cached));
         info.extra.remove("rust_binary");
         assert!(!matches(&first, &info));
+        Ok(())
+    }
+
+    /// Cache GC must expand the remote Rust executable just as installation does.
+    #[tokio::test]
+    async fn rust_cache_gc_matches_expanded_executable() -> Result<()> {
+        let (temp, project) = setup_hook_test()?;
+        let hook = build_hook(
+            project.clone(),
+            temp.path().join("remote-repo"),
+            Language::Rust,
+            r#""{hook_repo}/my tool" first"#,
+            None,
+        )
+        .await?;
+        let mut info = InstallInfo::new(&hook, temp.path())?;
+        info.language_version = semver::Version::new(1, 90, 0);
+
+        for (entry, expected) in [
+            (r#""{hook_repo}/my tool" second"#, true),
+            (r#""{config_dir}/my tool" first"#, false),
+        ] {
+            let manifest = ManifestHook {
+                id: hook.id.clone(),
+                name: hook.name.clone(),
+                entry: entry.to_string(),
+                language: Language::Rust,
+                options: HookOptions::default(),
+            };
+            let requirement = HookEnvRequirement::from_hook_spec(
+                project.config(),
+                manifest.into(),
+                hook.repo(),
+                project.config_dir(),
+            )?
+            .expect("remote Rust hooks install an environment");
+            assert_eq!(
+                requirement.as_ref().is_satisfied_by(&info),
+                expected,
+                "{entry}"
+            );
+        }
         Ok(())
     }
 
