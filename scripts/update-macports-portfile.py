@@ -92,7 +92,7 @@ destroot {
 
     set docdir ${destroot}${prefix}/share/doc/${name}
     xinstall -d ${docdir}
-    xinstall -m 0644 ${worksrcpath}/LICENSE {*}[glob ${worksrcpath}/licenses/*.txt] ${docdir}
+    xinstall -m 0644 ${worksrcpath}/LICENSE ${worksrcpath}/crates/prek/THIRD_PARTY_NOTICES ${docdir}
 
     set zsh_comp_path ${destroot}${prefix}/share/zsh/site-functions
     xinstall -d ${zsh_comp_path}
