@@ -11,8 +11,8 @@ use rustc_hash::FxHashSet;
 use strum::IntoEnumIterator;
 use tracing::{debug, trace, warn};
 
+use super::size::{dir_size_bytes, human_readable_bytes};
 use crate::cli::ExitStatus;
-use crate::cli::cache_size::{dir_size_bytes, human_readable_bytes};
 use crate::cli::run::InstallCache;
 use crate::config::{self, Error as ConfigError, Repo as ConfigRepo, load_config};
 use crate::hook::{HookEnvRequirement, HookSpec, InstallInfo, Repo as HookRepo};
@@ -154,11 +154,7 @@ impl GcMode<'_> {
     }
 }
 
-pub(crate) async fn cache_gc(
-    mode: GcMode<'_>,
-    verbose: bool,
-    printer: Printer,
-) -> Result<ExitStatus> {
+pub(crate) async fn gc(mode: GcMode<'_>, verbose: bool, printer: Printer) -> Result<ExitStatus> {
     let store = mode.store();
     let tracked_configs = store.tracked_configs()?;
     let dry_run = matches!(mode, GcMode::DryRun(_));
