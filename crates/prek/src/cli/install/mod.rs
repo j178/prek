@@ -16,10 +16,9 @@ use same_file::is_same_file;
 use crate::cli::reporter::HookInitReporter;
 use crate::cli::run;
 use crate::cli::run::{SelectorSource, Selectors};
-use crate::cli::{ExitStatus, HookSelectorArgs, HookType, InitTemplateDirArgs, InstallArgs};
+use crate::cli::{ExitStatus, HookSelectorArgs, HookType, InstallArgs};
 use crate::config::load_config;
 use crate::fs::{CWD, Simplified};
-use crate::git::git_cmd;
 use crate::printer::Printer;
 use crate::store::Store;
 use crate::workspace::{Error as WorkspaceError, HookInitFilters, Project, Workspace};
@@ -830,46 +829,6 @@ pub(crate) async fn uninstall(
                 hook_path.user_display().cyan()
             )?;
         }
-    }
-
-    Ok(ExitStatus::Success)
-}
-
-pub(crate) async fn init_template_dir(
-    store: &Store,
-    config: Option<PathBuf>,
-    args: InitTemplateDirArgs,
-    refresh: bool,
-    printer: Printer,
-) -> Result<ExitStatus> {
-    let directory = args.directory;
-    let install_args = InstallArgs {
-        git_dir: Some(directory.clone()),
-        hook_types: args.hook_types,
-        hook_command: args.hook_command,
-        force: true,
-        allow_missing_config: !args.no_allow_missing_config,
-        ..InstallArgs::default()
-    };
-    install(store, &CWD, config, install_args, refresh, printer).await?;
-
-    let output = git_cmd()?
-        .arg("config")
-        .arg("init.templateDir")
-        .check(false)
-        .output()
-        .await?;
-    let template_dir = String::from_utf8_lossy(output.stdout.trim_ascii()).to_string();
-
-    if template_dir.is_empty() || !is_same_file(&directory, &template_dir)? {
-        warn_user!(
-            "`init.templateDir` does not point to the target directory. Run `{}` to set it",
-            format!(
-                "git config --global init.templateDir '{}'",
-                directory.display()
-            )
-            .cyan()
-        );
     }
 
     Ok(ExitStatus::Success)

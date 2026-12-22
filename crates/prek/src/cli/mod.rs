@@ -13,18 +13,13 @@ use serde::{Deserialize, Serialize};
 use crate::config::{HideStatus, HookType, Language, Stage};
 use crate::fs::expand_tilde;
 
-mod cache_clean;
-mod cache_config_hash;
-mod cache_gc;
-mod cache_size;
+pub(crate) mod cache;
 mod completion;
 mod exec;
 mod hook_impl;
-mod identify;
 mod init;
 mod install;
 mod list;
-mod list_builtins;
 pub mod reporter;
 pub mod run;
 mod sample_config;
@@ -32,24 +27,15 @@ mod sample_config;
 mod self_update;
 mod try_repo;
 mod update;
+pub(crate) mod util;
 mod validate;
-mod yaml_to_toml;
 
-pub(crate) use cache_clean::cache_clean;
-pub(crate) use cache_config_hash::cache_config_hash;
-pub(crate) use cache_gc::{GcMode, cache_gc};
-pub(crate) use cache_size::cache_size;
-pub(crate) use completion::generate_shell_completion;
 use completion::selector_completer;
 pub(crate) use exec::exec;
 pub(crate) use hook_impl::hook_impl;
-pub(crate) use identify::identify;
 pub(crate) use init::init;
-pub(crate) use install::{
-    HookCommand, HookTarget, init_template_dir, install, prepare_hooks, uninstall,
-};
+pub(crate) use install::{HookCommand, HookTarget, install, prepare_hooks, uninstall};
 pub(crate) use list::list;
-pub(crate) use list_builtins::list_builtins;
 pub(crate) use run::{RunOrigin, run};
 pub(crate) use sample_config::sample_config;
 #[cfg(feature = "self-update")]
@@ -57,7 +43,6 @@ pub(crate) use self_update::self_update;
 pub(crate) use try_repo::try_repo;
 pub(crate) use update::update;
 pub(crate) use validate::{validate_configs, validate_manifest};
-pub(crate) use yaml_to_toml::yaml_to_toml;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum ExitStatus {
@@ -1267,7 +1252,7 @@ pub(crate) struct SelfUpdateArgs {
 pub(crate) struct GenerateShellCompletionArgs {
     /// The shell to generate the completion script for.
     #[arg(value_enum)]
-    pub shell: completion::CompletionShell,
+    pub shell: util::CompletionShell,
 }
 
 #[derive(Debug, Args)]

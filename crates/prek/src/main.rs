@@ -1,4 +1,3 @@
-use std::fmt::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -9,7 +8,6 @@ use anstream::{ColorChoice, StripStream, eprintln};
 use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser};
 use clap_complete::CompleteEnv;
-use owo_colors::OwoColorize;
 use tracing::debug;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::filter::Directive;
@@ -198,7 +196,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
         command: UtilCommand::GenerateShellCompletion(args),
     })) = &cli.command
     {
-        return cli::generate_shell_completion(args.shell);
+        return cli::util::generate_shell_completion(args.shell);
     }
 
     terminal::enable_ansi_colors();
@@ -220,7 +218,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
             let store = Store::open()?;
             let base = std::env::current_dir()?;
             let printer = initialize_command(&globals, None)?;
-            return cli::cache_config_hash(&store, &base, globals.config, &args.options, printer);
+            return cli::cache::config_hash(&store, &base, globals.config, &args.options, printer);
         }
         Command::Clean
         | Command::Cache(CacheNamespace {
@@ -228,7 +226,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
         }) => {
             let store = Store::try_open_exclusive()?;
             let printer = initialize_command(&cli.globals, None)?;
-            return cli::cache_clean(&store, printer);
+            return cli::cache::clean(&store, printer);
         }
         Command::GC(args)
         | Command::Cache(CacheNamespace {
@@ -237,12 +235,12 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
             let shared;
             let mode = if args.dry_run {
                 shared = Store::try_open()?;
-                cli::GcMode::DryRun(shared.try_write_lock()?)
+                cli::cache::GcMode::DryRun(shared.try_write_lock()?)
             } else {
-                cli::GcMode::Remove(Store::try_open_exclusive()?)
+                cli::cache::GcMode::Remove(Store::try_open_exclusive()?)
             };
             let printer = initialize_command(&cli.globals, Some(mode.store().log_file()))?;
-            return cli::cache_gc(mode, cli.globals.verbose > 0, printer).await;
+            return cli::cache::gc(mode, cli.globals.verbose > 0, printer).await;
         }
         _ => {}
     }
@@ -348,14 +346,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
         }
         Command::Cache(CacheNamespace {
             command: CacheCommand::Dir,
-        }) => {
-            writeln!(
-                printer.stdout_important(),
-                "{}",
-                store.path().display().cyan()
-            )?;
-            Ok(ExitStatus::Success)
-        }
+        }) => cli::cache::dir(&store, printer),
         Command::Cache(CacheNamespace {
             command: CacheCommand::Size(args),
         }) => {
@@ -364,7 +355,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
             } else {
                 args.output_format
             };
-            cli::cache_size(&store, output_format, printer)
+            cli::cache::size(&store, output_format, printer)
         }
         Command::Clean
         | Command::GC(_)
@@ -414,10 +405,14 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
             .await
         }
         Command::Util(UtilNamespace { command }) => match command {
-            UtilCommand::Identify(args) => cli::identify(&args.paths, args.output_format, printer),
-            UtilCommand::ListBuiltins(args) => cli::list_builtins(args.output_format, printer),
+            UtilCommand::Identify(args) => {
+                cli::util::identify(&args.paths, args.output_format, printer)
+            }
+            UtilCommand::ListBuiltins(args) => {
+                cli::util::list_builtins(args.output_format, printer)
+            }
             UtilCommand::InitTemplateDir(args) => {
-                cli::init_template_dir(
+                cli::util::init_template_dir(
                     &store,
                     cli.globals.config,
                     args,
@@ -427,7 +422,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
                 .await
             }
             UtilCommand::YamlToToml(args) => {
-                cli::yaml_to_toml(args.input, args.output, args.force, printer)
+                cli::util::yaml_to_toml(args.input, args.output, args.force, printer)
             }
             UtilCommand::GenerateShellCompletion(_) => {
                 unreachable!("handled before store initialization")
@@ -462,7 +457,7 @@ async fn run(cli: Cli) -> Result<ExitStatus> {
             anyhow::bail!("{msg}");
         }
         Command::InitTemplateDir(args) => {
-            cli::init_template_dir(
+            cli::util::init_template_dir(
                 &store,
                 cli.globals.config,
                 args,
