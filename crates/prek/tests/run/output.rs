@@ -917,3 +917,77 @@ fn version_info() {
     ----- stderr -----
     ");
 }
+
+/// Concise output keeps failure details and skip reasons without padding.
+#[test]
+fn concise_hook_reports() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: local
+                hooks:
+                  - id: policy
+                    name: Check policy
+                    language: fail
+                    entry: Update the policy
+                    pass_filenames: false
+                  - id: docs
+                    name: Check docs
+                    language: system
+                    entry: echo
+                    files: \.md$
+        "})
+        .init_git();
+
+    cmd_snapshot!(context, context.run().args(["--output-format", "concise"]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    Failed Check policy
+    - hook id: policy
+    - exit code: 1
+
+      Update the policy
+    Skipped Check docs (no files to check)
+
+    ----- stderr -----
+    ");
+}
+
+/// Pipes already hide progress. Give stderr a terminal to verify that concise
+/// output keeps the final hook result without drawing any progress rows.
+#[cfg(unix)]
+#[test]
+fn concise_disables_terminal_progress() -> Result<()> {
+    use rustix::fs::{Mode, OFlags};
+    use rustix::pty::OpenptFlags;
+
+    let context = TestEnv::new()
+        .with_config("repos: [{repo: builtin, hooks: [{id: check-json}]}]")
+        .with_file("sample.json", "{}\n")
+        .init_git();
+    let pty = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+    rustix::pty::grantpt(&pty)?;
+    rustix::pty::unlockpt(&pty)?;
+    let terminal = rustix::fs::open(
+        rustix::pty::ptsname(&pty, Vec::new())?,
+        OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    // Keep the child end open until the check. macOS discards unread bytes
+    // when the last handle is closed.
+    let mut run = context.run();
+    run.arg("--output-format=concise")
+        .env("TERM", "xterm-256color")
+        .stderr(terminal);
+    cmd_snapshot!(context, run, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    Passed check json
+
+    ----- stderr -----
+    ");
+    assert_eq!(rustix::io::ioctl_fionread(&pty)?, 0);
+    Ok(())
+}

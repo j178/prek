@@ -1,4 +1,4 @@
-//! Final hook reports and their coordination with the live progress UI.
+//! Incremental text reports and their coordination with the live progress UI.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -11,18 +11,20 @@ use prek_consts::env_vars::EnvVars;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use unicode_width::UnicodeWidthStr;
 
-use crate::cli::ExitStatus;
+use crate::cli::RunOutputFormat;
 use crate::config::HideStatus;
 use crate::git;
-use crate::printer::Printer;
+use crate::printer::{Printer, Stdout};
 use crate::terminal::{USE_COLOR, sanitize_output};
-use crate::workspace::{Project, Workspace};
+use crate::workspace::Project;
 
-use super::run::{
-    HookGroupResult, HookRunResult, ModificationScope, ProjectRunResult, RunStatus, RunSummary,
-    ScheduledHook, SkipReason,
+use crate::cli::run::run::{
+    HookGroupResult, HookRunResult, ModificationScope, ProjectRunResult, RunStatus, ScheduledHook,
+    SkipReason,
 };
-use super::{DRY_RUN, FAILED, FIXED, HookRunReporter, PASSED, SKIPPED, project_status_marker};
+use crate::cli::run::{
+    DRY_RUN, FAILED, FIXED, HookRunReporter, PASSED, SKIPPED, project_status_marker,
+};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ReportTiming {
@@ -30,25 +32,25 @@ enum ReportTiming {
     AfterLevel,
 }
 
-pub(super) struct RunReport {
-    pub(super) progress: HookRunReporter,
-    status_printer: StatusPrinter,
+pub(crate) struct TextReport {
+    pub(crate) progress: HookRunReporter,
+    layout: StatusLayout,
     printer: Printer,
     verbose: bool,
     show_project_headers: bool,
     timing: ReportTiming,
 }
 
-impl RunReport {
+impl TextReport {
     pub(super) fn new(
         hooks: &[ScheduledHook],
+        format: RunOutputFormat,
         verbose: bool,
-        show_project_headers: bool,
         printer: Printer,
     ) -> Self {
-        let status_printer = StatusPrinter::for_hooks(hooks, printer);
-        let progress =
-            HookRunReporter::new(printer, status_printer.bar_len(), show_project_headers);
+        let show_project_headers = hooks.iter().any(|hook| !hook.project().is_root());
+        let layout = StatusLayout::new(format, hooks);
+        let progress = HookRunReporter::new(printer, layout.bar_len(), show_project_headers);
         // Only a lone root project has no header. Headers include the final
         // project status, so they cannot be printed after an intermediate group.
         let timing = if !show_project_headers && progress.is_hidden() {
@@ -58,7 +60,7 @@ impl RunReport {
         };
         Self {
             progress,
-            status_printer,
+            layout,
             printer,
             verbose,
             show_project_headers,
@@ -66,7 +68,7 @@ impl RunReport {
         }
     }
 
-    pub(super) fn on_project_complete(&self, result: &ProjectRunResult<'_>) {
+    pub(crate) fn on_project_complete(&self, result: &ProjectRunResult<'_>) {
         if result.has_visible_report() {
             self.progress
                 .on_project_complete(result.project, result.failed());
@@ -88,7 +90,7 @@ impl RunReport {
         Ok(())
     }
 
-    pub(super) fn on_group_complete(
+    pub(crate) fn on_group_complete(
         &self,
         group: &HookGroupResult,
         filter: ReportFilter<'_>,
@@ -117,7 +119,7 @@ impl RunReport {
         Ok(())
     }
 
-    pub(super) fn write_project(&self, project_result: ProjectRunResult<'_>) -> Result<()> {
+    pub(crate) fn write_project(&self, project_result: ProjectRunResult<'_>) -> Result<()> {
         if self.timing == ReportTiming::AfterGroup {
             // Writing hook log files between groups could affect later hooks
             // and their file modification checks.
@@ -188,7 +190,7 @@ impl RunReport {
             None
         };
         if show_group_failure {
-            self.status_printer.write(
+            self.write_status(
                 "Files were modified by following hooks",
                 hook_prefix,
                 RunStatus::Failed,
@@ -211,8 +213,7 @@ impl RunReport {
             };
             first_result = false;
             let prefix = format!("{hook_prefix}{connector}");
-            self.status_printer
-                .write(&result.hook.name, &prefix, status)?;
+            self.write_status(&result.hook.name, &prefix, status)?;
 
             if !status.is_skipped() && result.shows_details(self.verbose) {
                 self.render_hook_details(
@@ -227,13 +228,27 @@ impl RunReport {
         if show_group_failure {
             for result in group_results {
                 if !result.status.was_executed() && filter.shows(result.status) {
-                    self.status_printer
-                        .write(&result.hook.name, hook_prefix, result.status)?;
+                    self.write_status(&result.hook.name, hook_prefix, result.status)?;
                 }
             }
         }
 
         Ok(())
+    }
+
+    fn stdout(&self, status: RunStatus) -> Stdout {
+        if status.is_failure() {
+            self.printer.stdout_important()
+        } else {
+            self.printer.stdout()
+        }
+    }
+
+    fn write_status(&self, name: &str, prefix: &str, status: RunStatus) -> std::fmt::Result {
+        // Printer handles each write separately. Keep ANSI sequences intact
+        // so it can strip styling when stdout is redirected.
+        let line = self.layout.format(name, prefix, status);
+        writeln!(self.stdout(status), "{line}")
     }
 
     fn render_hook_details(
@@ -244,11 +259,7 @@ impl RunReport {
         modified_files: bool,
     ) -> Result<()> {
         let detail_prefix = group_output_prefix.unwrap_or(hook_prefix);
-        let mut stdout = if result.status.is_failure() {
-            self.printer.stdout_important()
-        } else {
-            self.printer.stdout()
-        };
+        let mut stdout = self.stdout(result.status);
 
         writeln!(
             stdout,
@@ -322,23 +333,12 @@ impl RunReport {
         Ok(())
     }
 
-    pub(super) async fn finish(
-        &self,
-        summary: RunSummary,
-        workspace: &Workspace,
-        show_diff_on_failure: bool,
-    ) -> Result<ExitStatus> {
+    pub(crate) async fn finish(&self, root: &Path, show_diff: bool) -> Result<()> {
         self.progress.on_complete();
-
-        if summary.failed && show_diff_on_failure && summary.modified_files {
-            self.render_final_diff(workspace.root()).await?;
+        if show_diff {
+            self.render_final_diff(root).await?;
         }
-
-        if summary.failed {
-            Ok(ExitStatus::Failure)
-        } else {
-            Ok(ExitStatus::Success)
-        }
+        Ok(())
     }
 
     async fn render_final_diff(&self, root: &Path) -> Result<()> {
@@ -423,13 +423,14 @@ impl HookGroupResult {
                 .any(|result| filter.shows(result.status))
     }
 }
+
 #[derive(Clone, Copy)]
-pub(super) struct ReportFilter<'a> {
+pub(crate) struct ReportFilter<'a> {
     hidden_statuses: &'a [HideStatus],
 }
 
 impl<'a> ReportFilter<'a> {
-    pub(super) fn new(hidden_statuses: &'a [HideStatus]) -> Self {
+    pub(crate) fn new(hidden_statuses: &'a [HideStatus]) -> Self {
         Self { hidden_statuses }
     }
 
@@ -451,7 +452,7 @@ impl RunStatus {
         }
     }
 
-    pub(super) fn label(self) -> Styled<&'static str> {
+    pub(crate) fn label(self) -> Styled<&'static str> {
         match self {
             Self::Passed => PASSED,
             Self::Fixed => FIXED,
@@ -473,13 +474,16 @@ impl RunStatus {
     }
 }
 
-struct StatusPrinter {
-    printer: Printer,
-    columns: usize,
+enum StatusLayout {
+    PreCommit { columns: usize },
+    Concise,
 }
 
-impl StatusPrinter {
-    fn for_hooks(hooks: &[ScheduledHook], printer: Printer) -> Self {
+impl StatusLayout {
+    fn new(format: RunOutputFormat, hooks: &[ScheduledHook]) -> Self {
+        if matches!(format, RunOutputFormat::Concise) {
+            return Self::Concise;
+        }
         let name_len = hooks
             .iter()
             .map(|hook| hook.name.width())
@@ -492,35 +496,36 @@ impl StatusPrinter {
             // Hook name...(no files to check)Skipped
             name_len + 3 + status_width,
         );
-        Self { printer, columns }
+        Self::PreCommit { columns }
     }
 
     fn bar_len(&self) -> usize {
-        self.columns - RunStatus::Passed.label().inner().width()
+        match self {
+            Self::PreCommit { columns } => columns - RunStatus::Passed.label().inner().width(),
+            Self::Concise => 0,
+        }
     }
 
-    fn write(
-        &self,
-        hook_name: &str,
-        prefix: &str,
-        status: RunStatus,
-    ) -> Result<(), std::fmt::Error> {
+    fn format(&self, hook_name: &str, prefix: &str, status: RunStatus) -> String {
         let suffix = status.suffix();
         let status_line = status.label();
-        let (prefix, prefix_width) = if prefix.is_empty() {
-            (String::new(), 0)
+        let prefix_width = prefix.width();
+        let prefix = if prefix.is_empty() {
+            String::new()
         } else {
-            (prefix.dimmed().to_string(), prefix.width())
+            prefix.dimmed().to_string()
         };
-        let used_width =
-            prefix_width + hook_name.width() + suffix.width() + status_line.inner().width();
-        let dots = self.columns.saturating_sub(used_width);
-        let dots = ".".repeat(dots).green().to_string();
-        let line = format!("{prefix}{hook_name}{dots}{suffix}{status_line}");
-        if status.is_failure() {
-            writeln!(self.printer.stdout_important(), "{line}")
-        } else {
-            writeln!(self.printer.stdout(), "{line}")
+        match self {
+            Self::PreCommit { columns } => {
+                let used_width =
+                    prefix_width + hook_name.width() + suffix.width() + status_line.inner().width();
+                let dots = ".".repeat(columns.saturating_sub(used_width));
+                format!("{prefix}{hook_name}{}{suffix}{status_line}", dots.green())
+            }
+            Self::Concise => {
+                let space = if suffix.is_empty() { "" } else { " " };
+                format!("{prefix}{status_line} {hook_name}{space}{suffix}")
+            }
         }
     }
 }
@@ -561,16 +566,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_printer_write_dots_saturates_instead_of_underflow() {
-        let status_printer = StatusPrinter {
-            printer: Printer::Silent,
-            columns: 10,
-        };
-
-        // This would underflow if computed with plain `-` on `usize`.
+    fn long_names_leave_no_room_for_padding() {
+        let layout = StatusLayout::PreCommit { columns: 10 };
         let long_name = "this hook name is definitely longer than ten columns";
-        status_printer
-            .write(long_name, "", RunStatus::Failed)
-            .expect("write should not fail");
+        let line = layout.format(long_name, "", RunStatus::Failed);
+        assert_eq!(
+            anstream::adapter::strip_str(&line).to_string(),
+            format!("{long_name}Failed")
+        );
     }
 }

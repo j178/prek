@@ -727,10 +727,28 @@ pub(crate) struct RunOptions {
     pub(crate) extra: RunExtraArgs,
 }
 
+#[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
+pub(crate) enum RunOutputFormat {
+    /// Show hook names and right-aligned results.
+    #[default]
+    PreCommit,
+    /// Show the result before each hook name, without padding. Implies `--no-progress`.
+    Concise,
+}
+
 #[derive(Debug, Clone, Default, Args)]
 pub(crate) struct RunArgs {
     #[command(flatten)]
     pub(crate) options: RunOptions,
+
+    /// Set the text format for hook reports.
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = RunOutputFormat::PreCommit,
+        help_heading = "Run options"
+    )]
+    pub(crate) output_format: RunOutputFormat,
 
     /// The stage during which the hook is fired.
     ///
