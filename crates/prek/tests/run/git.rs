@@ -4,7 +4,7 @@ use insta::assert_snapshot;
 use prek_consts::PRE_COMMIT_CONFIG_YAML;
 use prek_consts::env_vars::EnvVars;
 
-use crate::common::{TestEnv, cmd_snapshot};
+use crate::common::{TestEnv, cmd_snapshot, run_report_snapshot};
 
 #[test]
 fn run_in_non_git_repo() {
@@ -270,7 +270,7 @@ fn intent_to_add_file_survives_conflicted_stash_restore() -> Result<()> {
 }
 
 #[test]
-fn restaging_hook_preserves_conflicted_stash() {
+fn restaging_hook_preserves_conflicted_stash() -> Result<()> {
     let context = TestEnv::new()
         .with_config(indoc::indoc! {r"
         repos:
@@ -354,6 +354,26 @@ fn restaging_hook_preserves_conflicted_stash() {
     assert_eq!(context.read("intent.txt"), "intent to add\n");
     assert_eq!(context.read("hook-added.txt"), "hook output\n");
     assert_eq!(context.read("untracked.txt"), "keep untracked content\n");
+
+    // The hook passed. Only restoring the unstaged edits makes the run fail.
+    cmd_snapshot!(context, context.run().arg("--export-json=.git/report.json"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    restage..................................................................Passed
+
+    ----- stderr -----
+    Unstaged changes detected. Temporarily saving them to `[HOME]/patches/[TIME]-[PID].patch`
+    Hook changes conflicted with the saved unstaged changes. Reverting the hook changes
+    Restored unstaged changes from `[HOME]/patches/[TIME]-[PID].patch`
+    ");
+    let report = run_report_snapshot(context.read(".git/report.json"), &["exit_code"])?;
+    assert_snapshot!(report, @r#"
+    run: {"exit_code":1,"stage":"pre-commit","file_selection":"default","dry_run":false,"input_file_count":1,"changes_reverted":true}
+    summary: {"passed":1,"failed":0,"fixed":0,"skipped":0,"dry_run":0,"not_run":0}
+    {"project":".","id":"restage","status":"passed","exit_code":0}
+    "#);
+    Ok(())
 }
 
 #[test]

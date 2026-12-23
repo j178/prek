@@ -1,11 +1,12 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use assert_cmd::assert::OutputAssertExt;
 use assert_fs::prelude::*;
+use insta::assert_snapshot;
 use predicates::prelude::predicate;
 use prek_consts::PRE_COMMIT_CONFIG_YAML;
 use prek_consts::env_vars::EnvVars;
 
-use crate::common::{TestEnv, cmd_snapshot, snapshot};
+use crate::common::{TestEnv, bind_filters, cmd_snapshot, run_report_snapshot, snapshot};
 
 /// The next hook must see the previous group's final report, while hook log
 /// files remain deferred until execution ends.
@@ -606,8 +607,8 @@ fn show_diff_on_failure() {
         .with_filter(long_line, "[LONG LINE]")
         .init_git();
 
-    // When failed in CI environment
-    cmd_snapshot!(context, context.run().env(EnvVars::CI, "1").arg("--show-diff-on-failure").arg("-v"), @"
+    // A separate JSON export must not interfere with the streamed CI diff.
+    cmd_snapshot!(context, context.run().env(EnvVars::CI, "1").arg("--show-diff-on-failure").arg("-v").arg("--export-json=.git/report.json"), @"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -628,6 +629,16 @@ fn show_diff_on_failure() {
     @@ -1 +1,2 @@
      [LONG LINE]
     +Added line
+
+    ----- stderr -----
+    ");
+
+    // The streamed diff bypasses the usual stdout writer. A file-only run
+    // must still stay silent even if CI always passes --show-diff-on-failure.
+    cmd_snapshot!(context, context.run().args(["--all-files", "--show-diff-on-failure", "--export-json=.git/report.json", "-qq"]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
 
     ----- stderr -----
     ");
@@ -918,9 +929,9 @@ fn version_info() {
     ");
 }
 
-/// Concise output keeps failure details and skip reasons without padding.
+/// Exporting a failed run keeps the concise terminal report and its exit code.
 #[test]
-fn concise_hook_reports() {
+fn concise_hook_reports() -> Result<()> {
     let context = TestEnv::new()
         .with_config(indoc::indoc! {r"
             repos:
@@ -939,7 +950,7 @@ fn concise_hook_reports() {
         "})
         .init_git();
 
-    cmd_snapshot!(context, context.run().args(["--output-format", "concise"]), @"
+    cmd_snapshot!(context, context.run().args(["--output-format", "concise", "--export-json", "report.json"]), @"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -952,6 +963,14 @@ fn concise_hook_reports() {
 
     ----- stderr -----
     ");
+    let report = run_report_snapshot(context.read("report.json"), &["reason"])?;
+    assert_snapshot!(report, @r#"
+    run: {"exit_code":1,"stage":"pre-commit","file_selection":"default","dry_run":false,"input_file_count":1,"changes_reverted":false}
+    summary: {"passed":0,"failed":1,"fixed":0,"skipped":1,"dry_run":0,"not_run":0}
+    {"project":".","id":"policy","status":"failed"}
+    {"project":".","id":"docs","status":"skipped","reason":"no-files"}
+    "#);
+    Ok(())
 }
 
 /// Pipes already hide progress. Give stderr a terminal to verify that concise
@@ -989,5 +1008,395 @@ fn concise_disables_terminal_progress() -> Result<()> {
     ----- stderr -----
     ");
     assert_eq!(rustix::io::ioctl_fionread(&pty)?, 0);
+    Ok(())
+}
+
+/// Export paths follow --cd even when hooks run at the workspace root. The
+/// previous report remains a valid hook input until the run has finished.
+#[test]
+fn export_json_with_cd_and_silent_output() -> Result<()> {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: builtin
+                hooks:
+                  - id: check-json
+        "})
+        .with_file("nested/report.json", "{}\n")
+        .init_git();
+
+    cmd_snapshot!(context, context.run().args(["--cd", "nested", "--export-json", "report.json", "--output-format=concise", "-qq"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+
+    ----- stderr -----
+    ");
+    context
+        .child("report.json")
+        .assert(predicate::path::missing());
+    let report = run_report_snapshot(context.read("nested/report.json"), &["filename_count"])?;
+    assert_snapshot!(report, @r#"
+    run: {"exit_code":0,"stage":"pre-commit","file_selection":"default","dry_run":false,"input_file_count":2,"changes_reverted":false}
+    summary: {"passed":1,"failed":0,"fixed":0,"skipped":0,"dry_run":0,"not_run":0}
+    {"project":".","id":"check-json","status":"passed","filename_count":1}
+    "#);
+    Ok(())
+}
+
+/// A fatal error leaves the last complete file intact. A failed export must
+/// also fail the command, even if all hooks succeeded.
+#[test]
+fn export_json_errors() {
+    let context = TestEnv::new()
+        // The OS error and the name of the temporary file vary across runs.
+        .with_filter(
+            r"(?m)^  caused by: .* \(os error [23]\).*",
+            "  caused by: [MISSING DIRECTORY]",
+        )
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: builtin
+                hooks:
+                  - id: check-json
+        "})
+        .with_file("report.json", "{}\n")
+        .init_git();
+    cmd_snapshot!(context, context.run().args(["--export-json=report.json", "--config=missing.yaml"]), @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: failed to open file `[TEMP_DIR]/missing.yaml`: No such file or directory (os error 2)
+    ");
+    assert_eq!(context.read("report.json"), "{}\n");
+    cmd_snapshot!(context, context.run().args(["--export-json=missing/report.json", "-qq"]), @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to export JSON report to `[TEMP_DIR]/missing/report.json`
+      caused by: [MISSING DIRECTORY]
+    ");
+}
+
+const REPORT_FILTERS: [(&str, &str); 2] = [
+    (
+        r#""prek_version": "[^"]+""#,
+        r#""prek_version": "[VERSION]""#,
+    ),
+    (
+        r#""(duration_secs|start_offset_secs)": [\d.e+-]+"#,
+        r#""$1": [TIME]"#,
+    ),
+];
+
+/// The export includes hidden hook output, with invalid UTF-8 and terminal
+/// styling handled independently of logging and the terminal color choice.
+#[test]
+fn json_isolates_hook_output_and_diagnostics() -> Result<()> {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: local
+                hooks:
+                  - id: noisy
+                    name: Noisy hook
+                    language: system
+                    entry: python3 noisy.py
+                    pass_filenames: false
+                    log_file: .git/noisy.log
+        "})
+        .with_file(
+            "noisy.py",
+            indoc::indoc! {r#"
+            import os
+            os.write(1, b'{"status":"passed"}\n')
+            os.write(2, b'\x1b[31merror\x1b[0m\xff\n')
+            raise SystemExit(3)
+        "#},
+        )
+        .init_git();
+    context
+        .command()
+        .args([
+            "--export-json=.git/report.json",
+            "--color=always",
+            "--hide-status=failed",
+            "-vv",
+        ])
+        .assert()
+        .code(1)
+        .stdout("");
+    // The default path filters would rewrite JSON escapes such as \n.
+    bind_filters(REPORT_FILTERS, || {
+        assert_snapshot!(context.read(".git/report.json"), @r#"
+        {
+          "schema_version": 1,
+          "prek_version": "[VERSION]",
+          "run": {
+            "exit_code": 1,
+            "duration_secs": [TIME],
+            "stage": "pre-commit",
+            "file_selection": "default",
+            "dry_run": false,
+            "input_file_count": 2,
+            "changes_reverted": false
+          },
+          "summary": {
+            "passed": 0,
+            "failed": 1,
+            "fixed": 0,
+            "skipped": 0,
+            "dry_run": 0,
+            "not_run": 0
+          },
+          "hooks": [
+            {
+              "project": ".",
+              "id": "noisy",
+              "name": "Noisy hook",
+              "alias": null,
+              "repo": "local",
+              "rev": null,
+              "language": "system",
+              "implementation": "language",
+              "groups": [],
+              "priority": null,
+              "status": "failed",
+              "exit_code": 3,
+              "start_offset_secs": [TIME],
+              "duration_secs": [TIME],
+              "filename_count": 0,
+              "modification_scope": null,
+              "written_files": null,
+              "output": "{\"status\":\"passed\"}\nerror�\n"
+            }
+          ]
+        }
+        "#);
+    });
+    assert!(fs_err::read(context.child(".git/noisy.log"))?.ends_with(b"\x1b[0m\xff"));
+    Ok(())
+}
+
+/// Exporting to stdout appends JSON after the complete text and diff. With
+/// -qq even a failing run with a streamed patch must yield one JSON document.
+#[test]
+fn export_json_stdout_preserves_text_and_diff() -> Result<()> {
+    let context = TestEnv::new()
+        .with_config("repos: [{repo: builtin, hooks: [{id: trailing-whitespace}]}]")
+        .with_file("sample.txt", "sample   \n")
+        .init_git();
+    let run = |args: &[&str]| {
+        context.write_file("sample.txt", "sample   \n");
+        context
+            .run()
+            .args([
+                "--all-files",
+                "--output-format=concise",
+                "--show-diff-on-failure",
+                "--skip=missing",
+            ])
+            .args(args)
+            .assert()
+            .code(1)
+    };
+    let plain = run(&[]);
+    let exported = run(&["--export-json", "-"]);
+    assert_eq!(plain.get_output().stderr, exported.get_output().stderr);
+    let json = exported
+        .get_output()
+        .stdout
+        .strip_prefix(plain.get_output().stdout.as_slice())
+        .context("JSON must follow the same hook report and diff")?;
+    let report = run_report_snapshot(json, &["written_files"])?;
+    assert_snapshot!(report, @r#"
+    run: {"exit_code":1,"stage":"pre-commit","file_selection":"all","dry_run":false,"input_file_count":2,"changes_reverted":false}
+    summary: {"passed":0,"failed":1,"fixed":0,"skipped":0,"dry_run":0,"not_run":0}
+    {"project":".","id":"trailing-whitespace","status":"failed","written_files":["sample.txt"]}
+    "#);
+
+    let silent = run(&["-qq", "--export-json", "-"]);
+    let silent_report = run_report_snapshot(&silent.get_output().stdout, &["written_files"])?;
+    assert_eq!(silent_report, report);
+    context.child("-").assert(predicate::path::missing());
+    Ok(())
+}
+
+/// Use ./- for a file named dash. The dry-run report and selector warning
+/// still use their usual terminal streams.
+#[test]
+fn json_dry_run() {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: builtin
+                hooks:
+                  - id: trailing-whitespace
+                  - id: check-json
+        "})
+        .with_file("sample.txt", "sample   \n")
+        .with_filters(REPORT_FILTERS)
+        .init_git();
+    cmd_snapshot!(context, context.run().args(["--export-json", "./-", "--dry-run", "--skip=missing", "--files=sample.txt"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    trim trailing whitespace................................................Dry Run
+    check json...........................................(no files to check)Skipped
+
+    ----- stderr -----
+    warning: selector `--skip=missing` did not match any hooks
+    ");
+    snapshot!(context, context.read("-"), @r#"
+    {
+      "schema_version": 1,
+      "prek_version": "[VERSION]",
+      "run": {
+        "exit_code": 0,
+        "duration_secs": [TIME],
+        "stage": "pre-commit",
+        "file_selection": "explicit",
+        "dry_run": true,
+        "input_file_count": 1,
+        "changes_reverted": false
+      },
+      "summary": {
+        "passed": 0,
+        "failed": 0,
+        "fixed": 0,
+        "skipped": 1,
+        "dry_run": 1,
+        "not_run": 0
+      },
+      "hooks": [
+        {
+          "project": ".",
+          "id": "trailing-whitespace",
+          "name": "trim trailing whitespace",
+          "alias": null,
+          "repo": "builtin",
+          "rev": null,
+          "language": "system",
+          "implementation": "builtin",
+          "groups": [],
+          "priority": null,
+          "status": "dry-run",
+          "filename_count": 1
+        },
+        {
+          "project": ".",
+          "id": "check-json",
+          "name": "check json",
+          "alias": null,
+          "repo": "builtin",
+          "rev": null,
+          "language": "system",
+          "implementation": "builtin",
+          "groups": [],
+          "priority": null,
+          "status": "skipped",
+          "reason": "no-files"
+        }
+      ]
+    }
+    "#);
+    assert_eq!(context.read("sample.txt"), "sample   \n");
+}
+
+/// The selected plan includes duplicate IDs, explicit skips and hooks that
+/// fail-fast never reached. Only the builtin that ran can report a write.
+#[test]
+fn json_reports_selected_hooks_after_fail_fast() -> Result<()> {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: builtin
+                hooks:
+                  - id: trailing-whitespace
+                    alias: first
+                    files: ^sample\.txt$
+                  - id: trailing-whitespace
+                    alias: second
+                  - id: check-json
+        "})
+        .with_file("sample.txt", "sample   \n")
+        .init_git();
+
+    let fields = ["alias", "reason", "modification_scope", "written_files"];
+    cmd_snapshot!(context, context.run().args(["--export-json=.git/report.json", "--fail-fast", "--skip", "check-json", "--all-files", "-q"]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    trim trailing whitespace.................................................Failed
+    - hook id: trailing-whitespace
+    - hook alias: first
+    - description: Trims trailing whitespace
+    - exit code: 1
+    - files were modified by this hook
+
+      Fixing sample.txt
+
+    ----- stderr -----
+    ");
+    let report = run_report_snapshot(context.read(".git/report.json"), &fields)?;
+    assert_snapshot!(report, @r#"
+    run: {"exit_code":1,"stage":"pre-commit","file_selection":"all","dry_run":false,"input_file_count":2,"changes_reverted":false}
+    summary: {"passed":0,"failed":1,"fixed":0,"skipped":1,"dry_run":0,"not_run":1}
+    {"project":".","id":"trailing-whitespace","alias":"first","status":"failed","modification_scope":"hook","written_files":["sample.txt"]}
+    {"project":".","id":"trailing-whitespace","alias":"second","status":"not-run","reason":"fail-fast"}
+    {"project":".","id":"check-json","alias":null,"status":"skipped","reason":"explicit"}
+    "#);
+
+    // After the fix, both instances run and can confirm an empty write set.
+    cmd_snapshot!(context, context.run().args(["--export-json=.git/report.json", "--all-files", "-q"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+
+    ----- stderr -----
+    ");
+    let report = run_report_snapshot(context.read(".git/report.json"), &fields)?;
+    assert_snapshot!(report, @r#"
+    run: {"exit_code":0,"stage":"pre-commit","file_selection":"all","dry_run":false,"input_file_count":2,"changes_reverted":false}
+    summary: {"passed":2,"failed":0,"fixed":0,"skipped":1,"dry_run":0,"not_run":0}
+    {"project":".","id":"trailing-whitespace","alias":"first","status":"passed","modification_scope":null,"written_files":[]}
+    {"project":".","id":"trailing-whitespace","alias":"second","status":"passed","modification_scope":null,"written_files":[]}
+    {"project":".","id":"check-json","alias":null,"status":"skipped","reason":"no-files"}
+    "#);
+    Ok(())
+}
+
+/// Both successful and failed early returns produce an empty report.
+#[test]
+fn json_early_returns() -> Result<()> {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: builtin
+                hooks:
+                  - id: check-json
+                    stages: [pre-commit]
+        "})
+        .init_git();
+    let run = |selector: &str, code: i32| {
+        let output = context
+            .run()
+            .args(["-qq", "--export-json=-", selector])
+            .assert()
+            .code(code);
+        run_report_snapshot(&output.get_output().stdout, &[])
+    };
+    assert_snapshot!(run("--stage=post-commit", 0)?, @r#"
+    run: {"exit_code":0,"stage":"post-commit","file_selection":"default","dry_run":false,"input_file_count":0,"changes_reverted":false}
+    summary: {"passed":0,"failed":0,"fixed":0,"skipped":0,"dry_run":0,"not_run":0}
+    "#);
+    assert_snapshot!(run("unknown", 1)?, @r#"
+    run: {"exit_code":1,"stage":null,"file_selection":"default","dry_run":false,"input_file_count":0,"changes_reverted":false}
+    summary: {"passed":0,"failed":0,"fixed":0,"skipped":0,"dry_run":0,"not_run":0}
+    "#);
     Ok(())
 }

@@ -119,10 +119,10 @@ impl TextReport {
         Ok(())
     }
 
-    pub(crate) fn write_project(&self, project_result: ProjectRunResult<'_>) -> Result<()> {
+    pub(crate) fn write_project(&self, project_result: &ProjectRunResult<'_>) -> Result<()> {
         if self.timing == ReportTiming::AfterGroup {
-            // Writing hook log files between groups could affect later hooks
-            // and their file modification checks.
+            // Writing log files between groups could affect later hooks and
+            // their file modification checks.
             for group in &project_result.groups {
                 self.write_group_logs(group)?;
             }
@@ -135,8 +135,8 @@ impl TextReport {
         }
         let hook_prefix = if show_project_header { "  " } else { "" };
 
-        for group in project_result.groups {
-            self.write_group(&group, hook_prefix, project_result.report_filter)?;
+        for group in &project_result.groups {
+            self.write_group(group, hook_prefix, project_result.report_filter)?;
         }
 
         Ok(())
@@ -171,6 +171,11 @@ impl TextReport {
         hook_prefix: &str,
         filter: ReportFilter<'_>,
     ) -> Result<()> {
+        // A silent run still writes hook logs, but can skip formatting the
+        // captured output for the terminal.
+        if self.printer == Printer::Silent {
+            return Ok(());
+        }
         let group_results = &group.results;
         let modifications_belong_to_single_hook =
             group.modification == Some(ModificationScope::SingleHook);
@@ -290,11 +295,11 @@ impl TextReport {
                 format!("- duration: {:.2?}s", result.duration.as_secs_f64()).dimmed()
             )?;
         }
-        if result.exit_status != 0 {
+        if result.execution.exit_status != 0 {
             writeln!(
                 stdout,
                 "{detail_prefix}{}",
-                format!("- exit code: {}", result.exit_status).dimmed()
+                format!("- exit code: {}", result.execution.exit_status).dimmed()
             )?;
         }
         if modified_files {
@@ -305,7 +310,7 @@ impl TextReport {
             )?;
         }
 
-        let output = result.output.trim_ascii();
+        let output = result.execution.output.trim_ascii();
         if output.is_empty() || result.hook.log_file.is_some() {
             return Ok(());
         }
@@ -335,7 +340,8 @@ impl TextReport {
 
     pub(crate) async fn finish(&self, root: &Path, show_diff: bool) -> Result<()> {
         self.progress.on_complete();
-        if show_diff {
+        // The patch is streamed directly to stdout, bypassing the printer.
+        if show_diff && self.printer != Printer::Silent {
             self.render_final_diff(root).await?;
         }
         Ok(())
@@ -539,7 +545,7 @@ impl HookRunResult {
         let Some(file) = self.hook.log_file.as_deref() else {
             return Ok(());
         };
-        let output = self.output.trim_ascii();
+        let output = self.execution.output.trim_ascii();
         if output.is_empty() {
             return Ok(());
         }

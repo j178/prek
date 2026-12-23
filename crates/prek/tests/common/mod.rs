@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+use anyhow::Context;
 use assert_cmd::assert::OutputAssertExt;
 use assert_fs::fixture::{ChildPath, FileWriteBin, PathChild, PathCreateDir};
 use etcetera::BaseStrategy;
@@ -652,6 +653,30 @@ macro_rules! snapshot {
 
 #[allow(unused_imports)]
 pub(crate) use snapshot;
+
+/// Keep scheduling snapshots to one line per hook. The output tests cover the
+/// full schema, including the build version and per-hook timings.
+pub fn run_report_snapshot(json: impl AsRef<[u8]>, hook_fields: &[&str]) -> anyhow::Result<String> {
+    let mut report: serde_json::Value = serde_json::from_slice(json.as_ref())?;
+    let run = &mut report["run"];
+    run.as_object_mut()
+        .context("missing run")?
+        .shift_remove("duration_secs");
+    let mut lines = vec![
+        format!("run: {run}"),
+        format!("summary: {}", report["summary"]),
+    ];
+    for hook in report["hooks"].as_array_mut().context("missing hooks")? {
+        hook.as_object_mut()
+            .context("invalid hook")?
+            .retain(|key, _| {
+                matches!(key.as_str(), "project" | "id" | "status")
+                    || hook_fields.contains(&key.as_str())
+            });
+        lines.push(hook.to_string());
+    }
+    Ok(lines.join("\n"))
+}
 
 pub fn remove_bin_from_path(bin: &str, path: Option<OsString>) -> anyhow::Result<OsString> {
     let path = path.unwrap_or(EnvVars::PATH.os_str().expect("Path must be set"));

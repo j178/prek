@@ -59,14 +59,20 @@ pub(crate) enum ExitStatus {
     External(u8),
 }
 
+impl ExitStatus {
+    fn code(self) -> u8 {
+        match self {
+            Self::Success => 0,
+            Self::Failure => 1,
+            Self::Error => 2,
+            Self::External(code) => code,
+        }
+    }
+}
+
 impl From<ExitStatus> for ExitCode {
     fn from(status: ExitStatus) -> Self {
-        match status {
-            ExitStatus::Success => Self::from(0),
-            ExitStatus::Failure => Self::from(1),
-            ExitStatus::Error => Self::from(2),
-            ExitStatus::External(code) => Self::from(code),
-        }
+        Self::from(status.code())
     }
 }
 
@@ -192,8 +198,7 @@ pub(crate) struct GlobalArgs {
 
     /// Use quiet output.
     ///
-    /// Repeating this option, e.g., `-qq`, will enable a silent mode in which
-    /// prek will write no output to stdout.
+    /// Repeat this option (`-qq`) to suppress normal output on stdout.
     #[arg(global = true, short, long, env = EnvVars::PREK_QUIET.name(), conflicts_with = "verbose", action = ArgAction::Count)]
     pub quiet: u8,
 
@@ -749,6 +754,21 @@ pub(crate) struct RunArgs {
         help_heading = "Run options"
     )]
     pub(crate) output_format: RunOutputFormat,
+
+    /// Export a JSON report to a file or append it to stdout with `-`.
+    ///
+    /// The report includes all selected hooks regardless of verbosity or
+    /// `--hide-status`. Use `-qq --export-json -` to write only JSON to stdout.
+    /// Relative paths start in the current directory after `--cd`. The file
+    /// is replaced after the run, including when hooks fail.
+    #[arg(
+        long,
+        value_name = "FILE",
+        value_hint = ValueHint::FilePath,
+        value_parser = PathBufValueParser::new().map(expand_tilde),
+        help_heading = "Run options"
+    )]
+    pub(crate) export_json: Option<PathBuf>,
 
     /// The stage during which the hook is fired.
     ///
