@@ -37,7 +37,7 @@ use crate::store::Store;
 use crate::workspace::{HookInitFilters, Project, Workspace};
 use crate::{fs, git, hooks, warn_user};
 
-use super::output::{ReportFilter, RunReport};
+use super::output::{ReportFilter, RunOutput, TextReport};
 use super::selector::HookSelection;
 use super::stage_fixed;
 
@@ -90,8 +90,11 @@ pub(crate) async fn run(
     verbose: bool,
     printer: Printer,
 ) -> Result<ExitStatus> {
+    let output = RunOutput::new(&args, verbose, printer);
+    let printer = output.printer;
     let RunArgs {
         options,
+        output_format: _,
         stage: hook_stage,
         groups,
         required_groups,
@@ -331,6 +334,7 @@ pub(crate) async fn run(
             &input,
             &file_index,
             &installed_hooks,
+            output,
             store,
             show_diff_on_failure,
             fail_fast,
@@ -339,8 +343,6 @@ pub(crate) async fn run(
             filesystem.as_ref(),
             requires_clean_worktree,
             stage_fixes,
-            verbose,
-            printer,
         )
         .await
     }
@@ -564,6 +566,7 @@ async fn run_hooks<'paths>(
     input: &'paths RunInput,
     file_index: &RunFileIndex<'paths>,
     hooks: &[ScheduledHook],
+    output: RunOutput,
     store: &Store,
     show_diff_on_failure: bool,
     fail_fast: Option<bool>,
@@ -572,8 +575,6 @@ async fn run_hooks<'paths>(
     filesystem: Option<&FilesystemOptions>,
     worktree_cleaned: bool,
     stage_fixes: bool,
-    verbose: bool,
-    printer: Printer,
 ) -> Result<ExitStatus> {
     debug_assert!(!hooks.is_empty(), "No hooks to run");
 
@@ -588,16 +589,13 @@ async fn run_hooks<'paths>(
             .push(hook.clone());
     }
 
-    let show_project_headers =
-        project_to_hooks.len() > 1 || project_to_hooks.keys().any(|project| !project.is_root());
-    let report = RunReport::new(hooks, verbose, show_project_headers, printer);
+    let report = output.start(hooks);
     let runner = HookRunner {
         store,
         report: &report,
         stage_fixes,
         dry_run,
     };
-
     let mut summary = RunSummary::default();
 
     for level_projects in workspace
@@ -649,9 +647,13 @@ async fn run_hooks<'paths>(
         }
     }
 
-    report
-        .finish(summary, workspace, show_diff_on_failure)
-        .await
+    let show_diff = show_diff_on_failure && summary.failed && summary.modified_files;
+    report.finish(workspace.root(), show_diff).await?;
+    if summary.failed {
+        Ok(ExitStatus::Failure)
+    } else {
+        Ok(ExitStatus::Success)
+    }
 }
 
 struct ProjectRun<'project> {
@@ -729,9 +731,9 @@ impl HookGroupResult {
 }
 
 #[derive(Default)]
-pub(super) struct RunSummary {
-    pub(super) failed: bool,
-    pub(super) modified_files: bool,
+struct RunSummary {
+    failed: bool,
+    modified_files: bool,
 }
 
 impl RunSummary {
@@ -746,7 +748,7 @@ impl RunSummary {
 
 struct HookRunner<'a> {
     store: &'a Store,
-    report: &'a RunReport,
+    report: &'a TextReport,
     stage_fixes: bool,
     dry_run: bool,
 }
