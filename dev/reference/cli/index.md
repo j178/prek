@@ -156,7 +156,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -293,7 +293,7 @@ Also prepare environments for all hooks used in the config file
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -401,7 +401,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -490,6 +490,12 @@ Paths are resolved relative to the current working directory after applying `--c
 **[`--dry-run`](<#prek-run--dry-run>)**
 
 Do not run the hooks, but print the hooks that would have been run
+
+**[`--export-json`](<#prek-run--export-json>) *file***
+
+Export a JSON report to a file or append it to stdout with `-`.
+
+The report includes all selected hooks regardless of verbosity or `--hide-status`. Use `-qq --export-json -` to write only JSON to stdout. Relative paths start in the current directory after `--cd`. The file is replaced after the run, including when hooks fail.
 
 **[`--fail-fast`](<#prek-run--fail-fast>)**
 
@@ -582,7 +588,7 @@ Possible values:
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -716,7 +722,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -871,7 +877,7 @@ Possible values:
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -988,7 +994,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -1080,7 +1086,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -1154,7 +1160,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -1270,7 +1276,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -1386,7 +1392,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -1458,7 +1464,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -1526,7 +1532,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -1610,7 +1616,7 @@ Possible values:
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -1760,7 +1766,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -1921,7 +1927,7 @@ Possible values:
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -2000,7 +2006,7 @@ Possible values:
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -2105,7 +2111,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -2187,7 +2193,7 @@ Path to write the generated prek.toml file. Defaults to `prek.toml` in the same 
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -2263,7 +2269,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
@@ -2353,7 +2359,7 @@ For example, spinners or progress bars.
 
 Use quiet output.
 
-Repeating this option, e.g., `-qq`, will enable a silent mode in which prek will write no output to stdout.
+Repeat this option (`-qq`) to suppress normal output on stdout.
 
 May also be set with the `PREK_QUIET` environment variable.
 
