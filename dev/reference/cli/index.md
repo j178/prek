@@ -567,6 +567,17 @@ Hide all progress outputs.
 
 For example, spinners or progress bars.
 
+**[`--output-format`](<#prek-run--output-format>) *output-format***
+
+Set the text format for hook reports
+
+\[default: pre-commit\]
+
+Possible values:
+
+- `pre-commit`: Show hook names and right-aligned results
+- `concise`: Show the result before each hook name, without padding. Implies `--no-progress`
+
 **[`--quiet`](<#prek-run--quiet>), `-q`**
 
 Use quiet output.

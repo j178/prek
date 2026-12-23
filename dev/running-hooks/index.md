@@ -32,6 +32,14 @@ Inspect what would run without executing hooks or changing files:
 prek run --dry-run
 ```
 
+## Choose an output format
+
+The default `pre-commit` format aligns results on the right. Use `concise` to put the status first, omit the padding, and disable progress bars. Both formats keep the hook's failure details. To hide progress bars while keeping the default format, use `--no-progress`.
+
+```bash
+prek run --output-format concise
+```
+
 ## Prepare hook environments
 
 prek normally prepares a hook's environment the first time it is needed. To prepare environments in advance while setting up a checkout, run:
