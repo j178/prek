@@ -107,6 +107,7 @@ fn selectors_completion() -> Result<()> {
     --hide-status	Hide hook reports with the specified final status
     --no-hide-status	Show all hook reports, overriding `hide_status` in configuration
     --output-format	Set the text format for hook reports
+    --export-json	Export a JSON report to a file or append it to stdout with `-`
     --config	Path to alternate config file
     --cd	Change to directory before running
     --color	Whether to use color in output

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::slice;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use asyncband::semaphore::Semaphore;
@@ -90,11 +91,24 @@ pub(crate) async fn run(
     verbose: bool,
     printer: Printer,
 ) -> Result<ExitStatus> {
-    let output = RunOutput::new(&args, verbose, printer);
+    let mut output = RunOutput::new(&args, verbose, printer);
+    let status = execute(store, config, args, origin, refresh, &mut output).await?;
+    output.finish(status)
+}
+
+async fn execute(
+    store: &Store,
+    config: Option<PathBuf>,
+    args: RunArgs,
+    origin: RunOrigin,
+    refresh: bool,
+    output: &mut RunOutput,
+) -> Result<ExitStatus> {
     let printer = output.printer;
     let RunArgs {
         options,
         output_format: _,
+        export_json: _,
         stage: hook_stage,
         groups,
         required_groups,
@@ -114,6 +128,7 @@ pub(crate) async fn run(
     } = options;
 
     let selection: FileSelection = file_selection.into();
+    output.set_selection(&selection);
     let fail_fast = flag(fail_fast, no_fail_fast);
     let hide_status = if no_hide_status {
         Some([].as_slice())
@@ -220,6 +235,7 @@ pub(crate) async fn run(
 
     let (stage_filter, input_mode) =
         infer_stage_and_input_mode(hook_stage, has_group_filters, &selected_hooks, &selectors);
+    output.set_stage(stage_filter);
     if let Some(stage_filter) = stage_filter {
         selected_hooks.retain(|h| h.stages.contains(stage_filter));
     } else {
@@ -333,7 +349,7 @@ pub(crate) async fn run(
             &workspace,
             &input,
             &file_index,
-            &installed_hooks,
+            installed_hooks,
             output,
             store,
             show_diff_on_failure,
@@ -354,7 +370,10 @@ pub(crate) async fn run(
 
     match (result, stash.restore()) {
         (result, Ok(RestoreOutcome::Restored)) => result,
-        (result, Ok(RestoreOutcome::HookChangesReverted)) => result.map(|_| ExitStatus::Failure),
+        (result, Ok(RestoreOutcome::HookChangesReverted)) => {
+            output.changes_reverted();
+            result.map(|_| ExitStatus::Failure)
+        }
         (Ok(_), Err(err)) => Err(err),
         (Err(err), Err(restore_err)) => Err(anyhow::anyhow!(
             "{err:#}\n\nWorktree restoration also failed:\n{restore_err:#}"
@@ -565,8 +584,8 @@ async fn run_hooks<'paths>(
     workspace: &Workspace,
     input: &'paths RunInput,
     file_index: &RunFileIndex<'paths>,
-    hooks: &[ScheduledHook],
-    output: RunOutput,
+    hooks: Vec<ScheduledHook>,
+    output: &mut RunOutput,
     store: &Store,
     show_diff_on_failure: bool,
     fail_fast: Option<bool>,
@@ -578,18 +597,16 @@ async fn run_hooks<'paths>(
 ) -> Result<ExitStatus> {
     debug_assert!(!hooks.is_empty(), "No hooks to run");
 
+    let report = output.start(&hooks, input);
     // Group hooks by project to run them in order of their depth in the workspace.
-    #[allow(clippy::mutable_key_type)]
-    let mut project_to_hooks: FxHashMap<&Project, Vec<ScheduledHook>> =
-        FxHashMap::with_capacity_and_hasher(hooks.len(), FxBuildHasher);
+    let mut project_to_hooks: FxHashMap<usize, Vec<ScheduledHook>> = FxHashMap::default();
     for hook in hooks {
         project_to_hooks
-            .entry(hook.project())
+            .entry(hook.project().idx())
             .or_default()
-            .push(hook.clone());
+            .push(hook);
     }
 
-    let report = output.start(hooks);
     let runner = HookRunner {
         store,
         report: &report,
@@ -606,7 +623,7 @@ async fn run_hooks<'paths>(
         let mut project_runs = Vec::new();
 
         for project in level_projects {
-            let Some(hooks) = project_to_hooks.remove(project.as_ref()) else {
+            let Some(hooks) = project_to_hooks.remove(&project.idx()) else {
                 continue;
             };
 
@@ -639,7 +656,8 @@ async fn run_hooks<'paths>(
         for project_result in project_results {
             stop_after_level |= project_result.stop_after_level;
             summary.include(&project_result);
-            report.write_project(project_result)?;
+            report.write_project(&project_result)?;
+            output.record(project_result);
         }
 
         if stop_after_level {
@@ -928,21 +946,22 @@ impl HookRunner<'_> {
             return Ok(HookRunResult::no_files(hook));
         }
 
-        let start = std::time::Instant::now();
+        let start = Instant::now();
+        if !self.dry_run {
+            input.shuffle();
+        }
+        let matching = input.filenames();
+        let filenames = if installed_hook.pass_filenames == PassFilenames::None {
+            &[]
+        } else {
+            matching
+        };
         let (hook_output, changes) = if self.dry_run {
             (
-                hooks::HookOutput::unchanged(0, dry_run_hook(installed_hook, input.filenames())),
+                hooks::HookOutput::unchanged(0, dry_run_hook(installed_hook, filenames)),
                 RunChanges::Unchanged,
             )
         } else {
-            input.shuffle();
-
-            let matching = input.filenames();
-            let filenames = if installed_hook.pass_filenames == PassFilenames::None {
-                &[]
-            } else {
-                matching
-            };
             let execute =
                 || installed_hook.run(self.store, filenames, &self.report.progress, cache);
             if stage_fixes {
@@ -963,30 +982,26 @@ impl HookRunner<'_> {
             }
         };
 
-        let hooks::HookOutput {
-            exit_status,
-            output,
-            ..
-        } = hook_output;
-
         let duration = start.elapsed();
 
         let run_status = if self.dry_run {
             RunStatus::DryRun
         } else if changes == RunChanges::Staged {
             RunStatus::Fixed
-        } else if exit_status == 0 {
+        } else if hook_output.exit_status == 0 {
             RunStatus::Passed
         } else {
             RunStatus::Failed
         };
 
+        let filename_count = filenames.len();
         Ok(HookRunResult {
             hook,
             status: run_status,
+            started_at: Some(start),
             duration,
-            exit_status,
-            output,
+            filename_count,
+            execution: hook_output,
             changes,
         })
     }
@@ -1187,9 +1202,10 @@ impl RunStatus {
 pub(super) struct HookRunResult {
     pub(super) hook: ScheduledHook,
     pub(super) status: RunStatus,
-    pub(super) duration: std::time::Duration,
-    pub(super) exit_status: i32,
-    pub(super) output: Vec<u8>,
+    pub(super) started_at: Option<Instant>,
+    pub(super) duration: Duration,
+    pub(super) filename_count: usize,
+    pub(super) execution: hooks::HookOutput,
     changes: RunChanges,
 }
 
@@ -1206,9 +1222,10 @@ impl HookRunResult {
         Self {
             hook,
             status: RunStatus::Skipped(reason),
-            duration: std::time::Duration::ZERO,
-            exit_status: 0,
-            output: Vec::new(),
+            started_at: None,
+            duration: Duration::ZERO,
+            filename_count: 0,
+            execution: hooks::HookOutput::unchanged(0, Vec::new()),
             changes: RunChanges::Unchanged,
         }
     }

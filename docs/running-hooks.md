@@ -46,6 +46,26 @@ default format, use `--no-progress`.
 prek run --output-format concise
 ```
 
+## Export a JSON report
+
+Use `--export-json FILE` to save hook results without changing the terminal
+output. You still get a report when hooks fail.
+
+```bash
+prek run --all-files --output-format concise --export-json report.json
+```
+
+The report includes output from passing hooks, so review it before sharing.
+
+!!! tip "Pipe the report to another command"
+
+    `--export-json -` appends JSON to stdout after the hook results and any
+    diff. Add `-qq` to send only JSON through the pipe.
+
+    ```bash
+    prek run -qq --export-json - | jq '.summary'
+    ```
+
 ## Prepare hook environments
 
 prek normally prepares a hook's environment the first time it is needed. To
