@@ -218,7 +218,7 @@ impl LanguageBackend for Conda {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, info: &InstallInfo) -> Result<()> {
         check_environment(info)
     }
 

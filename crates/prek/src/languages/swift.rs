@@ -160,7 +160,7 @@ impl LanguageBackend for Swift {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, info: &InstallInfo) -> Result<()> {
         // Verify swift still exists at the stored path
         if !info.toolchain.exists() {
             anyhow::bail!(

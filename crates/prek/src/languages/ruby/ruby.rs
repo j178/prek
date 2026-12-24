@@ -92,7 +92,7 @@ impl LanguageBackend for Ruby {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, info: &InstallInfo) -> Result<()> {
         // 1. Verify Ruby runs and reports correct version
         let actual_version = query_ruby_version(&info.toolchain)
             .await

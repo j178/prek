@@ -86,7 +86,7 @@ impl LanguageBackend for Julia {
         })
     }
 
-    async fn check_health(&self, _info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, _info: &InstallInfo) -> Result<()> {
         Cmd::new("julia")
             .arg("--version")
             .check(true)

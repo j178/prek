@@ -119,7 +119,7 @@ impl LanguageBackend for Mise {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, info: &InstallInfo) -> Result<()> {
         let mise = MiseResult::from_executable(info.toolchain.clone())
             .await
             .context("Failed to query mise version")?;

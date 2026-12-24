@@ -220,7 +220,7 @@ impl LanguageBackend for Php {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, info: &InstallInfo) -> Result<()> {
         let current_version = query_php_version(&info.toolchain)
             .await
             .context("Failed to query current PHP version")?;

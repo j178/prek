@@ -103,7 +103,7 @@ impl LanguageBackend for Bun {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, info: &InstallInfo) -> Result<()> {
         let bun = BunResult::from_executable(info.toolchain.clone())
             .await
             .context("Failed to query bun version")?;
