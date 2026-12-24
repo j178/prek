@@ -36,18 +36,16 @@ RUN rustup toolchain install
 COPY scripts/install-cargo-tools.sh scripts/install-cargo-tools.sh
 RUN scripts/install-cargo-tools.sh cargo-portable cargo-auditable rust-audit-info
 
-ARG TARGETPLATFORM
-RUN case "$TARGETPLATFORM" in \
-  "linux/arm64") echo "aarch64-unknown-linux-musl" > rust_target.txt ;; \
-  "linux/amd64") echo "x86_64-unknown-linux-musl" > rust_target.txt ;; \
-  *) exit 1 ;; \
-  esac && rustup target add "$(cat rust_target.txt)"
-
 # Build
 COPY ./Cargo.toml Cargo.toml
 COPY ./Cargo.lock Cargo.lock
 COPY crates crates
-RUN target="$(cat rust_target.txt)" \
+ARG TARGETPLATFORM
+RUN case "$TARGETPLATFORM" in \
+  "linux/arm64") target="aarch64-unknown-linux-musl" ;; \
+  "linux/amd64") target="x86_64-unknown-linux-musl" ;; \
+  *) exit 1 ;; \
+  esac \
   && cargo portable auditable build --locked --bin prek --release --target "$target" \
   && cp "target/$target/release/prek" /prek \
   && rust-audit-info /prek > /dev/null
