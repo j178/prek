@@ -16,6 +16,7 @@ use crate::hook::{Hook, InstallInfo};
 use crate::languages::python::PythonRequest;
 use crate::languages::python::retry::retry_request;
 use crate::languages::python::uv::Uv;
+use crate::languages::toolchain_stamp::ToolchainStamp;
 use crate::languages::version::{LanguageRequest, ToolchainSource};
 use crate::languages::{ExecutionEnvironment, LanguageBackend};
 use crate::process;
@@ -139,6 +140,13 @@ impl LanguageBackend for Python {
 
     async fn check_health(&self, info: &InstallInfo) -> Result<()> {
         let python = python_exec(&info.env_path);
+        let stamp = ToolchainStamp::capture(&python);
+        if let Some(stamp) = &stamp
+            && stamp.is_verified(&info.env_path)
+        {
+            return Ok(());
+        }
+
         let python_info = query_python_info_cached(&python)
             .await
             .context("Failed to query Python info")?;
@@ -151,6 +159,9 @@ impl LanguageBackend for Python {
             );
         }
 
+        if let Some(stamp) = stamp {
+            stamp.mark_verified(&info.env_path);
+        }
         Ok(())
     }
 

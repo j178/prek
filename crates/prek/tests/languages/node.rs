@@ -680,3 +680,55 @@ fn node_install_preserves_global_git_config_and_isolates_repository() -> anyhow:
 
     Ok(())
 }
+
+/// A version manager shim can select another Node without changing on disk, so its environment
+/// must be checked on every run.
+#[test]
+#[cfg(unix)]
+fn health_check_detects_version_change_behind_shim() -> anyhow::Result<()> {
+    let node = which::which("node")?;
+    let npm = which::which("npm")?;
+    let context = TestEnv::new()
+        .with_executable_file(
+            "shims/node",
+            indoc::formatdoc! {r#"
+                #!/bin/sh
+                if [ -n "$SHIM_NODE_VERSION" ]; then
+                    echo "{{\"version\":\"v$SHIM_NODE_VERSION\",\"lts\":false,\"execPath\":\"/node\"}}"
+                    exit
+                fi
+                exec "{}" "$@"
+            "#, node.display()},
+        )
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: local
+                hooks:
+                  - id: local
+                    name: local
+                    language: node
+                    entry: node --version
+                    always_run: true
+                    pass_filenames: false
+        "})
+        .init_git();
+    fs_err::os::unix::fs::symlink(npm, context.child("shims/npm"))?;
+    let path = prek_consts::prepend_paths(&[context.child("shims").path()])?;
+    let env_count =
+        || -> anyhow::Result<usize> { Ok(context.home_dir().child("hooks").read_dir()?.count()) };
+
+    for _ in 0..2 {
+        context.run().env(EnvVars::PATH, &path).assert().success();
+    }
+    assert_eq!(env_count()?, 1);
+
+    context
+        .run()
+        .env(EnvVars::PATH, &path)
+        .env("SHIM_NODE_VERSION", "99.0.0")
+        .assert()
+        .success();
+    assert_eq!(env_count()?, 2);
+
+    Ok(())
+}

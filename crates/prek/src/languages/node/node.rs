@@ -15,10 +15,9 @@ use crate::git::GitCommandExt;
 use crate::hook::InstalledHook;
 use crate::hook::{Hook, InstallInfo};
 use crate::languages::node::NodeRequest;
-use crate::languages::node::installer::{
-    NodeInstaller, bin_dir, lib_dir, query_node_version_cached,
-};
+use crate::languages::node::installer::{NodeInstaller, bin_dir, lib_dir, query_node_info_cached};
 use crate::languages::node::version::EXTRA_KEY_LTS;
+use crate::languages::toolchain_stamp::ToolchainStamp;
 use crate::languages::{ExecutionEnvironment, LanguageBackend};
 use crate::process::Cmd;
 use crate::store::{CacheBucket, Store, ToolBucket};
@@ -121,16 +120,30 @@ impl LanguageBackend for Node {
     }
 
     async fn check_health(&self, info: &InstallInfo) -> Result<()> {
-        let version = query_node_version_cached(&info.toolchain)
+        let stamp = ToolchainStamp::capture(&info.toolchain);
+        if let Some(stamp) = &stamp
+            && stamp.is_verified(&info.env_path)
+        {
+            return Ok(());
+        }
+
+        let node = query_node_info_cached(&info.toolchain)
             .await
             .context("Failed to query node version")?;
 
-        if version.version != info.language_version {
+        if node.version.version != info.language_version {
             anyhow::bail!(
                 "Node version mismatch: expected {}, found {}",
                 info.language_version,
-                version.version
+                node.version.version
             );
+        }
+
+        // A version manager shim can switch to another Node without changing itself.
+        if let Some(stamp) = stamp
+            && stamp.is_executable(&node.exec_path)
+        {
+            stamp.mark_verified(&info.env_path);
         }
 
         Ok(())

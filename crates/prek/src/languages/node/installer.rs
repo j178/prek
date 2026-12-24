@@ -60,7 +60,7 @@ impl NodeResult {
     }
 
     pub(crate) async fn from_executables(node: PathBuf, npm: PathBuf) -> Result<Self> {
-        let version = query_node_version_cached(&node).await?;
+        let version = query_node_info_cached(&node).await?.version.clone();
         Ok(Self { node, npm, version })
     }
 
@@ -77,26 +77,45 @@ impl NodeResult {
     }
 }
 
+#[derive(Deserialize)]
+struct NodeQuery {
+    #[serde(flatten)]
+    version: NodeVersion,
+    #[serde(rename = "execPath")]
+    exec_path: PathBuf,
+}
+
+#[derive(Debug)]
+pub(crate) struct NodeInfo {
+    pub(crate) version: Arc<NodeVersion>,
+    pub(crate) exec_path: PathBuf,
+}
+
 // Canonical paths let hook environments backed by the same Node executable share one query.
-static NODE_VERSION_CACHE: LazyLock<OnceMap<PathBuf, Arc<NodeVersion>, FxBuildHasher>> =
+static NODE_INFO_CACHE: LazyLock<OnceMap<PathBuf, Arc<NodeInfo>, FxBuildHasher>> =
     LazyLock::new(|| OnceMap::with_hasher(FxBuildHasher));
 
-async fn query_node_version(node: &Path) -> Result<NodeVersion> {
+async fn query_node_info(node: &Path) -> Result<NodeInfo> {
     // https://nodejs.org/api/process.html#processrelease
     let output = Cmd::new(node)
         .arg("-p")
-        .arg("JSON.stringify({version: process.version, lts: process.release.lts || false})")
+        .arg("JSON.stringify({version: process.version, lts: process.release.lts || false, execPath: process.execPath})")
         .check(true)
         .output()
         .await?;
-    serde_json::from_slice(&output.stdout).context("Failed to parse node version")
+    let query: NodeQuery =
+        serde_json::from_slice(&output.stdout).context("Failed to parse node version")?;
+    Ok(NodeInfo {
+        version: Arc::new(query.version),
+        exec_path: query.exec_path,
+    })
 }
 
-pub(crate) async fn query_node_version_cached(node: &Path) -> Result<Arc<NodeVersion>> {
+pub(crate) async fn query_node_info_cached(node: &Path) -> Result<Arc<NodeInfo>> {
     let node = fs_err::canonicalize(node).unwrap_or_else(|_| node.to_path_buf());
-    NODE_VERSION_CACHE
+    NODE_INFO_CACHE
         .try_compute(node.clone(), async move || {
-            query_node_version(&node).await.map(Arc::new)
+            query_node_info(&node).await.map(Arc::new)
         })
         .await
 }

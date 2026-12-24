@@ -45,6 +45,7 @@ mod ruby;
 mod rust;
 mod swift;
 mod system;
+mod toolchain_stamp;
 pub(crate) mod version;
 
 // Backend futures are awaited in place rather than spawned. Requiring `Send` here would impose a
