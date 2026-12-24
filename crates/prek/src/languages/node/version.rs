@@ -49,7 +49,7 @@ impl Serialize for Lts {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct NodeVersion {
     pub version: semver::Version,
     pub lts: Lts,

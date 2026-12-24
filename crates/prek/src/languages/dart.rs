@@ -130,7 +130,7 @@ impl LanguageBackend for Dart {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, info: &InstallInfo) -> Result<()> {
         let dart = find_dart_binary()?;
 
         if dart != info.toolchain {

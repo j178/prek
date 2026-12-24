@@ -994,8 +994,8 @@ impl InstallInfo {
         Ok(info)
     }
 
-    pub(crate) async fn check_health(&self) -> Result<()> {
-        self.language.check_health(self).await
+    pub(crate) async fn check_health(&self, store: &Store) -> Result<()> {
+        self.language.check_health(store, self).await
     }
 
     pub(crate) fn with_language_version(&mut self, version: semver::Version) -> &mut Self {

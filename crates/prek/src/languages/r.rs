@@ -104,7 +104,7 @@ impl LanguageBackend for R {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, info: &InstallInfo) -> Result<()> {
         let current = query_r_version(&rscript_executable())
             .await
             .context("Failed to query R version")?;

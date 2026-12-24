@@ -5,16 +5,16 @@ use std::string::ToString;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result};
-use asyncband::once::OnceMap;
 use prek_consts::env_vars::EnvVars;
-use rustc_hash::FxBuildHasher;
 use serde::Deserialize;
 use target_lexicon::{Architecture, HOST, OperatingSystem, Triple};
 use tracing::{debug, trace, warn};
 
 use crate::checksum::{digest_from_sha256sums, fetch_checksum};
+use crate::config::Language;
 use crate::fs::{LockedFile, is_executable};
 use crate::http::{download_artifact, reqwest_client};
+use crate::languages::interpreter::{InterpreterCache, Probe};
 use crate::languages::node::NodeRequest;
 use crate::languages::node::version::NodeVersion;
 use crate::languages::version::{
@@ -59,8 +59,8 @@ impl NodeResult {
         }
     }
 
-    pub(crate) async fn from_executables(node: PathBuf, npm: PathBuf) -> Result<Self> {
-        let version = query_node_info_cached(&node).await?.version.clone();
+    async fn from_executables(store: &Store, node: PathBuf, npm: PathBuf) -> Result<Self> {
+        let version = query_node_version_cached(store, &node).await?;
         Ok(Self { node, npm, version })
     }
 
@@ -77,25 +77,7 @@ impl NodeResult {
     }
 }
 
-#[derive(Deserialize)]
-struct NodeQuery {
-    #[serde(flatten)]
-    version: NodeVersion,
-    #[serde(rename = "execPath")]
-    exec_path: PathBuf,
-}
-
-#[derive(Debug)]
-pub(crate) struct NodeInfo {
-    pub(crate) version: Arc<NodeVersion>,
-    pub(crate) exec_path: PathBuf,
-}
-
-// Canonical paths let hook environments backed by the same Node executable share one query.
-static NODE_INFO_CACHE: LazyLock<OnceMap<PathBuf, Arc<NodeInfo>, FxBuildHasher>> =
-    LazyLock::new(|| OnceMap::with_hasher(FxBuildHasher));
-
-async fn query_node_info(node: &Path) -> Result<NodeInfo> {
+async fn query_node_version(node: &Path) -> Result<Probe<NodeVersion>> {
     // https://nodejs.org/api/process.html#processrelease
     let output = Cmd::new(node)
         .arg("-p")
@@ -103,21 +85,16 @@ async fn query_node_info(node: &Path) -> Result<NodeInfo> {
         .check(true)
         .output()
         .await?;
-    let query: NodeQuery =
-        serde_json::from_slice(&output.stdout).context("Failed to parse node version")?;
-    Ok(NodeInfo {
-        version: Arc::new(query.version),
-        exec_path: query.exec_path,
-    })
+    serde_json::from_slice(&output.stdout).context("Failed to parse node version")
 }
 
-pub(crate) async fn query_node_info_cached(node: &Path) -> Result<Arc<NodeInfo>> {
-    let node = fs_err::canonicalize(node).unwrap_or_else(|_| node.to_path_buf());
-    NODE_INFO_CACHE
-        .try_compute(node.clone(), async move || {
-            query_node_info(&node).await.map(Arc::new)
-        })
-        .await
+pub(super) async fn query_node_version_cached(
+    store: &Store,
+    node: &Path,
+) -> Result<Arc<NodeVersion>> {
+    static CACHE: LazyLock<InterpreterCache<NodeVersion>> =
+        LazyLock::new(|| InterpreterCache::new(Language::Node));
+    CACHE.query(store, node, query_node_version).await
 }
 
 pub(crate) struct NodeInstaller {
@@ -191,7 +168,7 @@ impl NodeInstaller {
         for &source in policy.search_order() {
             let result = match source {
                 ToolchainSource::Managed => self.find_installed(request).ok(),
-                ToolchainSource::System => self.find_system_node(request).await?,
+                ToolchainSource::System => self.find_system_node(store, request).await?,
             };
             if let Some(result) = result {
                 trace!(%result, ?source, "Found node");
@@ -285,7 +262,11 @@ impl NodeInstaller {
     }
 
     /// Find a suitable system Node.js installation that matches the request.
-    async fn find_system_node(&self, node_request: &NodeRequest) -> Result<Option<NodeResult>> {
+    async fn find_system_node(
+        &self,
+        store: &Store,
+        node_request: &NodeRequest,
+    ) -> Result<Option<NodeResult>> {
         let node_paths = match find_system_executables(&*NODE_BINARY_NAME, &self.root) {
             Ok(paths) => paths,
             Err(e) => {
@@ -297,7 +278,7 @@ impl NodeInstaller {
         // Check each node executable for a matching version, stop early if found
         for node_path in node_paths {
             if let Some(npm_path) = Self::find_npm_in_same_directory(&node_path)? {
-                match NodeResult::from_executables(node_path, npm_path).await {
+                match NodeResult::from_executables(store, node_path, npm_path).await {
                     Ok(node_result) => {
                         // Check if this version matches the request
                         if node_request.matches(&node_result.version) {

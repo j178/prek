@@ -149,7 +149,7 @@ impl LanguageBackend for Deno {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, info: &InstallInfo) -> Result<()> {
         let deno = DenoResult::from_executable(info.toolchain.clone())
             .await
             .context("Failed to query deno version")?;

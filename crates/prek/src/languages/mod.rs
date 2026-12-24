@@ -32,6 +32,7 @@ mod dotnet;
 mod fail;
 mod golang;
 mod haskell;
+mod interpreter;
 mod julia;
 mod lua;
 mod mise;
@@ -45,7 +46,6 @@ mod ruby;
 mod rust;
 mod swift;
 mod system;
-mod toolchain_stamp;
 pub(crate) mod version;
 
 // Backend futures are awaited in place rather than spawned. Requiring `Send` here would impose a
@@ -66,7 +66,7 @@ trait LanguageBackend: Sync {
     ) -> Result<InstalledHook>;
 
     /// Checks whether the installed environment described by `info` can be reused.
-    async fn check_health(&self, info: &InstallInfo) -> Result<()>;
+    async fn check_health(&self, store: &Store, info: &InstallInfo) -> Result<()>;
 
     /// Builds the language-specific base environment for hook commands.
     ///
@@ -554,9 +554,10 @@ impl Language {
 
     pub(crate) fn check_health<'a>(
         &'a self,
+        store: &'a Store,
         info: &'a InstallInfo,
     ) -> impl Future<Output = Result<()>> + 'a {
-        self.backend().check_health(info)
+        self.backend().check_health(store, info)
     }
 
     pub(crate) async fn run(

@@ -3,20 +3,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result};
-use asyncband::once::OnceMap;
+use itertools::Itertools;
 use prek_consts::env_vars::EnvVars;
 use prek_consts::prepend_paths;
-use rustc_hash::FxBuildHasher;
+use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 use crate::cli::reporter::HookInstallReporter;
+use crate::config::Language;
 use crate::git::GitCommandExt;
 use crate::hook::InstalledHook;
 use crate::hook::{Hook, InstallInfo};
+use crate::languages::interpreter::{InterpreterCache, Probe};
 use crate::languages::python::PythonRequest;
 use crate::languages::python::retry::retry_request;
 use crate::languages::python::uv::Uv;
-use crate::languages::toolchain_stamp::ToolchainStamp;
 use crate::languages::version::{LanguageRequest, ToolchainSource};
 use crate::languages::{ExecutionEnvironment, LanguageBackend};
 use crate::process;
@@ -26,21 +27,26 @@ use crate::store::{Store, ToolBucket};
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct Python;
 
+#[derive(Serialize, Deserialize)]
 pub(crate) struct PythonInfo {
     pub(crate) version: semver::Version,
     pub(crate) python_exec: PathBuf,
 }
 
 impl PythonInfo {
-    fn parse(output: &[u8]) -> Result<Self> {
+    fn parse(output: &[u8]) -> Result<Probe<Self>> {
         let output = std::str::from_utf8(output)?;
-        // The prefix may contain newlines or trailing whitespace.
-        let (version, base_exec_prefix) = output
-            .split_once('\n')
-            .context("Missing Python version separator")?;
-        Ok(Self {
-            version: version.parse()?,
-            python_exec: python_exec(Path::new(base_exec_prefix)),
+        // Both paths may contain newlines or trailing whitespace.
+        let (version, base_exec_prefix, exec_path) = output
+            .split('\0')
+            .collect_tuple()
+            .context("Expected Python version, base prefix and executable")?;
+        Ok(Probe {
+            exec_path: PathBuf::from(exec_path),
+            info: Self {
+                version: version.parse()?,
+                python_exec: python_exec(Path::new(base_exec_prefix)),
+            },
         })
     }
 }
@@ -53,14 +59,11 @@ pub(crate) enum PythonInfoError {
     Query(String),
 }
 
-// Canonical paths let virtual environments backed by the same interpreter share one query.
-static PYTHON_INFO_CACHE: LazyLock<OnceMap<PathBuf, Arc<PythonInfo>, FxBuildHasher>> =
-    LazyLock::new(|| OnceMap::with_hasher(FxBuildHasher));
-
-async fn query_python_info(python: &Path) -> Result<PythonInfo, PythonInfoError> {
+async fn query_python_info(python: &Path) -> Result<Probe<PythonInfo>, PythonInfoError> {
     static QUERY_PYTHON_INFO: &str = indoc::indoc! {r#"
     import sys
-    info = ".".join(map(str, sys.version_info[:3])) + "\n" + sys.base_exec_prefix
+    version = ".".join(map(str, sys.version_info[:3]))
+    info = "\0".join((version, sys.base_exec_prefix, sys.executable))
     sys.stdout.buffer.write(info.encode("utf-8"))
     "#};
 
@@ -79,15 +82,12 @@ async fn query_python_info(python: &Path) -> Result<PythonInfo, PythonInfoError>
 }
 
 pub(crate) async fn query_python_info_cached(
+    store: &Store,
     python: &Path,
 ) -> Result<Arc<PythonInfo>, PythonInfoError> {
-    let python = fs_err::canonicalize(python).unwrap_or_else(|_| python.to_path_buf());
-    PYTHON_INFO_CACHE
-        .try_compute(python.clone(), async move || {
-            let info = query_python_info(&python).await?;
-            Ok(Arc::new(info))
-        })
-        .await
+    static CACHE: LazyLock<InterpreterCache<PythonInfo>> =
+        LazyLock::new(|| InterpreterCache::new(Language::Python));
+    CACHE.query(store, python, query_python_info).await
 }
 
 #[async_trait::async_trait(?Send)]
@@ -138,16 +138,9 @@ impl LanguageBackend for Python {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, store: &Store, info: &InstallInfo) -> Result<()> {
         let python = python_exec(&info.env_path);
-        let stamp = ToolchainStamp::capture(&python);
-        if let Some(stamp) = &stamp
-            && stamp.is_verified(&info.env_path)
-        {
-            return Ok(());
-        }
-
-        let python_info = query_python_info_cached(&python)
+        let python_info = query_python_info_cached(store, &python)
             .await
             .context("Failed to query Python info")?;
 
@@ -159,9 +152,6 @@ impl LanguageBackend for Python {
             );
         }
 
-        if let Some(stamp) = stamp {
-            stamp.mark_verified(&info.env_path);
-        }
         Ok(())
     }
 
@@ -215,11 +205,11 @@ impl Python {
             .await
             .context("Failed to create Python virtual environment")?;
 
-        let python = query_python_info(&python_exec(&info.env_path))
+        let python = query_python_info_cached(store, &python_exec(&info.env_path))
             .await
             .context("Failed to query Python info")?;
-        info.with_language_version(python.version)
-            .with_toolchain(python.python_exec);
+        info.with_language_version(python.version.clone())
+            .with_toolchain(python.python_exec.clone());
         Ok(info)
     }
 
@@ -415,24 +405,28 @@ mod tests {
     use crate::store::{Store, ToolBucket};
     use prek_consts::env_vars::EnvVars;
 
+    /// A prefix or executable containing whitespace must survive the probe unchanged.
     #[test]
     fn python_info_preserves_prefix() -> anyhow::Result<()> {
         for prefix in ["/tmp/Python 安装", "/tmp/Python\n ", r"C:\Users\Jo\Python"] {
-            let output = format!("3.14.0\n{prefix}");
-            let info = PythonInfo::parse(output.as_bytes())?;
+            let output = format!("3.14.0\0{prefix}\0{prefix}/python");
+            let probe = PythonInfo::parse(output.as_bytes())?;
 
-            assert_eq!(info.version, semver::Version::new(3, 14, 0));
-            assert_eq!(info.python_exec, python_exec(Path::new(prefix)));
+            assert_eq!(probe.info.version, semver::Version::new(3, 14, 0));
+            assert_eq!(probe.info.python_exec, python_exec(Path::new(prefix)));
+            assert_eq!(probe.exec_path, PathBuf::from(format!("{prefix}/python")));
         }
         Ok(())
     }
 
+    /// Incomplete output, invalid versions and invalid UTF-8 must all fail the probe.
     #[test]
     fn python_info_rejects_malformed_output() {
         for output in [
             b"3.14.0".as_slice(),
-            b"invalid\n/tmp/python",
-            b"3.14.0\n\xff",
+            b"3.14.0\0/tmp/python",
+            b"invalid\0/tmp/python\0/tmp/python/bin/python",
+            b"3.14.0\0\xff\0/tmp/python",
         ] {
             assert!(PythonInfo::parse(output).is_err());
         }

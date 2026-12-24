@@ -174,8 +174,8 @@ impl LanguageBackend for Pygrep {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
-        query_python_info_cached(&info.toolchain)
+    async fn check_health(&self, store: &Store, info: &InstallInfo) -> Result<()> {
+        query_python_info_cached(store, &info.toolchain)
             .await
             .context("Failed to query Python info")?;
 

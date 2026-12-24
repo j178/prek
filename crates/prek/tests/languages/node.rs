@@ -681,6 +681,61 @@ fn node_install_preserves_global_git_config_and_isolates_repository() -> anyhow:
     Ok(())
 }
 
+/// Preparing a second environment can reuse the first one's Node query across
+/// processes. An upgrade at the same path must invalidate both environments.
+#[test]
+#[cfg(unix)]
+fn share_node_probes_across_environments() -> anyhow::Result<()> {
+    let node = |version: &str| {
+        indoc::formatdoc! {r#"
+            #!/bin/sh
+            echo {version} >> "$PREK_HOME/probes"
+            printf '{{"version":"v{version}","lts":false,"execPath":"%s"}}\n' "$0"
+        "#}
+    };
+    let context = TestEnv::new()
+        .with_executable_file("bin/node", node("20.0.0"))
+        .with_executable_file("bin/npm", "#!/bin/sh\nexit 0\n")
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: local
+                hooks:
+                  - id: first
+                    name: first
+                    language: node
+                    entry: node
+                  - id: second
+                    name: second
+                    language: node
+                    entry: node
+                    additional_dependencies: [extra]
+        "})
+        .init_git();
+    let path = prek_consts::prepend_paths(&[context.child("bin").path()])?;
+    let prepare = |hook| {
+        context
+            .prepare_hooks()
+            .arg(hook)
+            .env(EnvVars::PATH, &path)
+            .assert()
+            .success();
+    };
+    let hooks = context.home_dir().child("hooks");
+    let probes = context.home_dir().child("probes");
+    prepare("first");
+    prepare("second");
+    assert_eq!(hooks.read_dir()?.count(), 2);
+    assert_eq!(fs_err::read_to_string(&probes)?, "20.0.0\n");
+
+    context.write_executable_file("bin/new-node", node("22.0.0"));
+    fs_err::rename(context.child("bin/new-node"), context.child("bin/node"))?;
+    prepare("first");
+    prepare("second");
+    assert_eq!(hooks.read_dir()?.count(), 4);
+    assert_eq!(fs_err::read_to_string(&probes)?, "20.0.0\n22.0.0\n");
+    Ok(())
+}
+
 /// A version manager shim can select another Node without changing on disk, so its environment
 /// must be checked on every run.
 #[test]

@@ -26,7 +26,7 @@ impl LanguageBackend for Fail {
         Ok(InstalledHook::NoNeedInstall(hook))
     }
 
-    async fn check_health(&self, _info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, _info: &InstallInfo) -> Result<()> {
         Ok(())
     }
 
