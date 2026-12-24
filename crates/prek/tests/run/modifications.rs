@@ -6,7 +6,7 @@ use anyhow::Result;
 use assert_fs::prelude::*;
 use prek_consts::env_vars::EnvVars;
 
-use crate::common::{TestEnv, cmd_snapshot};
+use crate::common::{TestEnv, cmd_snapshot, set_mtime};
 
 fn remove_loose_blob(context: &TestEnv, filename: &str) -> Result<()> {
     let output = context
@@ -371,10 +371,10 @@ fn all_files_clean_missing_blob_ignores_diff_snapshot_errors() -> Result<()> {
     // Make the index stat data stale while keeping file content unchanged. A
     // full `git diff` now exits non-zero because the blob is missing, but its
     // stdout is still a usable best-effort before/after snapshot.
-    fs_err::OpenOptions::new()
-        .write(true)
-        .open(context.child("file.txt").path())?
-        .set_modified(SystemTime::now() + Duration::from_secs(10))?;
+    set_mtime(
+        context.child("file.txt"),
+        SystemTime::now() + Duration::from_secs(10),
+    )?;
 
     let output = context
         .run()

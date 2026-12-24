@@ -1188,14 +1188,12 @@ fn run_with_tree_object_as_ref() {
         .arg("write-tree")
         .output()
         .expect("Failed to run git write-tree");
-    let tree_sha = String::from_utf8_lossy(&tree_output.stdout)
-        .trim()
-        .to_string();
+    let tree_sha = String::from_utf8_lossy_owned(tree_output.stdout);
 
     // Run prek with tree object as to-ref (should work with .. syntax)
     cmd_snapshot!(context, context.run()
         .arg("--from-ref").arg("HEAD")
-        .arg("--to-ref").arg(&tree_sha), @r"
+        .arg("--to-ref").arg(tree_sha.trim()), @r"
     success: true
     exit_code: 0
     ----- stdout -----
