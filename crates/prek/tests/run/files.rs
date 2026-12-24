@@ -212,6 +212,115 @@ fn file_types() {
     "#);
 }
 
+/// Match Perl scripts by shebang and standalone text documentation by path. A file matching
+/// both branches should be passed once, and neither branch should bypass exclusions.
+#[test]
+fn match_any() {
+    let context = TestEnv::new()
+        .with_file(
+            "prek.toml",
+            indoc::indoc! {r#"
+            [[repos]]
+            repo = "local"
+            [[repos.hooks]]
+            id = "podchecker"
+            name = "POD"
+            language = "system"
+            entry = "python3 -c 'import sys; print(sys.argv[1:])'"
+            verbose = true
+            match_any = [
+              { types = ["perl"] },
+              { files = { glob = "docs/*.pod" }, types = ["text"] },
+            ]
+            exclude = '^docs/skip'
+            exclude_types = ["markdown"]
+        "#},
+        )
+        .with_executable_file("tool", "#!/usr/bin/env perl\n")
+        .with_executable_file("docs/both.pod", "#!/usr/bin/perl\n")
+        .with_executable_file("skip.md", "#!/usr/bin/perl\n")
+        .with_file("docs/guide.pod", "=head1 NAME\n")
+        .with_file("docs/binary.pod", "\0")
+        .with_file("docs/skip.pod", "excluded")
+        .with_file("deploy/web.pod", "[Pod]\n")
+        .init_git();
+
+    cmd_snapshot!(context, context.run(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    POD......................................................................Passed
+    - hook id: podchecker
+    - duration: [TIME]
+
+      ['docs/both.pod', 'docs/guide.pod', 'tool']
+
+    ----- stderr -----
+    ");
+}
+
+/// A project can extend a manifest's entire rule or replace it while keeping its exclusions.
+#[test]
+fn match_any_default() {
+    let context = TestEnv::new()
+        .with_files([
+            ("src/main.py", ""),
+            ("src/main.rs", ""),
+            ("other.py", ""),
+            ("data.txt", ""),
+            ("skip.txt", ""),
+        ])
+        .init_git();
+    let repo = context
+        .create_hook_repo(
+            "upstream",
+            indoc::indoc! {r"
+        - id: show
+          name: show
+          language: system
+          entry: python3 -c 'import sys; print(sys.argv[1:])'
+          files: ^src/
+          types_or: [python, pyi]
+          exclude: ^skip
+          verbose: true
+    "},
+        )
+        .build();
+    context.write_config(indoc::formatdoc! {r"
+        repos:
+          - repo: '{repo}'
+            rev: v1.0.0
+            hooks:
+              - id: show
+                name: extend
+                match_any:
+                  - default
+                  - files: '\.txt$'
+              - id: show
+                name: replace
+                match_any:
+                  - files: '\.txt$'
+    "});
+
+    cmd_snapshot!(context, context.run(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    extend...................................................................Passed
+    - hook id: show
+    - duration: [TIME]
+
+      ['data.txt', 'src/main.py']
+    replace..................................................................Passed
+    - hook id: show
+    - duration: [TIME]
+
+      ['data.txt']
+
+    ----- stderr -----
+    ");
+}
+
 /// Later filters must use the initial shebang and text/binary tags even after a hook rewrites them.
 #[test]
 fn file_types_are_captured_before_hooks_run() {

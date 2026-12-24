@@ -1,3 +1,4 @@
+mod file_rule;
 mod hook;
 mod pattern;
 mod priority;
@@ -15,6 +16,9 @@ use owo_colors::OwoColorize;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Deserializer};
 
+#[cfg(feature = "schemars")]
+pub(crate) use file_rule::FileRule;
+pub(crate) use file_rule::FileRules;
 pub(crate) use hook::Language;
 pub(crate) use hook::{
     BuiltinHook, HookOptions, HookType, LanguageVersion, LocalHook, Manifest, ManifestHook,

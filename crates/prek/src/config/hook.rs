@@ -9,6 +9,7 @@ use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize};
 use strum::EnumCount;
 
+use super::file_rule::{MatchAny, deserialize_match_any};
 use super::pattern::FilePattern;
 use super::priority::{Priority, deserialize_groups};
 use super::validate_minimum_version;
@@ -481,7 +482,7 @@ pub(crate) struct HookOptions {
     pub alias: Option<String>,
     /// The pattern of files to run on.
     pub files: Option<FilePattern>,
-    /// Exclude files that were matched by `files`.
+    /// Exclude paths from all matching rules.
     /// Default is `$^`, which matches nothing.
     pub exclude: Option<FilePattern>,
     /// Include deleted paths when selecting staged changes or a commit range.
@@ -493,6 +494,8 @@ pub(crate) struct HookOptions {
     /// List of file types to run on (OR).
     /// Default is `[]`.
     pub types_or: Option<TagSet>,
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    pub match_any: Option<MatchAny>,
     /// List of file types to exclude.
     /// Default is `[]`.
     pub exclude_types: Option<TagSet>,
@@ -558,6 +561,7 @@ impl HookOptions {
             include_deleted,
             types,
             types_or,
+            match_any,
             exclude_types,
             additional_dependencies,
             args,
@@ -608,6 +612,8 @@ struct HookWire {
     groups: Option<Vec<String>>,
     alias: Option<String>,
     files: Option<FilePattern>,
+    #[serde(default, deserialize_with = "deserialize_match_any")]
+    match_any: Option<MatchAny>,
     exclude: Option<FilePattern>,
     include_deleted: Option<bool>,
     types: Option<TagSet>,
@@ -633,14 +639,20 @@ struct HookWire {
 }
 
 impl HookWire {
-    fn take_options(&mut self) -> HookOptions {
-        HookOptions {
+    fn take_options(&mut self) -> Result<HookOptions, &'static str> {
+        if self.match_any.is_some()
+            && (self.files.is_some() || self.types.is_some() || self.types_or.is_some())
+        {
+            return Err("`match_any` cannot be combined with `files`, `types`, or `types_or`");
+        }
+        Ok(HookOptions {
             alias: self.alias.take(),
             files: self.files.take(),
             exclude: self.exclude.take(),
             include_deleted: self.include_deleted.take(),
             types: self.types.take(),
             types_or: self.types_or.take(),
+            match_any: self.match_any.take(),
             exclude_types: self.exclude_types.take(),
             additional_dependencies: self.additional_dependencies.take(),
             args: self.args.take(),
@@ -657,7 +669,7 @@ impl HookWire {
             verbose: self.verbose.take(),
             minimum_prek_version: self.minimum_prek_version,
             _unused_keys: std::mem::take(&mut self._unused_keys),
-        }
+        })
     }
 }
 
@@ -665,6 +677,7 @@ impl HookWire {
 #[serde(try_from = "RemoteHook", rename_all = "snake_case")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(!try_from))]
+#[cfg_attr(feature = "schemars", schemars(extend("not" = {"required": ["match_any"]})))]
 pub(crate) struct ManifestHook {
     /// The id of the hook.
     pub id: String,
@@ -682,6 +695,11 @@ impl TryFrom<RemoteHook> for ManifestHook {
     type Error = serde::de::value::Error;
 
     fn try_from(hook: RemoteHook) -> std::result::Result<Self, Self::Error> {
+        if hook.options.match_any.is_some() {
+            return Err(Self::Error::custom(
+                "`match_any` is only supported in project configuration",
+            ));
+        }
         Ok(Self {
             id: hook.id,
             name: hook
@@ -718,9 +736,10 @@ pub(crate) struct Manifest {
 ///
 /// All keys in manifest hook dict are valid in a config hook dict, but are optional.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(from = "HookWire", rename_all = "snake_case")]
+#[serde(try_from = "HookWire", rename_all = "snake_case")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schemars", schemars(!from))]
+#[cfg_attr(feature = "schemars", schemars(!try_from))]
+#[cfg_attr(feature = "schemars", schemars(transform = crate::schema::allow_default_rule))]
 pub(crate) struct RemoteHook {
     /// The id of the hook.
     pub id: String,
@@ -744,13 +763,19 @@ pub(crate) struct RemoteHook {
     #[cfg_attr(feature = "schemars", schemars(inner(regex(pattern = r"^[^@\s]\S*$"))))]
     pub groups: Option<Vec<String>>,
     #[cfg_attr(feature = "schemars", serde(flatten))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(schema_with = "crate::schema::project_hook_options")
+    )]
     pub options: HookOptions,
 }
 
-impl From<HookWire> for RemoteHook {
-    fn from(mut hook: HookWire) -> Self {
-        let options = hook.take_options();
-        Self {
+impl TryFrom<HookWire> for RemoteHook {
+    type Error = &'static str;
+
+    fn try_from(mut hook: HookWire) -> Result<Self, Self::Error> {
+        let options = hook.take_options()?;
+        Ok(Self {
             id: hook.id,
             name: hook.name,
             entry: hook.entry,
@@ -759,7 +784,7 @@ impl From<HookWire> for RemoteHook {
             stage_fixed: hook.stage_fixed,
             groups: hook.groups,
             options,
-        }
+        })
     }
 }
 
@@ -790,6 +815,10 @@ pub(crate) struct LocalHook {
     #[cfg_attr(feature = "schemars", schemars(inner(regex(pattern = r"^[^@\s]\S*$"))))]
     pub groups: Option<Vec<String>>,
     #[cfg_attr(feature = "schemars", serde(flatten))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(schema_with = "crate::schema::project_hook_options")
+    )]
     pub options: HookOptions,
 }
 
@@ -797,6 +826,16 @@ impl TryFrom<RemoteHook> for LocalHook {
     type Error = serde::de::value::Error;
 
     fn try_from(hook: RemoteHook) -> std::result::Result<Self, Self::Error> {
+        if hook
+            .options
+            .match_any
+            .as_ref()
+            .is_some_and(|rules| rules.include_default)
+        {
+            return Err(Self::Error::custom(
+                "`default` in `match_any` is not available for local hooks",
+            ));
+        }
         Ok(Self {
             id: hook.id,
             name: hook
@@ -972,6 +1011,43 @@ impl TryFrom<RemoteHook> for BuiltinHook {
 mod tests {
     use super::*;
     use clap::ValueEnum;
+
+    /// An invalid rule must never fall back to matching every regular file.
+    #[test]
+    fn match_any_rejects_ambiguous_or_empty_rules() {
+        for options in [
+            "match_any: null",
+            "match_any: []",
+            "match_any: [{}]",
+            "match_any: [{types: [perl]}, {types_or: []}]",
+            "match_any: [{types: []}]",
+            "match_any: [{types: [], types_or: []}]",
+            "match_any: [{files: src, exclude: generated}]",
+            "match_any: [{types: [python]}]\nfiles: src",
+            "match_any: [{files: src}]\ntypes: []",
+            "match_any: [{files: src}]\ntypes_or: [python]",
+        ] {
+            let yaml = format!("id: lint\n{options}\n");
+            assert!(
+                serde_saphyr::from_str::<RemoteHook>(&yaml).is_err(),
+                "{options}"
+            );
+        }
+    }
+
+    /// A project can supply its own rules. Only a hook with an upstream definition
+    /// can extend that definition, and the manifest itself must use flat fields.
+    #[test]
+    fn match_any_is_project_only() {
+        let hook = "id: lint\nname: lint\nentry: lint\nlanguage: system";
+        let rules = format!("{hook}\nmatch_any: [{{types: [], types_or: [symlink, python]}}]");
+        assert!(serde_saphyr::from_str::<LocalHook>(&rules).is_ok());
+        assert!(serde_saphyr::from_str::<ManifestHook>(&rules).is_err());
+
+        let extend = format!("{hook}\nmatch_any: [default]");
+        assert!(serde_saphyr::from_str::<LocalHook>(&extend).is_err());
+        assert!(serde_saphyr::from_str::<ManifestHook>(&extend).is_err());
+    }
 
     fn parse_language_version(yaml: &str) -> LanguageVersion {
         serde_saphyr::from_str(yaml).expect("language version should parse")

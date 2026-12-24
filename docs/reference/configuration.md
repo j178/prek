@@ -1022,7 +1022,7 @@ Example:
 Filters applied to candidate filenames.
 
 - `files` selects which files are eligible for the hook.
-- `exclude` removes files matched by `files`.
+- `exclude` removes files selected by `files` or [`match_any`](#match_any).
 
 If you use both global and hook-level filters, the effective behavior is “global filter first, then hook filter”.
 
@@ -1152,6 +1152,82 @@ If you need to match a path pattern that doesn’t align with a hook’s default
             files: \.(yaml|yml|myext)$
     ```
 
+### `match_any`
+
+Run a hook on files that match **any** of several rules. For example, run
+`podchecker` on Perl scripts (including those identified by a shebang) and on
+text files ending in `.pod` under `docs/`. A file that matches both rules is
+passed to the hook once.
+
+For a remote, builtin, or meta hook, include `"default"` to keep the hook's
+original rules. In the second example, `check-json` also checks JSON fixtures
+stored with a `.fixture` extension. Remove `"default"` to check only the fixtures.
+
+=== "prek.toml"
+
+    ```toml
+    [[repos]]
+    repo = "local"
+
+    [[repos.hooks]]
+    id = "podchecker"
+    name = "Check POD"
+    entry = "podchecker"
+    language = "system"
+    match_any = [
+      { types = ["perl"] },
+      { files = '^docs/.*\.pod$', types = ["text"] },
+    ]
+
+    [[repos]]
+    repo = "https://github.com/pre-commit/pre-commit-hooks"
+    rev = "v5.0.0"
+    hooks = [
+      { id = "check-json", match_any = ["default", { files = '^data/.*\.fixture$' }] },
+    ]
+    ```
+
+=== ".pre-commit-config.yaml"
+
+    ```yaml
+    repos:
+      - repo: local
+        hooks:
+          - id: podchecker
+            name: Check POD
+            entry: podchecker
+            language: system
+            match_any:
+              - types: [perl]
+              - files: '^docs/.*\.pod$'
+                types: [text]
+      - repo: https://github.com/pre-commit/pre-commit-hooks
+        rev: v5.0.0
+        hooks:
+          - id: check-json
+            match_any:
+              - default
+              - files: '^data/.*\.fixture$'
+    ```
+
+- Each rule must specify [`files`](#hook-files-exclude) or at least one tag in
+  [`types` or `types_or`](#hook-types). All conditions in a rule must match.
+  The usual `types: [file]` default applies **inside** each rule. It never adds
+  a separate rule.
+- `match_any` is available only in project configuration and must be non-empty.
+  It replaces the hook's selection unless you include `"default"`. Local hooks
+  have no rule to inherit and cannot use `"default"`.
+  Keep `files`, `types`, and `types_or` inside the list when using `match_any`.
+- Global filters still apply first. Hook-level `exclude` and `exclude_types`
+  apply to every rule, including inherited rules. They keep their original
+  values unless you override them.
+
+!!! note "prek-only"
+
+    Older versions of `prek` may ignore `match_any` and pass unintended files
+    to the hook. Set [`minimum_prek_version`](#prek-only-minimum-prek-version-config)
+    to a version that supports it.
+
 ### `include_deleted`
 
 !!! note "prek-only"
@@ -1163,8 +1239,7 @@ Include deleted paths when running hooks on staged changes or a commit range.
 - Type: boolean
 - Default: `false`
 
-Deleted paths pass through the same global and hook-level `files` / `exclude`
-filters as existing files.
+Deleted paths pass through the same global and hook-level filters as existing files.
 
 !!! note "Type tags for deleted files"
 

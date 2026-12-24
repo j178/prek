@@ -37,7 +37,7 @@
           "$ref": "#/definitions/FilePattern"
         },
         "exclude": {
-          "description": "Exclude files that were matched by `files`.\nDefault is `$^`, which matches nothing.",
+          "description": "Exclude paths from all matching rules.\nDefault is `$^`, which matches nothing.",
           "$ref": "#/definitions/FilePattern"
         },
         "include_deleted": {
@@ -143,7 +143,12 @@
         "name",
         "entry",
         "language"
-      ]
+      ],
+      "not": {
+        "required": [
+          "match_any"
+        ]
+      }
     },
     "Language": {
       "type": "string",

@@ -1,6 +1,6 @@
 use crate::config::{
-    BuiltinHook, BuiltinRepo, FilePattern, LocalHook, LocalRepo, MetaHook, MetaRepo, PassFilenames,
-    RemoteHook, RemoteRepo, Repo, Stage, Stages, StringOrList,
+    BuiltinHook, BuiltinRepo, FilePattern, FileRule, HookOptions, LocalHook, LocalRepo, MetaHook,
+    MetaRepo, PassFilenames, RemoteHook, RemoteRepo, Repo, Stage, Stages, StringOrList,
 };
 use std::borrow::Cow;
 
@@ -167,6 +167,37 @@ impl schemars::JsonSchema for FilePattern {
             ],
         })
     }
+}
+
+pub(crate) fn project_hook_options(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    use schemars::JsonSchema;
+
+    let mut schema = HookOptions::json_schema(generator);
+    schema.ensure_object()["properties"]["match_any"] = serde_json::json!({
+        "description": "Match any of these rules. All conditions inside a rule must match.",
+        "type": "array",
+        "minItems": 1,
+        "items": generator.subschema_for::<FileRule>(),
+    });
+    schema.insert(
+        "not".into(),
+        serde_json::json!({
+            "required": ["match_any"],
+            "anyOf": [{"required": ["files"]}, {"required": ["types"]}, {"required": ["types_or"]}],
+        }),
+    );
+    schema
+}
+
+/// Remote and predefined hooks can refer to their original matching rules.
+pub(crate) fn allow_default_rule(schema: &mut schemars::Schema) {
+    let items = &mut schema.ensure_object()["properties"]["match_any"]["items"];
+    *items = serde_json::json!({
+        "oneOf": [
+            {"type": "string", "const": "default", "description": "Include the hook's original matching rules."},
+            items.take()
+        ]
+    });
 }
 
 impl schemars::JsonSchema for StringOrList {

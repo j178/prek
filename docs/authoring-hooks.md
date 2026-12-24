@@ -80,6 +80,10 @@ manifest semantics. For the upstream reference, see:
     extension. Use the regex string form when a manifest must also work with
     upstream `pre-commit`.
 
+    Define the hook's default selection with `files`, `types`, and `types_or`.
+    Projects can extend or replace it with [`match_any`](reference/configuration.md#match_any).
+    Hook manifests cannot declare `match_any`.
+
     The `language_version` options map with `request` and `preference` fields is
     a `prek` extension. Use the string form when a manifest must also work with
     upstream `pre-commit`.

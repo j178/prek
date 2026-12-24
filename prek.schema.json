@@ -313,7 +313,7 @@
           "$ref": "#/definitions/FilePattern"
         },
         "exclude": {
-          "description": "Exclude files that were matched by `files`.\nDefault is `$^`, which matches nothing.",
+          "description": "Exclude paths from all matching rules.\nDefault is `$^`, which matches nothing.",
           "$ref": "#/definitions/FilePattern"
         },
         "include_deleted": {
@@ -412,11 +412,50 @@
         "minimum_prek_version": {
           "description": "The minimum version of prek required to run this hook.",
           "type": "string"
+        },
+        "match_any": {
+          "description": "Match any of these rules. All conditions inside a rule must match.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              {
+                "description": "Include the hook's original matching rules.",
+                "type": "string",
+                "const": "default"
+              },
+              {
+                "$ref": "#/definitions/FileRule"
+              }
+            ]
+          }
         }
       },
       "required": [
         "id"
-      ]
+      ],
+      "not": {
+        "required": [
+          "match_any"
+        ],
+        "anyOf": [
+          {
+            "required": [
+              "files"
+            ]
+          },
+          {
+            "required": [
+              "types"
+            ]
+          },
+          {
+            "required": [
+              "types_or"
+            ]
+          }
+        ]
+      }
     },
     "Language": {
       "type": "string",
@@ -564,6 +603,57 @@
         "prepare-commit-msg"
       ]
     },
+    "FileRule": {
+      "description": "A path and its tags must satisfy every condition in the same rule.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "$ref": "#/definitions/FilePattern"
+        },
+        "types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "types_or": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "files"
+          ]
+        },
+        {
+          "properties": {
+            "types": {
+              "minItems": 1
+            }
+          },
+          "required": [
+            "types"
+          ]
+        },
+        {
+          "properties": {
+            "types_or": {
+              "minItems": 1
+            }
+          },
+          "required": [
+            "types_or"
+          ]
+        }
+      ]
+    },
     "LocalRepo": {
       "type": "object",
       "properties": {
@@ -632,7 +722,7 @@
           "$ref": "#/definitions/FilePattern"
         },
         "exclude": {
-          "description": "Exclude files that were matched by `files`.\nDefault is `$^`, which matches nothing.",
+          "description": "Exclude paths from all matching rules.\nDefault is `$^`, which matches nothing.",
           "$ref": "#/definitions/FilePattern"
         },
         "include_deleted": {
@@ -731,6 +821,14 @@
         "minimum_prek_version": {
           "description": "The minimum version of prek required to run this hook.",
           "type": "string"
+        },
+        "match_any": {
+          "description": "Match any of these rules. All conditions inside a rule must match.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/FileRule"
+          }
         }
       },
       "required": [
@@ -738,7 +836,29 @@
         "name",
         "entry",
         "language"
-      ]
+      ],
+      "not": {
+        "required": [
+          "match_any"
+        ],
+        "anyOf": [
+          {
+            "required": [
+              "files"
+            ]
+          },
+          {
+            "required": [
+              "types"
+            ]
+          },
+          {
+            "required": [
+              "types_or"
+            ]
+          }
+        ]
+      }
     },
     "MetaRepo": {
       "type": "object",
@@ -810,7 +930,7 @@
           "$ref": "#/definitions/FilePattern"
         },
         "exclude": {
-          "description": "Exclude files that were matched by `files`.\nDefault is `$^`, which matches nothing.",
+          "description": "Exclude paths from all matching rules.\nDefault is `$^`, which matches nothing.",
           "$ref": "#/definitions/FilePattern"
         },
         "include_deleted": {
@@ -909,11 +1029,50 @@
         "minimum_prek_version": {
           "description": "The minimum version of prek required to run this hook.",
           "type": "string"
+        },
+        "match_any": {
+          "description": "Match any of these rules. All conditions inside a rule must match.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              {
+                "description": "Include the hook's original matching rules.",
+                "type": "string",
+                "const": "default"
+              },
+              {
+                "$ref": "#/definitions/FileRule"
+              }
+            ]
+          }
         }
       },
       "required": [
         "id"
-      ]
+      ],
+      "not": {
+        "required": [
+          "match_any"
+        ],
+        "anyOf": [
+          {
+            "required": [
+              "files"
+            ]
+          },
+          {
+            "required": [
+              "types"
+            ]
+          },
+          {
+            "required": [
+              "types_or"
+            ]
+          }
+        ]
+      }
     },
     "MetaHooks": {
       "type": "string",
@@ -993,7 +1152,7 @@
           "$ref": "#/definitions/FilePattern"
         },
         "exclude": {
-          "description": "Exclude files that were matched by `files`.\nDefault is `$^`, which matches nothing.",
+          "description": "Exclude paths from all matching rules.\nDefault is `$^`, which matches nothing.",
           "$ref": "#/definitions/FilePattern"
         },
         "include_deleted": {
@@ -1092,11 +1251,50 @@
         "minimum_prek_version": {
           "description": "The minimum version of prek required to run this hook.",
           "type": "string"
+        },
+        "match_any": {
+          "description": "Match any of these rules. All conditions inside a rule must match.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              {
+                "description": "Include the hook's original matching rules.",
+                "type": "string",
+                "const": "default"
+              },
+              {
+                "$ref": "#/definitions/FileRule"
+              }
+            ]
+          }
         }
       },
       "required": [
         "id"
-      ]
+      ],
+      "not": {
+        "required": [
+          "match_any"
+        ],
+        "anyOf": [
+          {
+            "required": [
+              "files"
+            ]
+          },
+          {
+            "required": [
+              "types"
+            ]
+          },
+          {
+            "required": [
+              "types_or"
+            ]
+          }
+        ]
+      }
     },
     "BuiltinHooks": {
       "type": "string",

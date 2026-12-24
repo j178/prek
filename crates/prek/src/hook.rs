@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock};
 use anyhow::{Context, Result, bail};
 use prek_consts::PRE_COMMIT_HOOKS_YAML;
 use prek_consts::env_vars::EnvVars;
-use prek_identify::{TagSet, tags};
+use prek_identify::TagSet;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
@@ -18,8 +18,8 @@ use tracing::{instrument, trace};
 
 use crate::cli::run::HookRunReporter;
 use crate::config::{
-    self, BuiltinHook, Config, FilePattern, HookOptions, Language, LocalHook, ManifestHook,
-    MetaHook, PassFilenames, RemoteHook, Stages, read_manifest,
+    self, BuiltinHook, Config, FilePattern, FileRules, HookOptions, Language, LocalHook,
+    ManifestHook, MetaHook, PassFilenames, RemoteHook, Stages, read_manifest,
 };
 use crate::hook_entry::{ExpandContext, HookEntry};
 use crate::hooks::{self, BuiltinHooks, FileReadCache, HookOutput, MetaHooks};
@@ -495,11 +495,9 @@ pub(crate) struct Hook {
     pub entry: HookEntry,
     pub language: Language,
     pub alias: String,
-    pub files: Option<FilePattern>,
+    pub file_rules: FileRules,
     pub exclude: Option<FilePattern>,
     pub include_deleted: bool,
-    pub types: TagSet,
-    pub types_or: TagSet,
     pub exclude_types: TagSet,
     pub additional_dependencies: Vec<String>,
     pub args: Vec<OsString>,
@@ -571,10 +569,11 @@ impl Hook {
         let HookOptions {
             alias,
             files,
-            exclude,
-            include_deleted,
             types,
             types_or,
+            match_any,
+            exclude,
+            include_deleted,
             exclude_types,
             additional_dependencies,
             args,
@@ -592,6 +591,8 @@ impl Hook {
             minimum_prek_version: (),
             _unused_keys: _,
         } = options;
+
+        let file_rules = FileRules::new(files, types, types_or, match_any);
 
         let language_request = LanguageRequest::from_config(language, language_version.as_ref())
             .map_err(|error| hook_error(&id, error))?;
@@ -625,11 +626,9 @@ impl Hook {
             entry,
             language,
             alias: alias.unwrap_or_default(),
-            files,
+            file_rules,
             exclude,
             include_deleted: include_deleted.unwrap_or(false),
-            types: types.unwrap_or(tags::TAG_SET_FILE),
-            types_or: types_or.unwrap_or_default(),
             exclude_types: exclude_types.unwrap_or_default(),
             additional_dependencies: additional_dependencies.unwrap_or_default(),
             args,
@@ -649,6 +648,19 @@ impl Hook {
             stage_fixed,
             groups,
         })
+    }
+
+    /// Apply hook exclusions to the union of matching rules.
+    pub(crate) fn matches_file(&self, path: &Path, tags: Option<&TagSet>) -> bool {
+        let Some(tags) = tags else {
+            return false;
+        };
+        self.exclude_types.is_disjoint(tags)
+            && self.file_rules.matches(path, tags)
+            && !self
+                .exclude
+                .as_ref()
+                .is_some_and(|exclude| exclude.is_match(path))
     }
 
     /// Refine the configured toolchain and dependencies from the hook's source files.
@@ -1169,13 +1181,19 @@ mod tests {
             ),
             language: Python,
             alias: "alias-1",
-            files: None,
+            file_rules: Single(
+                FileRule {
+                    files: None,
+                    types: Some(
+                        [
+                            "text",
+                        ],
+                    ),
+                    types_or: [],
+                },
+            ),
             exclude: None,
             include_deleted: true,
-            types: [
-                "text",
-            ],
-            types_or: [],
             exclude_types: [],
             additional_dependencies: [],
             args: [
