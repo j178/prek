@@ -690,7 +690,7 @@ fn share_node_probes_across_environments() -> anyhow::Result<()> {
         indoc::formatdoc! {r#"
             #!/bin/sh
             echo {version} >> "$PREK_HOME/probes"
-            printf '{{"version":"v{version}","lts":false,"execPath":"%s"}}\n' "$0"
+            printf '{{"version":"v{version}","lts":false,"exec_path":"%s"}}\n' "$0"
         "#}
     };
     let context = TestEnv::new()
@@ -749,7 +749,7 @@ fn health_check_detects_version_change_behind_shim() -> anyhow::Result<()> {
             indoc::formatdoc! {r#"
                 #!/bin/sh
                 if [ -n "$SHIM_NODE_VERSION" ]; then
-                    echo "{{\"version\":\"v$SHIM_NODE_VERSION\",\"lts\":false,\"execPath\":\"/node\"}}"
+                    echo "{{\"version\":\"v$SHIM_NODE_VERSION\",\"lts\":false,\"exec_path\":\"/node\"}}"
                     exit
                 fi
                 exec "{}" "$@"

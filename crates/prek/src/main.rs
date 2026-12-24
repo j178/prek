@@ -35,6 +35,7 @@ mod cleanup;
 mod cli;
 mod concurrency;
 mod config;
+mod executable_cache;
 mod fs;
 mod git;
 mod hook;

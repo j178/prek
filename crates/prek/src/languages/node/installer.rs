@@ -11,10 +11,9 @@ use target_lexicon::{Architecture, HOST, OperatingSystem, Triple};
 use tracing::{debug, trace, warn};
 
 use crate::checksum::{digest_from_sha256sums, fetch_checksum};
-use crate::config::Language;
+use crate::executable_cache::{CacheValue, ExecutableCache};
 use crate::fs::{LockedFile, is_executable};
 use crate::http::{download_artifact, reqwest_client};
-use crate::languages::interpreter::{InterpreterCache, Probe};
 use crate::languages::node::NodeRequest;
 use crate::languages::node::version::NodeVersion;
 use crate::languages::version::{
@@ -60,7 +59,7 @@ impl NodeResult {
     }
 
     async fn from_executables(store: &Store, node: PathBuf, npm: PathBuf) -> Result<Self> {
-        let version = query_node_version_cached(store, &node).await?;
+        let version = query_node_version(store, &node).await?;
         Ok(Self { node, npm, version })
     }
 
@@ -77,24 +76,37 @@ impl NodeResult {
     }
 }
 
-async fn query_node_version(node: &Path) -> Result<Probe<NodeVersion>> {
+pub(super) async fn query_node_version(store: &Store, node: &Path) -> Result<Arc<NodeVersion>> {
+    static CACHE: ExecutableCache<NodeVersion> = ExecutableCache::new("node-version");
     // https://nodejs.org/api/process.html#processrelease
-    let output = Cmd::new(node)
-        .arg("-p")
-        .arg("JSON.stringify({version: process.version, lts: process.release.lts || false, execPath: process.execPath})")
-        .check(true)
-        .output()
-        .await?;
-    serde_json::from_slice(&output.stdout).context("Failed to parse node version")
-}
+    const QUERY: &str = indoc::indoc! {"
+        JSON.stringify({
+            version: process.version,
+            lts: process.release.lts || false,
+            exec_path: process.execPath,
+        })
+    "};
 
-pub(super) async fn query_node_version_cached(
-    store: &Store,
-    node: &Path,
-) -> Result<Arc<NodeVersion>> {
-    static CACHE: LazyLock<InterpreterCache<NodeVersion>> =
-        LazyLock::new(|| InterpreterCache::new(Language::Node));
-    CACHE.query(store, node, query_node_version).await
+    #[derive(Deserialize)]
+    struct NodeInfo {
+        exec_path: PathBuf,
+        #[serde(flatten)]
+        version: NodeVersion,
+    }
+
+    CACHE
+        .query(store, node, async |node| {
+            let output = Cmd::new(node)
+                .args(["-p", QUERY])
+                .check(true)
+                .output()
+                .await?;
+            let NodeInfo { version, exec_path } =
+                serde_json::from_slice(&output.stdout).context("Failed to parse node version")?;
+            Ok(CacheValue::for_executable(node, &exec_path, version))
+        })
+        .await
+        .context("Failed to query node version")
 }
 
 pub(crate) struct NodeInstaller {

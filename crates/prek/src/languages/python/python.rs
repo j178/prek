@@ -1,6 +1,6 @@
 use std::env::consts::EXE_EXTENSION;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use itertools::Itertools;
@@ -10,11 +10,10 @@ use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 use crate::cli::reporter::HookInstallReporter;
-use crate::config::Language;
+use crate::executable_cache::{CacheValue, ExecutableCache};
 use crate::git::GitCommandExt;
 use crate::hook::InstalledHook;
 use crate::hook::{Hook, InstallInfo};
-use crate::languages::interpreter::{InterpreterCache, Probe};
 use crate::languages::python::PythonRequest;
 use crate::languages::python::retry::retry_request;
 use crate::languages::python::uv::Uv;
@@ -29,65 +28,48 @@ pub(crate) struct Python;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PythonInfo {
-    pub(crate) version: semver::Version,
-    pub(crate) python_exec: PathBuf,
+    version: semver::Version,
+    python_exec: PathBuf,
 }
 
 impl PythonInfo {
-    fn parse(output: &[u8]) -> Result<Probe<Self>> {
+    fn parse(output: &[u8]) -> Result<(Self, &Path)> {
         let output = std::str::from_utf8(output)?;
         // Both paths may contain newlines or trailing whitespace.
         let (version, base_exec_prefix, exec_path) = output
             .split('\0')
             .collect_tuple()
             .context("Expected Python version, base prefix and executable")?;
-        Ok(Probe {
-            exec_path: PathBuf::from(exec_path),
-            info: Self {
-                version: version.parse()?,
-                python_exec: python_exec(Path::new(base_exec_prefix)),
-            },
-        })
+        let info = Self {
+            version: version.parse()?,
+            python_exec: python_exec(Path::new(base_exec_prefix)),
+        };
+        Ok((info, Path::new(exec_path)))
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum PythonInfoError {
-    #[error("Failed to parse Python info: {0}")]
-    Parse(String),
-    #[error("Failed to query Python info: {0}")]
-    Query(String),
-}
-
-async fn query_python_info(python: &Path) -> Result<Probe<PythonInfo>, PythonInfoError> {
-    static QUERY_PYTHON_INFO: &str = indoc::indoc! {r#"
+pub(crate) async fn query_python_info(store: &Store, python: &Path) -> Result<Arc<PythonInfo>> {
+    static CACHE: ExecutableCache<PythonInfo> = ExecutableCache::new("python-info");
+    const QUERY: &str = indoc::indoc! {r#"
     import sys
     version = ".".join(map(str, sys.version_info[:3]))
     info = "\0".join((version, sys.base_exec_prefix, sys.executable))
     sys.stdout.buffer.write(info.encode("utf-8"))
     "#};
 
-    let stdout = Cmd::new(python)
-        .arg("-I")
-        .arg("-S")
-        .arg("-c")
-        .arg(QUERY_PYTHON_INFO)
-        .check(true)
-        .output()
+    CACHE
+        .query(store, python, async |python| {
+            let output = Cmd::new(python)
+                .args(["-I", "-S", "-c", QUERY])
+                .check(true)
+                .output()
+                .await?;
+            let (info, exec_path) =
+                PythonInfo::parse(&output.stdout).context("Failed to parse Python info")?;
+            Ok(CacheValue::for_executable(python, exec_path, info))
+        })
         .await
-        .map_err(|err| PythonInfoError::Query(err.to_string()))?
-        .stdout;
-
-    PythonInfo::parse(&stdout).map_err(|err| PythonInfoError::Parse(err.to_string()))
-}
-
-pub(crate) async fn query_python_info_cached(
-    store: &Store,
-    python: &Path,
-) -> Result<Arc<PythonInfo>, PythonInfoError> {
-    static CACHE: LazyLock<InterpreterCache<PythonInfo>> =
-        LazyLock::new(|| InterpreterCache::new(Language::Python));
-    CACHE.query(store, python, query_python_info).await
+        .context("Failed to query Python info")
 }
 
 #[async_trait::async_trait(?Send)]
@@ -140,9 +122,7 @@ impl LanguageBackend for Python {
 
     async fn check_health(&self, store: &Store, info: &InstallInfo) -> Result<()> {
         let python = python_exec(&info.env_path);
-        let python_info = query_python_info_cached(store, &python)
-            .await
-            .context("Failed to query Python info")?;
+        let python_info = query_python_info(store, &python).await?;
 
         if python_info.version != info.language_version {
             anyhow::bail!(
@@ -205,9 +185,7 @@ impl Python {
             .await
             .context("Failed to create Python virtual environment")?;
 
-        let python = query_python_info_cached(store, &python_exec(&info.env_path))
-            .await
-            .context("Failed to query Python info")?;
+        let python = query_python_info(store, &python_exec(&info.env_path)).await?;
         info.with_language_version(python.version.clone())
             .with_toolchain(python.python_exec.clone());
         Ok(info)
@@ -410,11 +388,11 @@ mod tests {
     fn python_info_preserves_prefix() -> anyhow::Result<()> {
         for prefix in ["/tmp/Python 安装", "/tmp/Python\n ", r"C:\Users\Jo\Python"] {
             let output = format!("3.14.0\0{prefix}\0{prefix}/python");
-            let probe = PythonInfo::parse(output.as_bytes())?;
+            let (info, exec_path) = PythonInfo::parse(output.as_bytes())?;
 
-            assert_eq!(probe.info.version, semver::Version::new(3, 14, 0));
-            assert_eq!(probe.info.python_exec, python_exec(Path::new(prefix)));
-            assert_eq!(probe.exec_path, PathBuf::from(format!("{prefix}/python")));
+            assert_eq!(info.version, semver::Version::new(3, 14, 0));
+            assert_eq!(info.python_exec, python_exec(Path::new(prefix)));
+            assert_eq!(exec_path, Path::new(&format!("{prefix}/python")));
         }
         Ok(())
     }

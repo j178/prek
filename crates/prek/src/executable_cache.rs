@@ -1,73 +1,84 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use anyhow::Context;
+use anyhow::{Context, Result};
 use asyncband::once::OnceMap;
 use rustc_hash::FxBuildHasher;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::config::Language;
 use crate::store::{CacheBucket, Store};
 
-/// The executable reported by the interpreter can differ from the one we launched.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Probe<T> {
-    pub(super) exec_path: PathBuf,
-    #[serde(flatten)]
-    pub(super) info: T,
+pub(crate) enum CacheValue<T> {
+    Persistent(T),
+    MemoryOnly(T),
 }
 
-/// Environments sharing an interpreter can expect different versions. Cache the
-/// observed version even when it rules out the environment that requested it.
-pub(super) struct InterpreterCache<T> {
-    language: Language,
-    entries: OnceMap<Interpreter, Arc<T>, FxBuildHasher>,
+impl<T> CacheValue<T> {
+    /// A shim may select a different binary on the next run without changing
+    /// on disk. Only persist the result if the tool reports the path we ran.
+    pub(crate) fn for_executable(path: &Path, reported: &Path, value: T) -> Self {
+        if reported == path || fs_err::canonicalize(reported).is_ok_and(|p| p == path) {
+            Self::Persistent(value)
+        } else {
+            Self::MemoryOnly(value)
+        }
+    }
 }
 
-impl<T: Serialize + DeserializeOwned> InterpreterCache<T> {
-    pub(super) fn new(language: Language) -> Self {
+/// Caches the result of one query per executable across calls and runs.
+pub(crate) struct ExecutableCache<T> {
+    namespace: &'static str,
+    entries: LazyLock<OnceMap<Executable, Arc<T>, FxBuildHasher>>,
+}
+
+impl<T: Serialize + DeserializeOwned> ExecutableCache<T> {
+    /// Each distinct query needs its own namespace on disk.
+    pub(crate) const fn new(namespace: &'static str) -> Self {
         Self {
-            language,
-            entries: OnceMap::default(),
+            namespace,
+            entries: LazyLock::new(OnceMap::default),
         }
     }
 
-    pub(super) async fn query<E>(
+    /// The probe receives the canonical path when available. Errors are never cached.
+    pub(crate) async fn query(
         &self,
         store: &Store,
         executable: &Path,
-        probe: impl AsyncFnOnce(&Path) -> Result<Probe<T>, E>,
-    ) -> Result<Arc<T>, E> {
+        probe: impl AsyncFnOnce(&Path) -> Result<CacheValue<T>>,
+    ) -> Result<Arc<T>> {
         // The in-memory lookup and the persisted result must refer to the same
         // file, even if a package manager replaces it mid-run.
-        let interpreter = Interpreter::new(executable);
+        let executable = Executable::new(executable);
         self.entries
-            .try_compute(interpreter.clone(), async move || {
-                let path = interpreter.cache_path(store, self.language);
+            .try_compute(executable.clone(), async move || {
+                let path = executable.cache_path(store, self.namespace);
                 if let Some(path) = &path
-                    && let Some(info) = interpreter.load(path)
+                    && let Some(value) = executable.load(path)
                 {
-                    return Ok(Arc::new(info));
+                    return Ok(Arc::new(value));
                 }
 
-                let result = probe(&interpreter.path).await?;
-                if let Some(path) = &path
-                    && let Err(err) = interpreter.save(path, &result)
+                let value = match probe(&executable.path).await? {
+                    CacheValue::Persistent(value) => value,
+                    CacheValue::MemoryOnly(value) => return Ok(Arc::new(value)),
+                };
+                if let Some(path) = path
+                    && let Err(err) = executable.save(&path, &value)
                 {
-                    debug!(%err, path = %path.display(), "Failed to cache interpreter info");
+                    debug!(%err, path = %path.display(), "Failed to cache executable query");
                 }
-                Ok(Arc::new(result.info))
+                Ok(Arc::new(value))
             })
             .await
     }
 }
 
 #[derive(Clone, Eq, Hash, PartialEq, Serialize, Deserialize)]
-struct Interpreter {
+struct Executable {
     path: PathBuf,
     fingerprint: Option<Fingerprint>,
 }
@@ -97,7 +108,7 @@ impl Fingerprint {
         })
     }
 
-    // Windows venv launchers can outlive the base interpreter they delegate to.
+    // Windows launchers can outlive the executable they delegate to.
     #[cfg(not(unix))]
     fn capture(_path: &Path) -> Option<Self> {
         None
@@ -106,11 +117,11 @@ impl Fingerprint {
 
 #[derive(Serialize, Deserialize)]
 struct CacheEntry<T> {
-    interpreter: Interpreter,
-    info: T,
+    executable: Executable,
+    value: T,
 }
 
-impl Interpreter {
+impl Executable {
     fn new(executable: &Path) -> Self {
         let Ok(path) = fs_err::canonicalize(executable) else {
             return Self {
@@ -124,7 +135,7 @@ impl Interpreter {
         }
     }
 
-    fn cache_path(&self, store: &Store, language: Language) -> Option<PathBuf> {
+    fn cache_path(&self, store: &Store, namespace: &str) -> Option<PathBuf> {
         self.fingerprint.as_ref()?;
         // Replace the entry on upgrades. The full path and fingerprint are
         // checked on read, so a hash collision only costs another probe.
@@ -132,8 +143,8 @@ impl Interpreter {
         Some(
             store
                 .cache_path(CacheBucket::Prek)
-                .join("interpreters")
-                .join(language.as_ref())
+                .join("executables")
+                .join(namespace)
                 .join(format!("{hash:016x}")),
         )
     }
@@ -141,26 +152,20 @@ impl Interpreter {
     fn load<T: DeserializeOwned>(&self, path: &Path) -> Option<T> {
         let bytes = fs_err::read(path).ok()?;
         let entry: CacheEntry<T> = serde_json::from_slice(&bytes).ok()?;
-        if entry.interpreter != *self {
+        if entry.executable != *self {
             return None;
         }
-        Some(entry.info)
+        Some(entry.value)
     }
 
-    fn save<T: Serialize>(self, path: &Path, probe: &Probe<T>) -> anyhow::Result<()> {
-        // A version manager shim can select a different interpreter on the
-        // next invocation without changing the shim itself.
-        if probe.exec_path != self.path && fs_err::canonicalize(&probe.exec_path)? != self.path {
-            return Ok(());
-        }
-
+    fn save<T: Serialize>(self, path: &Path, value: &T) -> Result<()> {
         let bytes = serde_json::to_vec(&CacheEntry {
-            interpreter: self,
-            info: &probe.info,
+            executable: self,
+            value,
         })?;
         let dir = path
             .parent()
-            .context("Missing interpreter cache directory")?;
+            .context("Missing executable cache directory")?;
         fs_err::create_dir_all(dir)?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         file.write_all(&bytes)?;
@@ -171,8 +176,7 @@ impl Interpreter {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{InterpreterCache, Probe};
-    use crate::config::Language;
+    use super::{CacheValue, ExecutableCache};
     use crate::store::Store;
     use std::path::Path;
 
@@ -187,16 +191,13 @@ mod tests {
         fs_err::write(&executable, "20")?;
         fs_err::write(&replacement, "22")?;
 
-        let cache = InterpreterCache::new(Language::Node);
-        let probe = async |path: &Path| -> std::io::Result<_> {
+        let cache = ExecutableCache::new("node-version");
+        let probe = async |path: &Path| {
             let info = fs_err::read_to_string(path)?;
             if info == "20" {
                 fs_err::rename(&replacement, path)?;
             }
-            Ok(Probe {
-                exec_path: path.to_owned(),
-                info,
-            })
+            Ok(CacheValue::Persistent(info))
         };
         assert_eq!(*cache.query(&store, &executable, probe).await?, "20");
         assert_eq!(*cache.query(&store, &executable, probe).await?, "22");

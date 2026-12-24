@@ -32,7 +32,6 @@ mod dotnet;
 mod fail;
 mod golang;
 mod haskell;
-mod interpreter;
 mod julia;
 mod lua;
 mod mise;
