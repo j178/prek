@@ -35,9 +35,10 @@ pub(crate) async fn init_template_dir(
         .check(false)
         .output()
         .await?;
-    let template_dir = String::from_utf8_lossy(output.stdout.trim_ascii()).to_string();
+    let template_dir = String::from_utf8_lossy_owned(output.stdout);
+    let template_dir = template_dir.trim_ascii();
 
-    if template_dir.is_empty() || !is_same_file(&directory, &template_dir)? {
+    if template_dir.is_empty() || !is_same_file(&directory, template_dir)? {
         warn_user!(
             "`init.templateDir` does not point to the target directory. Run `{}` to set it",
             format!(

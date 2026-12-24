@@ -29,7 +29,7 @@
 //!   it; progress displays commonly use it to overwrite a previous frame. **LF**
 //!   advances to the next line.
 
-use core::fmt::NumBuffer;
+use std::fmt::NumBuffer;
 use std::io;
 use std::sync::LazyLock;
 

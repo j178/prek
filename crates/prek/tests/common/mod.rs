@@ -4,9 +4,11 @@
 )]
 
 use std::ffi::{OsStr, OsString};
+use std::fs::{self, FileTimes};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use anyhow::Context;
 use assert_cmd::assert::OutputAssertExt;
@@ -34,6 +36,12 @@ pub fn make_executable(path: impl AsRef<Path>) -> std::io::Result<()> {
 )]
 pub fn make_executable(_path: impl AsRef<Path>) -> std::io::Result<()> {
     Ok(())
+}
+
+pub fn set_mtime(path: impl AsRef<Path>, modified: SystemTime) -> anyhow::Result<()> {
+    let path = path.as_ref();
+    fs::set_times(path, FileTimes::new().set_modified(modified))
+        .with_context(|| format!("Failed to set modification time for `{}`", path.display()))
 }
 
 fn write_test_file(root: &ChildPath, file: &Path, content: &[u8]) {
