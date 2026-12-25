@@ -1,6 +1,7 @@
 mod common;
 
 use anyhow::Result;
+use assert_cmd::assert::OutputAssertExt;
 use indoc::indoc;
 use insta::assert_snapshot;
 use prek_consts::PRE_COMMIT_CONFIG_YAML;
@@ -1016,6 +1017,83 @@ fn workspace_no_projects() {
     error: No prek configuration found in the current directory or parent directories.
 
     hint: If you just added a configuration, rerun your command with the `--refresh` flag to rescan the workspace.
+    ");
+}
+
+const PASSING_CONFIG: &str = indoc! {r#"
+    repos:
+      - repo: local
+        hooks:
+        - id: root
+          name: root
+          language: system
+          entry: "true"
+          always_run: true
+"#};
+
+const FAILING_CONFIG: &str = indoc! {r#"
+    repos:
+      - repo: local
+        hooks:
+        - id: sub
+          name: sub
+          language: system
+          entry: "false"
+          always_run: true
+"#};
+
+/// The commit that adds a project must run its hooks, even if an earlier run cached the workspace.
+#[test]
+fn staged_config_is_discovered_despite_cache() {
+    let context = TestEnv::new().with_config(PASSING_CONFIG).init_git();
+    context.git().add(".").commit("Initial commit");
+    context.run().assert().success();
+
+    context.write_file("sub/.pre-commit-config.yaml", FAILING_CONFIG);
+    context.git().add("sub");
+
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    × sub
+      sub....................................................................Failed
+      - hook id: sub
+      - exit code: 1
+    ✓ <workspace>
+      root...................................................................Passed
+
+    ----- stderr -----
+    ");
+}
+
+/// Discovery that skipped a project with an invalid config must not be reused once it is fixed.
+#[test]
+fn fixed_config_is_discovered_after_being_skipped() {
+    let context = TestEnv::new().with_config(PASSING_CONFIG).init_git();
+    context.write_file("sub/.pre-commit-config.yaml", "repos: [");
+    context.git().add(".");
+    context
+        .run()
+        .args(["--all-files", "--skip", "sub/"])
+        .assert()
+        .success();
+
+    context.write_file("sub/.pre-commit-config.yaml", FAILING_CONFIG);
+
+    // `--all-files` does not look at the index, so the cache itself has to notice the fix.
+    cmd_snapshot!(context, context.run().arg("--all-files"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    × sub
+      sub....................................................................Failed
+      - hook id: sub
+      - exit code: 1
+    ✓ <workspace>
+      root...................................................................Passed
+
+    ----- stderr -----
     ");
 }
 

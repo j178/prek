@@ -43,6 +43,20 @@ fn path_to_git_bytes(path: &Path) -> std::io::Result<&[u8]> {
     })
 }
 
+/// Return whether the index changes any file with one of these names, in any directory.
+pub(crate) async fn has_staged_file_named(cwd: &Path, names: &[&str]) -> Result<bool, Error> {
+    let mut cmd = git_cmd()?;
+    cmd.current_dir(cwd)
+        .arg("diff")
+        .hidden_args(["--no-ext-diff"])
+        .args(["--cached", "--name-only", "--no-relative", "-z", "--"]);
+    for name in names {
+        cmd.arg(format!(":(top,glob)**/{name}"));
+    }
+    let output = cmd.check(true).output().await?;
+    Ok(!output.stdout.is_empty())
+}
+
 /// Return newly staged paths under `root`, relative to `root` (the hook's working directory).
 ///
 /// For example, with `root = <repo>/project`, `<repo>/project/file.rs` is returned as `file.rs`.
