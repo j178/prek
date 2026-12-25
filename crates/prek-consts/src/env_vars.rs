@@ -297,6 +297,9 @@ impl EnvVars {
     // Coursier related
     pub const COURSIER_CACHE: EnvVar<'static> = EnvVar::new("COURSIER_CACHE");
 
+    // Julia related
+    pub const JULIA_DEPOT_PATH: EnvVar<'static> = EnvVar::new("JULIA_DEPOT_PATH");
+
     // Ruby related
     pub const PREK_RUBY_MIRROR: EnvVar<'static> = EnvVar::new("PREK_RUBY_MIRROR");
     pub const GEM_HOME: EnvVar<'static> = EnvVar::new("GEM_HOME");

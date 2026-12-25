@@ -1,3 +1,5 @@
+use assert_cmd::assert::OutputAssertExt;
+
 use crate::common::{TestEnv, cmd_snapshot};
 
 #[test]
@@ -30,6 +32,9 @@ fn local_hook() {
     ----- stderr -----
     ");
 
+    // A standalone script should work without downloading a package registry.
+    assert!(!context.home_dir().join("cache/julia/registries").exists());
+
     // Run again to check `health_check` works correctly.
     cmd_snapshot!(context, context.run(), @r"
     success: true
@@ -57,6 +62,8 @@ fn additional_dependencies() {
                 language: julia
                 entry: -e 'using JSON; println("JSON module loaded")'
                 additional_dependencies: ["JSON"]
+                env:
+                  JULIA_DEPOT_PATH: other-depot
                 always_run: true
                 verbose: true
                 pass_filenames: false
@@ -75,6 +82,11 @@ fn additional_dependencies() {
 
     ----- stderr -----
     ");
+
+    // An active Julia environment still needs its packages after garbage collection.
+    context.command().args(["cache", "gc"]).assert().success();
+    let depot = context.home_dir().join("cache/julia");
+    assert!(depot.join("packages/JSON").is_dir());
 }
 
 #[test]

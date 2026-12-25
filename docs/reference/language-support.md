@@ -442,6 +442,10 @@ The hook `entry` should point at an executable installed by `cabal`.
 
 prek installs Julia hooks into an isolated environment using Julia's built-in package manager (`Pkg`).
 
+Julia hook environments share downloaded packages and precompiled code in `$PREK_HOME/cache/julia`.
+prek sets [`JULIA_DEPOT_PATH`](https://docs.julialang.org/en/v1/manual/environment-variables/#JULIA_DEPOT_PATH)
+during installation and execution, overriding values from the shell and the hook's `env`.
+
 The hook repository can include a `Project.toml` (or `JuliaProject.toml`) and optionally a `Manifest.toml` (or `JuliaManifest.toml`). If these files are present, prek will use them to instantiate the environment. If no project file is found, an empty one is created to ensure the environment is correctly initialized.
 
 For `repo: local`, prek starts with an empty Julia project and installs only
