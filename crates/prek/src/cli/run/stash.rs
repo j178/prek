@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use anstream::eprintln;
 use anyhow::{Context, Result};
+use itertools::Itertools;
 use owo_colors::OwoColorize;
 use rustc_hash::FxHashSet;
 use tracing::{debug, error, trace};
@@ -33,6 +34,24 @@ fn ensure_patches_dir(path: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Return the untracked path that checking out `path` would delete, if any.
+///
+/// `git checkout-index --force` removes a directory that replaced a tracked file, and a file
+/// or symlink that replaced one of its parent directories. The patch covers only tracked files.
+fn untracked_replacement(git_root: &Path, path: &Path) -> Option<PathBuf> {
+    let mut current = git_root.to_path_buf();
+    let mut components = path.strip_prefix(git_root).ok()?.components().peekable();
+    while let Some(component) = components.next() {
+        current.push(component);
+        let metadata = fs_err::symlink_metadata(&current).ok()?;
+        let is_parent = components.peek().is_some();
+        if metadata.is_dir() != is_parent {
+            return Some(current);
+        }
+    }
+    None
 }
 
 fn git_command() -> Result<Cmd> {
@@ -287,6 +306,27 @@ impl WorktreeStash {
         status
             .unstaged
             .retain(|path| path.starts_with(root) && !intent_paths.contains(path));
+
+        // Check before saving anything: restoring a patch that was never cleared from the
+        // worktree falls back to the same destructive checkout.
+        let git_root = git::root()?;
+        let mut replacements = status
+            .unstaged
+            .iter()
+            .filter_map(|path| untracked_replacement(git_root, path))
+            .collect::<Vec<_>>();
+        replacements.dedup();
+        if !replacements.is_empty() {
+            anyhow::bail!(
+                "Cannot temporarily save unstaged changes because untracked files would be lost.\n\
+                 These paths replace tracked files:\n{}\n\
+                 Stage them or move them away, then try again",
+                replacements
+                    .iter()
+                    .map(|path| format!("  {}", path.user_display()))
+                    .join("\n")
+            );
+        }
 
         let stash = Self {
             state: Arc::new(Mutex::new(Some(PendingChanges {
