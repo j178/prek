@@ -13,6 +13,7 @@ use futures_util::TryStreamExt;
 use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 use owo_colors::OwoColorize;
+use prek_consts::CONFIG_FILENAMES;
 use prek_consts::env_vars::EnvVars;
 use prek_identify::{TagSet, tags_from_path};
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -146,14 +147,19 @@ async fn execute(
     }
 
     let requires_clean_worktree = selection.requires_clean_worktree();
+    let mut refresh = refresh;
     let worktree = if requires_clean_worktree {
         // Status paths are repository-relative, so the worktree query can start
         // before repository discovery finishes. Preserve discovery errors first.
-        let (root, status) = tokio::join!(
+        let (root, status, config_staged) = tokio::join!(
             tokio::task::spawn_blocking(git::root),
             git::worktree_status(&CWD),
+            git::has_staged_file_named(&CWD, CONFIG_FILENAMES),
         );
         let root = root??;
+        // The workspace cache does not notice new configs. Without a rescan, the commit that
+        // adds a project would pass without running its hooks.
+        refresh |= config_staged?;
         let mut status = status?;
         if status.unmerged {
             anyhow::bail!(
