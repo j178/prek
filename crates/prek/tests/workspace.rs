@@ -1067,6 +1067,28 @@ fn staged_config_is_discovered_despite_cache() {
     ");
 }
 
+/// Looking for staged configs must not read blobs, which a partial clone may be missing.
+#[test]
+fn staged_config_check_does_not_read_blobs() -> Result<()> {
+    let context = TestEnv::new()
+        .with_config(PASSING_CONFIG)
+        .with_file("old/Cargo.toml", "[package]\nname = \"old\"\n")
+        .init_git();
+    context.git().add(".").commit("Initial commit");
+
+    let blob = context.git().rev_parse("HEAD:old/Cargo.toml")?;
+    let (dir, file) = blob.split_at(2);
+    fs_err::remove_file(context.child(".git/objects").join(dir).join(file))?;
+
+    // A deleted and an added config are what rename detection would compare.
+    context.git().rm("old/Cargo.toml");
+    context.write_file("new/Cargo.toml", "[package]\nname = \"new\"\n");
+    context.git().add("new");
+
+    context.run().assert().success();
+    Ok(())
+}
+
 /// Discovery that skipped a project with an invalid config must not be reused once it is fixed.
 #[test]
 fn fixed_config_is_discovered_after_being_skipped() {

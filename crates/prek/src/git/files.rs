@@ -49,7 +49,9 @@ pub(crate) async fn has_staged_file_named(cwd: &Path, names: &[&str]) -> Result<
     cmd.current_dir(cwd)
         .arg("diff")
         .hidden_args(["--no-ext-diff"])
-        .args(["--cached", "--name-only", "--no-relative", "-z", "--"]);
+        // Rename detection reads blobs, which a partial clone may have to fetch.
+        .args(["--cached", "--name-only", "--no-renames"])
+        .args(["--no-relative", "-z", "--"]);
     for name in names {
         cmd.arg(format!(":(top,glob)**/{name}"));
     }
