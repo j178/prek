@@ -548,6 +548,10 @@ jobs:
     if: ${{ needs.plan.outputs.test-code == 'true' }}
     timeout-minutes: 15
     runs-on: ${{ matrix.os }}
+    env:
+      # Most of the test time is spent in external tools. Skip Rust
+      # optimizations when building the CLI and language tests for coverage.
+      CARGO_PROFILE_NO_DEBUG_OPT_LEVEL: 0
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.language-test-matrix) }}
@@ -593,7 +597,10 @@ jobs:
 
       - name: "Check preinstalled Julia and R on Windows"
         id: preinstalled
-        if: runner.os == 'Windows'
+        if: >-
+          runner.os == 'Windows' &&
+          (contains(format(' {0} ', matrix.languages), ' julia ') ||
+           contains(format(' {0} ', matrix.languages), ' r '))
         shell: pwsh
         run: |
           # Keep the configured major and minor versions, allowing patch differences.
@@ -682,9 +689,14 @@ jobs:
       - name: "Install Swift"
         if: ${{ runner.os == 'Linux' && contains(format(' {0} ', matrix.languages), ' swift ') }}
         shell: bash
-        # Some Ubuntu runner images do not include Swift. Keep the system
-        # linker here because Swift 6.4 cannot identify mold as ld.
+        # Keep the system linker because Swift 6.4 cannot identify mold as ld.
         run: |
+          # Some Ubuntu images already ship a compatible Swift toolchain.
+          if version=$(swift --version 2>/dev/null) && [[ "$version" == "Swift version ${SWIFT_VERSION%.*}."* ]]; then
+            echo "$version"
+            exit 0
+          fi
+
           platform="ubuntu$(lsb_release -rs)"
           release="swift-${SWIFT_VERSION}-RELEASE"
           url="https://download.swift.org/swift-${SWIFT_VERSION}-release/${platform//./}/${release}/${release}-${platform}.tar.gz"

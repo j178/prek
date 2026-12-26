@@ -26,7 +26,7 @@ LANGUAGE_TESTS = {
     "deno": LanguageTest("test(deno::)", macos=2, windows=1),
     "docker": LanguageTest("test(docker::) or test(docker_image::)", macos=None, windows=None),
     "dotnet": LanguageTest("test(dotnet::)", macos=1, windows=2),
-    "golang": LanguageTest("test(golang::)", macos=2, windows=1),
+    "golang": LanguageTest("test(golang::)", macos=2, windows=3),
     "haskell": LanguageTest("test(haskell::)", macos=None, windows=3),
     "julia": LanguageTest("test(julia::)", macos=2, windows=1),
     "lua": LanguageTest("test(lua::)", macos=2, windows=1),
@@ -36,7 +36,7 @@ LANGUAGE_TESTS = {
     "php": LanguageTest("test(php::)", macos=2, windows=2),
     "python": LanguageTest("test(python::)", macos=1, windows=2),
     "r": LanguageTest("test(/^r::/)", macos=1, windows=2),
-    "ruby": LanguageTest("test(ruby::)", macos=1, windows=2),
+    "ruby": LanguageTest("test(ruby::)", macos=1, windows=3),
     "rust": LanguageTest("test(rust::)", macos=1, windows=3),
     "swift": LanguageTest("test(swift::)", macos=1, windows=None),
 }
