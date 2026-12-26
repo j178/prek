@@ -399,17 +399,23 @@ jobs:
           # Remove msys64 from PATH for Rust compilation
           $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
 
-          # Building only the slow integration targets gives this group more
-          # time for tests. The other group picks up new targets automatically.
+          # Select integration targets before compilation. A nextest filter
+          # alone would still build the slow targets in both groups.
           $slowTests = 'builtin_hooks', 'install', 'install_config', 'run', 'update'
           $targets = @()
           if ($env:TEST_GROUP -eq 'slow') {
-            foreach ($test in $slowTests) {
-              $targets += '--test', $test
-            }
+            $tests = $slowTests
           } else {
-            $names = $slowTests -join '|'
-            $env:CI_CORE_FILTER = "($env:CI_CORE_FILTER) and not (kind(test) and binary(/^($names)$/))"
+            $targets = @('--lib', '--bins')
+            $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $tests = $metadata.packages |
+              ForEach-Object { $_.targets } |
+              Where-Object { $_.test -and $_.kind -contains 'test' -and $_.name -notin $slowTests } |
+              Select-Object -ExpandProperty name -Unique
+          }
+          foreach ($test in $tests) {
+            $targets += '--test', $test
           }
 
           cargo llvm-cov nextest `
@@ -461,6 +467,40 @@ jobs:
         uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-llvm-cov
+
+      # MSVC setup for Lua changes the environment tracked by native Rust
+      # dependencies. Build first so all Windows groups can reuse the same cache.
+      - name: "Build language tests (windows)"
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Remove msys64 from PATH for Rust compilation
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
+
+          cargo llvm-cov nextest-archive `
+            --workspace `
+            --test languages `
+            --cargo-profile no-debug `
+            --features ci,schemars `
+            --archive-file "$env:RUNNER_TEMP/languages.tar.zst"
+
+      - name: "Check preinstalled Julia and R on Windows"
+        id: preinstalled
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Keep the configured major and minor versions, allowing patch differences.
+          $versions = @{ julia = $env:JULIA_VERSION; Rscript = $env:R_VERSION }
+          foreach ($tool in $versions.Keys) {
+            if (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue) {
+              $version = & $tool --version 2>&1
+              Write-Host $version
+              $series = ([version]$versions[$tool]).ToString(2)
+              if ("$version" -like "* $series.*") {
+                "$tool=true" >> $env:GITHUB_OUTPUT
+              }
+            }
+          }
 
       - name: "Install cargo-binstall"
         if: ${{ contains(format(' {0} ', matrix.languages), ' rust ') }}
@@ -611,7 +651,7 @@ jobs:
           cabal update
 
       - name: "Install Julia"
-        if: ${{ contains(format(' {0} ', matrix.languages), ' julia ') }}
+        if: ${{ contains(format(' {0} ', matrix.languages), ' julia ') && steps.preinstalled.outputs.julia != 'true' }}
         uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
         with:
           version: ${{ env.JULIA_VERSION }}
@@ -623,7 +663,7 @@ jobs:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
       - name: "Install R"
-        if: ${{ contains(format(' {0} ', matrix.languages), ' r ') }}
+        if: ${{ contains(format(' {0} ', matrix.languages), ' r ') && steps.preinstalled.outputs.Rscript != 'true' }}
         uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           r-version: ${{ env.R_VERSION }}
@@ -671,16 +711,12 @@ jobs:
           NEXTEST_FILTER: ${{ matrix.filter }}
           PREK_CONDA_INSTALLER: micromamba
         run: |
-          # Remove msys64 from PATH for Rust compilation
-          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
-
+          # cargo_bin! uses the original executable path embedded at build time.
           cargo llvm-cov nextest `
+            --no-clean `
             --lcov `
             --output-path lcov.info `
-            --workspace `
-            --test languages `
-            --cargo-profile no-debug `
-            --features ci,schemars `
+            --archive-file "$env:RUNNER_TEMP/languages.tar.zst" `
             --profile ci-language `
             -E $env:NEXTEST_FILTER
 
