@@ -10,6 +10,18 @@ inherits = "ci-core"
 default-filter = "binary_id(prek::languages)"
 
 [[profile.ci-language.overrides]]
+# Start long Cabal builds and the serial Julia and R tests early so shorter
+# tests can run alongside them.
+filter = "test(haskell::) or test(julia::) or test(/^r::/)"
+priority = 1
+
+[[profile.ci-language.overrides]]
+# Start Go downloads alongside Cabal builds on Windows.
+platform = "cfg(windows)"
+filter = "test(golang::)"
+priority = 1
+
+[[profile.ci-language.overrides]]
 # LuaRocks can hit a race condition when multiple processes are installing the same package.
 filter = "test(lua::)"
 test-group = "lua"

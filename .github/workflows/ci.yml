@@ -139,7 +139,7 @@ jobs:
         id: nextest
         shell: bash
         run: |
-          python3 scripts/generate-ci-matrix.py --group-size 5 --github-output >> "${GITHUB_OUTPUT}"
+          python3 scripts/generate-ci-matrix.py --github-output >> "${GITHUB_OUTPUT}"
 
   lint:
     timeout-minutes: 10
@@ -445,11 +445,15 @@ jobs:
           files: lcov.info
 
   cargo-test-windows:
-    name: "cargo test | windows"
+    name: "cargo test | windows | ${{ matrix.group }}"
     needs: plan
     if: ${{ needs.plan.outputs.test-code == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [slow, remaining]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -496,15 +500,35 @@ jobs:
         working-directory: ${{ env.PREK_WORKSPACE }}
         shell: pwsh
         env:
+          TEST_GROUP: ${{ matrix.group }}
           CI_CORE_FILTER: ${{ needs.plan.outputs.ci-core-filter }}
         run: |
           # Remove msys64 from PATH for Rust compilation
           $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
 
+          # Select integration targets before compilation. A nextest filter
+          # alone would still build the slow targets in both groups.
+          $slowTests = 'builtin_hooks', 'install', 'install_config', 'run', 'update'
+          $targets = @()
+          if ($env:TEST_GROUP -eq 'slow') {
+            $tests = $slowTests
+          } else {
+            $targets = @('--lib', '--bins')
+            $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $tests = $metadata.packages |
+              ForEach-Object { $_.targets } |
+              Where-Object { $_.test -and $_.kind -contains 'test' -and $_.name -notin $slowTests } |
+              Select-Object -ExpandProperty name -Unique
+          }
+          foreach ($test in $tests) {
+            $targets += '--test', $test
+          }
+
           cargo llvm-cov nextest `
             --lcov `
             --output-path lcov.info `
-            --workspace `
+            --workspace @targets `
             --cargo-profile no-debug `
             --features ci,schemars,self-update `
             --profile ci-core `
@@ -532,13 +556,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: "Install mold"
-        run: ./scripts/install-mold.sh
-        # Swift 6.4's default build system cannot identify mold and fails when
-        # parsing `ld -version_details`. This script replaces the system ld,
-        # so skip it for groups that test Swift.
-        if: ${{ matrix.os == 'ubuntu-latest' && !contains(format(' {0} ', matrix.languages), ' swift ') }}
-
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ needs.plan.outputs.save-rust-cache == 'true' }}
@@ -557,6 +574,44 @@ jobs:
         uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-llvm-cov
+
+      # MSVC setup for Lua changes the environment tracked by native Rust
+      # dependencies. Build first so all Windows groups can reuse the same cache.
+      - name: "Build language tests (windows)"
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Remove msys64 from PATH for Rust compilation
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
+
+          cargo llvm-cov nextest-archive `
+            --workspace `
+            --test languages `
+            --cargo-profile no-debug `
+            --config profile.no-debug.package.prek.opt-level=0 `
+            --features ci,schemars `
+            --archive-file "$env:RUNNER_TEMP/languages.tar.zst"
+
+      - name: "Check preinstalled Julia and R on Windows"
+        id: preinstalled
+        if: >-
+          runner.os == 'Windows' &&
+          (contains(format(' {0} ', matrix.languages), ' julia ') ||
+           contains(format(' {0} ', matrix.languages), ' r '))
+        shell: pwsh
+        run: |
+          # Keep the configured major and minor versions, allowing patch differences.
+          $versions = @{ julia = $env:JULIA_VERSION; Rscript = $env:R_VERSION }
+          foreach ($tool in $versions.Keys) {
+            if (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue) {
+              $version = & $tool --version 2>&1
+              Write-Host $version
+              $series = ([version]$versions[$tool]).ToString(2)
+              if ("$version" -like "* $series.*") {
+                "$tool=true" >> $env:GITHUB_OUTPUT
+              }
+            }
+          }
 
       - name: "Install cargo-binstall"
         if: ${{ contains(format(' {0} ', matrix.languages), ' rust ') }}
@@ -631,8 +686,14 @@ jobs:
       - name: "Install Swift"
         if: ${{ runner.os == 'Linux' && contains(format(' {0} ', matrix.languages), ' swift ') }}
         shell: bash
-        # Some Ubuntu runner images do not include Swift.
+        # Keep the system linker because Swift 6.4 cannot identify mold as ld.
         run: |
+          # Some Ubuntu images already ship a compatible Swift toolchain.
+          if version=$(swift --version 2>/dev/null) && [[ "$version" == "Swift version ${SWIFT_VERSION%.*}."* ]]; then
+            echo "$version"
+            exit 0
+          fi
+
           platform="ubuntu$(lsb_release -rs)"
           release="swift-${SWIFT_VERSION}-RELEASE"
           url="https://download.swift.org/swift-${SWIFT_VERSION}-release/${platform//./}/${release}/${release}-${platform}.tar.gz"
@@ -706,7 +767,7 @@ jobs:
           cabal update
 
       - name: "Install Julia"
-        if: ${{ contains(format(' {0} ', matrix.languages), ' julia ') }}
+        if: ${{ contains(format(' {0} ', matrix.languages), ' julia ') && steps.preinstalled.outputs.julia != 'true' }}
         uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
         with:
           version: ${{ env.JULIA_VERSION }}
@@ -718,7 +779,7 @@ jobs:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
       - name: "Install R"
-        if: ${{ contains(format(' {0} ', matrix.languages), ' r ') }}
+        if: ${{ contains(format(' {0} ', matrix.languages), ' r ') && steps.preinstalled.outputs.Rscript != 'true' }}
         uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           r-version: ${{ env.R_VERSION }}
@@ -739,6 +800,8 @@ jobs:
           perl -V:version
           perl -MCPAN -e 'print "CPAN $CPAN::VERSION\n"'
 
+      # Keep dependencies optimized. Without this, the Go and Node installation
+      # tests take much longer on Linux and macOS.
       - name: "Run language tests"
         if: ${{ matrix.os != 'windows-latest' }}
         env:
@@ -754,6 +817,7 @@ jobs:
             --workspace \
             --test languages \
             --cargo-profile no-debug \
+            --config profile.no-debug.package.prek.opt-level=0 \
             --features ci,schemars \
             --profile ci-language \
             -E "$NEXTEST_FILTER"
@@ -766,16 +830,18 @@ jobs:
           NEXTEST_FILTER: ${{ matrix.filter }}
           PREK_CONDA_INSTALLER: micromamba
         run: |
-          # Remove msys64 from PATH for Rust compilation
+          # setup-ruby adds MSYS2 after the build. Keep it off PATH when
+          # running hooks so Ruby can select its own native build tools.
           $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
 
+          # cargo_bin! needs the original binary. The Rust cache may also
+          # contain the previous run's nextest extraction directory.
           cargo llvm-cov nextest `
+            --no-clean `
+            --extract-overwrite `
             --lcov `
             --output-path lcov.info `
-            --workspace `
-            --test languages `
-            --cargo-profile no-debug `
-            --features ci,schemars `
+            --archive-file "$env:RUNNER_TEMP/languages.tar.zst" `
             --profile ci-language `
             -E $env:NEXTEST_FILTER
 
@@ -833,6 +899,7 @@ jobs:
     name: "all required jobs passed"
     if: always()
     needs:
+      - plan
       - lint
       - check-release
       - check-zizmor
