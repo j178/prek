@@ -139,7 +139,7 @@ jobs:
         id: nextest
         shell: bash
         run: |
-          python3 scripts/generate-ci-matrix.py --group-size 5 --github-output >> "${GITHUB_OUTPUT}"
+          python3 scripts/generate-ci-matrix.py --github-output >> "${GITHUB_OUTPUT}"
 
   lint:
     timeout-minutes: 10
@@ -157,22 +157,13 @@ jobs:
         env:
           PREK_SKIP: cargo-fmt,cargo-clippy
 
-  check-release:
-    needs: plan
-    timeout-minutes: 10
-    runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Install dist
         shell: bash
         run: "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.32.0/cargo-dist-installer.sh | sh"
 
       - name: Run dist plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           dist plan --output-format=json > plan-dist-manifest.json
           echo "dist plan completed successfully"
@@ -247,138 +238,10 @@ jobs:
       packages: write
       attestations: write
 
-  cargo-clippy-linux:
-    name: "cargo clippy | ubuntu"
-    needs: plan
-    if: ${{ needs.plan.outputs.test-code == 'true' }}
-    timeout-minutes: 10
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: "Install mold"
-        run: ./scripts/install-mold.sh
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ needs.plan.outputs.save-rust-cache == 'true' }}
-
-      - name: "Install Rust toolchain"
-        run: rustup component add clippy
-      - name: "Clippy"
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-
-  cargo-clippy-windows:
-    name: "cargo clippy | windows"
-    needs: plan
-    if: ${{ needs.plan.outputs.test-code == 'true' }}
-    timeout-minutes: 15
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Create Dev Drive
-        run: ${{ github.workspace }}/scripts/setup-dev-drive.ps1
-
-      # actions/checkout does not let us clone into anywhere outside ${{ github.workspace }}, so we have to copy the clone...
-      - name: Copy Git Repo to Dev Drive
-        run: |
-          Copy-Item -Path "${{ github.workspace }}" -Destination "$Env:PREK_WORKSPACE" -Recurse
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ${{ env.PREK_WORKSPACE }}
-          save-if: ${{ needs.plan.outputs.save-rust-cache == 'true' }}
-
-      - name: "Install Rust toolchain"
-        run: rustup component add clippy
-
-      - name: "Clippy"
-        working-directory: ${{ env.PREK_WORKSPACE }}
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-
-  cargo-shear:
-    name: "cargo shear"
-    needs: plan
-    if: ${{ needs.plan.outputs.test-code == 'true' }}
-    timeout-minutes: 10
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: "Install cargo shear"
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: cargo-shear
-      - run: cargo shear
-
-  cargo-test-without-uv:
-    needs: plan
-    if: ${{ needs.plan.outputs.test-code == 'true' }}
-    timeout-minutes: 15
-    runs-on: ubuntu-latest
-    name: "cargo test | without uv"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: "Install mold"
-        run: ./scripts/install-mold.sh
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ needs.plan.outputs.save-rust-cache == 'true' }}
-
-      - name: "Install Rust toolchain"
-        run: rustup component add llvm-tools-preview
-
-      - name: "Install cargo nextest"
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: cargo-nextest
-
-      - name: "Install cargo-llvm-cov"
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: cargo-llvm-cov
-
-      - name: "Cargo test without uv"
-        run: |
-          # TODO: Restore aliyun once its PyPI mirror has synced uv 0.13.4.
-          for source in auto github pypi pip invalid; do
-            echo "::group::Test install uv from $source"
-            if [[ "$source" == auto ]]; then
-              unset PREK_UV_SOURCE
-            else
-              export PREK_UV_SOURCE=$source
-            fi
-            cargo llvm-cov nextest \
-              --test run \
-              --profile ci-core \
-              --cargo-profile no-debug \
-              --no-report \
-              -E 'test(run_basic)'
-            echo "::endgroup::"
-          done
-
-          cargo llvm-cov report --profile no-debug --lcov --output-path lcov.info
-
-      - name: "Upload coverage reports to Codecov"
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: lcov.info
-
   cargo-test:
     needs: plan
     if: ${{ needs.plan.outputs.test-code == 'true' }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     runs-on: ${{ matrix.os }}
     name: "cargo test | ${{ matrix.os }}"
     strategy:
@@ -415,6 +278,36 @@ jobs:
         with:
           tool: cargo-llvm-cov
 
+      # Exercise each download source before setup-uv puts uv on PATH.
+      - name: "Cargo test without uv"
+        if: runner.os == 'Linux'
+        run: |
+          # TODO: Restore aliyun once its PyPI mirror has synced uv 0.13.4.
+          for source in auto github pypi pip invalid; do
+            echo "::group::Test install uv from $source"
+            if [[ "$source" == auto ]]; then
+              unset PREK_UV_SOURCE
+            else
+              export PREK_UV_SOURCE=$source
+            fi
+            cargo llvm-cov nextest \
+              --test run \
+              --profile ci-core \
+              --cargo-profile no-debug \
+              --no-report \
+              -E 'test(run_basic)'
+            echo "::endgroup::"
+          done
+
+          cargo llvm-cov report --profile no-debug --lcov --output-path lcov.info
+
+      - name: "Upload coverage for tests without uv"
+        if: runner.os == 'Linux'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: lcov.info
+
       - name: "Install uv"
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -445,11 +338,15 @@ jobs:
           files: lcov.info
 
   cargo-test-windows:
-    name: "cargo test | windows"
+    name: "cargo test | windows | ${{ matrix.group }}"
     needs: plan
     if: ${{ needs.plan.outputs.test-code == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [slow, remaining]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -496,15 +393,29 @@ jobs:
         working-directory: ${{ env.PREK_WORKSPACE }}
         shell: pwsh
         env:
+          TEST_GROUP: ${{ matrix.group }}
           CI_CORE_FILTER: ${{ needs.plan.outputs.ci-core-filter }}
         run: |
           # Remove msys64 from PATH for Rust compilation
           $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
 
+          # Building only the slow integration targets gives this group more
+          # time for tests. The other group picks up new targets automatically.
+          $slowTests = 'builtin_hooks', 'install', 'install_config', 'run', 'update'
+          $targets = @()
+          if ($env:TEST_GROUP -eq 'slow') {
+            foreach ($test in $slowTests) {
+              $targets += '--test', $test
+            }
+          } else {
+            $names = $slowTests -join '|'
+            $env:CI_CORE_FILTER = "($env:CI_CORE_FILTER) and not (kind(test) and binary(/^($names)$/))"
+          }
+
           cargo llvm-cov nextest `
             --lcov `
             --output-path lcov.info `
-            --workspace `
+            --workspace @targets `
             --cargo-profile no-debug `
             --features ci,schemars,self-update `
             --profile ci-core `
@@ -531,13 +442,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: "Install mold"
-        run: ./scripts/install-mold.sh
-        # Swift 6.4's default build system cannot identify mold and fails when
-        # parsing `ld -version_details`. This script replaces the system ld,
-        # so skip it for groups that test Swift.
-        if: ${{ matrix.os == 'ubuntu-latest' && !contains(format(' {0} ', matrix.languages), ' swift ') }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -631,7 +535,8 @@ jobs:
       - name: "Install Swift"
         if: ${{ runner.os == 'Linux' && contains(format(' {0} ', matrix.languages), ' swift ') }}
         shell: bash
-        # Some Ubuntu runner images do not include Swift.
+        # Some Ubuntu runner images do not include Swift. Keep the system
+        # linker here because Swift 6.4 cannot identify mold as ld.
         run: |
           platform="ubuntu$(lsb_release -rs)"
           release="swift-${SWIFT_VERSION}-RELEASE"
@@ -794,34 +699,6 @@ jobs:
     with:
       save-rust-cache: ${{ needs.plan.outputs.save-rust-cache }}
 
-  ecosystem-cpython:
-    name: "ecosystem | cpython"
-    needs: plan
-    if: ${{ needs.plan.outputs.test-code == 'true' }}
-    timeout-minutes: 10
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Checkout python/cpython
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: python/cpython
-          ref: f3759d21dd5e6510361d7409a1df53f35ebd9a58
-          path: cpython
-          fetch-depth: 1
-          persist-credentials: false
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ needs.plan.outputs.save-rust-cache == 'true' }}
-
-      - name: Run prek on cpython
-        working-directory: cpython
-        run: cargo run -p prek -- --all-files
-
   build-dev-binaries:
     needs: plan
     if: ${{ needs.plan.outputs.test-code == 'true' }}
@@ -833,19 +710,14 @@ jobs:
     name: "all required jobs passed"
     if: always()
     needs:
+      - plan
       - lint
-      - check-release
       - check-zizmor
       - check-docs
       - publish-dev-docs
-      - cargo-clippy-linux
-      - cargo-clippy-windows
-      - cargo-shear
-      - cargo-test-without-uv
       - cargo-test
       - cargo-test-windows
       - language-tests
-      - ecosystem-cpython
       - build-dev-binaries
       - build-release-binaries
       - build-docker

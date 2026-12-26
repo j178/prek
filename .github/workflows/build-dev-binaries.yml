@@ -1,4 +1,4 @@
-name: "Build dev binaries"
+name: "Build and check dev binaries"
 
 on:
   workflow_call:
@@ -51,8 +51,8 @@ jobs:
       - run: ./target/no-debug/prek --version
 
   build-binary-linux-libc:
-    name: "build binary | linux libc"
-    timeout-minutes: 10
+    name: "build and check | linux libc"
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,7 +67,7 @@ jobs:
           save-if: ${{ inputs.save-rust-cache == 'true' }}
 
       - name: "Build"
-        run: cargo build --profile no-debug --bin prek
+        run: cargo build --locked --profile no-debug --bin prek
 
       - name: "Upload binary"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -76,6 +76,31 @@ jobs:
           path: |
             ./target/no-debug/prek
           retention-days: 1
+
+      - name: "Install Clippy"
+        run: rustup component add clippy
+
+      - name: "Clippy"
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: "Install cargo shear"
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-shear
+      - run: cargo shear
+
+      - name: Checkout python/cpython
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: python/cpython
+          ref: f3759d21dd5e6510361d7409a1df53f35ebd9a58
+          path: cpython
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Run prek on cpython
+        working-directory: cpython
+        run: ../target/no-debug/prek --all-files
 
   build-binary-macos-aarch64:
     name: "build binary | macos aarch64"
@@ -104,8 +129,8 @@ jobs:
           retention-days: 1
 
   build-binary-windows-x86_64:
-    name: "build binary | windows x86_64"
-    timeout-minutes: 10
+    name: "build and check | windows x86_64"
+    timeout-minutes: 15
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,7 +152,7 @@ jobs:
 
       - name: "Build"
         working-directory: ${{ env.PREK_WORKSPACE }}
-        run: cargo build --profile no-debug --bin prek
+        run: cargo build --locked --profile no-debug --bin prek
 
       - name: "Upload binary"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -136,3 +161,10 @@ jobs:
           path: |
             ${{ env.PREK_WORKSPACE }}/target/no-debug/prek.exe
           retention-days: 1
+
+      - name: "Install Clippy"
+        run: rustup component add clippy
+
+      - name: "Clippy"
+        working-directory: ${{ env.PREK_WORKSPACE }}
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
