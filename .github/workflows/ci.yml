@@ -711,6 +711,10 @@ jobs:
           NEXTEST_FILTER: ${{ matrix.filter }}
           PREK_CONDA_INSTALLER: micromamba
         run: |
+          # setup-ruby adds MSYS2 after the build. Keep it off PATH when
+          # running hooks so Ruby can select its own native build tools.
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
+
           # cargo_bin! uses the original executable path embedded at build time.
           cargo llvm-cov nextest `
             --no-clean `
