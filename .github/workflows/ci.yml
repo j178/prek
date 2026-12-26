@@ -548,10 +548,6 @@ jobs:
     if: ${{ needs.plan.outputs.test-code == 'true' }}
     timeout-minutes: 15
     runs-on: ${{ matrix.os }}
-    env:
-      # Most of the test time is spent in external tools. Skip Rust
-      # optimizations when building the CLI and language tests for coverage.
-      CARGO_PROFILE_NO_DEBUG_OPT_LEVEL: 0
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.language-test-matrix) }}
@@ -592,6 +588,7 @@ jobs:
             --workspace `
             --test languages `
             --cargo-profile no-debug `
+            --config profile.no-debug.package.prek.opt-level=0 `
             --features ci,schemars `
             --archive-file "$env:RUNNER_TEMP/languages.tar.zst"
 
@@ -803,6 +800,8 @@ jobs:
           perl -V:version
           perl -MCPAN -e 'print "CPAN $CPAN::VERSION\n"'
 
+      # Keep dependencies optimized. Without this, the Go and Node installation
+      # tests take much longer on Linux and macOS.
       - name: "Run language tests"
         if: ${{ matrix.os != 'windows-latest' }}
         env:
@@ -818,6 +817,7 @@ jobs:
             --workspace \
             --test languages \
             --cargo-profile no-debug \
+            --config profile.no-debug.package.prek.opt-level=0 \
             --features ci,schemars \
             --profile ci-language \
             -E "$NEXTEST_FILTER"
@@ -834,9 +834,11 @@ jobs:
           # running hooks so Ruby can select its own native build tools.
           $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
 
-          # cargo_bin! uses the original executable path embedded at build time.
+          # cargo_bin! needs the original binary. The Rust cache may also
+          # contain the previous run's nextest extraction directory.
           cargo llvm-cov nextest `
             --no-clean `
+            --extract-overwrite `
             --lcov `
             --output-path lcov.info `
             --archive-file "$env:RUNNER_TEMP/languages.tar.zst" `
