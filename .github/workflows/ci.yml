@@ -25,8 +25,6 @@ env:
   RUBY_VERSION: "3.4"
   LUA_VERSION: "5.4"
   LUAROCKS_VERSION: "3.12.2"
-  GHC_VERSION: "9.14.1" # Preinstalled in ubuntu-24.04 runner image
-  CABAL_VERSION: "3.16.1.0"
   JULIA_VERSION: "1.12.4"
   DOTNET_VERSION: "10.0"
   DENO_VERSION: "2"
@@ -352,23 +350,20 @@ jobs:
 
       - name: "Cargo test without uv"
         run: |
-          echo "::group::Test install uv with auto select"
-          cargo llvm-cov nextest \
-            --profile ci-core \
-            --cargo-profile no-debug \
-            --no-report \
-            -E 'binary_id(prek::run) and test(run_basic)'
-          echo "::endgroup::"
-
           # TODO: Restore aliyun once its PyPI mirror has synced uv 0.13.4.
-          for source in github pypi pip invalid; do
+          for source in auto github pypi pip invalid; do
             echo "::group::Test install uv from $source"
-            export PREK_UV_SOURCE=$source
+            if [[ "$source" == auto ]]; then
+              unset PREK_UV_SOURCE
+            else
+              export PREK_UV_SOURCE=$source
+            fi
             cargo llvm-cov nextest \
+              --test run \
               --profile ci-core \
               --cargo-profile no-debug \
               --no-report \
-              -E 'binary_id(prek::run) and test(run_basic)'
+              -E 'test(run_basic)'
             echo "::endgroup::"
           done
 
@@ -702,12 +697,13 @@ jobs:
         with:
           sdk: ${{ env.DART_VERSION }}
 
-      - name: "Install GHC and Cabal"
+      - name: "Update the Cabal package index"
         if: ${{ contains(format(' {0} ', matrix.languages), ' haskell ') }}
-        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
-        with:
-          ghc-version: ${{ env.GHC_VERSION }}
-          cabal-version: ${{ env.CABAL_VERSION }}
+        # Both runners ship GHC and Cabal. The tests skip their own index updates.
+        run: |
+          ghc --version
+          cabal --version
+          cabal update
 
       - name: "Install Julia"
         if: ${{ contains(format(' {0} ', matrix.languages), ' julia ') }}
@@ -756,6 +752,7 @@ jobs:
             --lcov \
             --output-path lcov.info \
             --workspace \
+            --test languages \
             --cargo-profile no-debug \
             --features ci,schemars \
             --profile ci-language \
@@ -776,6 +773,7 @@ jobs:
             --lcov `
             --output-path lcov.info `
             --workspace `
+            --test languages `
             --cargo-profile no-debug `
             --features ci,schemars `
             --profile ci-language `
