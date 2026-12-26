@@ -548,6 +548,9 @@ jobs:
     if: ${{ needs.plan.outputs.test-code == 'true' }}
     timeout-minutes: 15
     runs-on: ${{ matrix.os }}
+    env:
+      # Make Julia's compiled packages reusable across runner CPU models.
+      JULIA_CPU_TARGET: generic
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.language-test-matrix) }}
@@ -607,8 +610,8 @@ jobs:
               $version = & $tool --version 2>&1
               Write-Host $version
               $series = ([version]$versions[$tool]).ToString(2)
-              if ("$version" -like "* $series.*") {
-                "$tool=true" >> $env:GITHUB_OUTPUT
+              if ("$version" -match '\b(\d+\.\d+\.\d+)\b' -and $Matches[1] -like "$series.*") {
+                "$tool=$($Matches[1])" >> $env:GITHUB_OUTPUT
               }
             }
           }
@@ -647,12 +650,14 @@ jobs:
           cache-dependency-path: LICENSE
 
       - name: "Install Go"
+        id: go
         if: ${{ contains(format(' {0} ', matrix.languages), ' golang ') }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          # Dummy dependency path to satisfy required input while enabling caching
-          cache-dependency-path: LICENSE
+          # Managed Go uses an isolated GOPATH. Pass the restored module cache
+          # to the tests explicitly and key it on the fixture's pinned modules.
+          cache-dependency-path: crates/prek/tests/languages/golang.rs
 
       - name: "Install mise"
         if: ${{ contains(format(' {0} ', matrix.languages), ' mise ') }}
@@ -767,10 +772,20 @@ jobs:
           cabal update
 
       - name: "Install Julia"
-        if: ${{ contains(format(' {0} ', matrix.languages), ' julia ') && steps.preinstalled.outputs.julia != 'true' }}
+        if: ${{ contains(format(' {0} ', matrix.languages), ' julia ') && !steps.preinstalled.outputs.julia }}
         uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
         with:
           version: ${{ env.JULIA_VERSION }}
+
+      - name: "Cache Julia packages"
+        if: ${{ contains(format(' {0} ', matrix.languages), ' julia ') }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.julia/registries
+            ~/.julia/packages
+            ~/.julia/compiled
+          key: julia-${{ runner.os }}-${{ runner.arch }}-${{ steps.preinstalled.outputs.julia || env.JULIA_VERSION }}-${{ hashFiles('crates/prek/tests/languages/julia.rs') }}
 
       - name: "Install .NET"
         if: ${{ contains(format(' {0} ', matrix.languages), ' dotnet ') }}
@@ -779,7 +794,7 @@ jobs:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
       - name: "Install R"
-        if: ${{ contains(format(' {0} ', matrix.languages), ' r ') && steps.preinstalled.outputs.Rscript != 'true' }}
+        if: ${{ contains(format(' {0} ', matrix.languages), ' r ') && !steps.preinstalled.outputs.Rscript }}
         uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           r-version: ${{ env.R_VERSION }}
@@ -808,6 +823,7 @@ jobs:
           # Ruby auto_download test queries the GitHub Releases API; without a
           # token, shared runners quickly hit the 60 req/hour rate limit.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GOMODCACHE: ${{ steps.go.outputs.GOMODCACHE }}
           NEXTEST_FILTER: ${{ matrix.filter }}
           PREK_CONDA_INSTALLER: micromamba
         run: |
@@ -827,6 +843,7 @@ jobs:
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GOMODCACHE: ${{ steps.go.outputs.GOMODCACHE }}
           NEXTEST_FILTER: ${{ matrix.filter }}
           PREK_CONDA_INSTALLER: micromamba
         run: |

@@ -16,7 +16,7 @@ filter = "test(haskell::) or test(julia::) or test(/^r::/)"
 priority = 1
 
 [[profile.ci-language.overrides]]
-# Start Go downloads alongside Cabal builds on Windows.
+# The remote Go hook can take over a minute to download Go and build gofumpt on Windows.
 platform = "cfg(windows)"
 filter = "test(golang::)"
 priority = 1
