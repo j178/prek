@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections import Counter
 from dataclasses import dataclass
 
 
@@ -69,11 +70,13 @@ def generate_language_test_matrix() -> dict[str, list[dict[str, str | int]]]:
             if group is not None:
                 groups.setdefault((os, group), []).append(language)
 
+    group_totals = Counter(os for os, _ in groups)
     return {
         "include": [
             {
                 "os": os,
                 "group": group,
+                "group-total": group_totals[os],
                 "languages": " ".join(languages),
                 "filter": language_filter(languages),
             }

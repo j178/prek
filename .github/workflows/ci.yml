@@ -447,7 +447,7 @@ jobs:
           files: lcov.info
 
   cargo-test-windows:
-    name: "cargo test | windows | ${{ matrix.group }}"
+    name: "cargo test | windows | group ${{ matrix.number }}/${{ strategy.job-total }} (${{ matrix.group }})"
     needs: plan
     if: ${{ needs.plan.outputs.test-code == 'true' }}
     runs-on: windows-latest
@@ -455,7 +455,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [slow, remaining]
+        include:
+          - group: slow
+            number: 1
+          - group: remaining
+            number: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -546,7 +550,7 @@ jobs:
           files: ${{ env.PREK_WORKSPACE }}/lcov.info
 
   language-tests:
-    name: "language tests | ${{ matrix.os }} | group ${{ matrix.group }} (${{ matrix.languages }})"
+    name: "language tests | ${{ matrix.os }} | group ${{ matrix.group }}/${{ matrix.group-total }} (${{ matrix.languages }})"
     needs: plan
     if: ${{ needs.plan.outputs.test-code == 'true' }}
     timeout-minutes: 15
