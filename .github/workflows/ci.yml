@@ -876,6 +876,7 @@ jobs:
           # running hooks so Ruby can select its own native build tools.
           if ($IsWindows) {
             $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
+            $env:PREK_INTERNAL__TEST_DIR = Join-Path $env:RUNNER_TEMP 'prek-tests'
           }
 
           # cargo_bin! needs the original binary. The Rust cache may also
