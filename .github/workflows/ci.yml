@@ -179,7 +179,7 @@ jobs:
           cat plan-dist-manifest.json
 
   check-zizmor:
-    name: Run zizmor
+    name: zizmor
     needs: plan
     if: ${{ needs.plan.outputs.run-zizmor == 'true' }}
     runs-on: ubuntu-latest
@@ -192,7 +192,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run zizmor
+      - name: zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
 
   check-docs:
@@ -380,21 +380,21 @@ jobs:
     needs: plan
     if: ${{ needs.plan.outputs.test-code == 'true' }}
     timeout-minutes: 10
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}-latest
     name: "cargo test | ${{ matrix.os }}"
     strategy:
       fail-fast: false
       matrix:
         os:
-          - ubuntu-latest
-          - macos-latest
+          - ubuntu
+          - macos
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: "Install mold"
-        if: ${{ matrix.os == 'ubuntu-latest' }}
+        if: ${{ runner.os == 'Linux' }}
         run: ./scripts/install-mold.sh
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -554,7 +554,7 @@ jobs:
     needs: plan
     if: ${{ needs.plan.outputs.test-code == 'true' }}
     timeout-minutes: 15
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}-latest
     env:
       # Make Julia's compiled packages reusable across runner CPU models.
       JULIA_CPU_TARGET: generic
@@ -685,7 +685,7 @@ jobs:
 
       # LuaRocks may compile native Lua modules, such as luafilesystem, on Windows.
       - name: "Setup MSVC"
-        if: ${{ matrix.os == 'windows-latest' && contains(format(' {0} ', matrix.languages), ' lua ') }}
+        if: ${{ runner.os == 'Windows' && contains(format(' {0} ', matrix.languages), ' lua ') }}
         shell: pwsh
         run: ./scripts/setup-msvc.ps1
 
@@ -847,7 +847,7 @@ jobs:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
       - name: "Use Strawberry Perl"
-        if: ${{ matrix.os == 'windows-latest' && contains(format(' {0} ', matrix.languages), ' perl ') }}
+        if: ${{ runner.os == 'Windows' && contains(format(' {0} ', matrix.languages), ' perl ') }}
         shell: pwsh
         # Micromamba puts Git's incomplete Perl ahead of Strawberry Perl.
         run: |
