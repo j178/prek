@@ -281,24 +281,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Create Dev Drive
-        run: ${{ github.workspace }}/scripts/setup-dev-drive.ps1
-
-      # actions/checkout does not let us clone into anywhere outside ${{ github.workspace }}, so we have to copy the clone...
-      - name: Copy Git Repo to Dev Drive
-        run: |
-          Copy-Item -Path "${{ github.workspace }}" -Destination "$Env:PREK_WORKSPACE" -Recurse
+      - name: "Set up Windows build directories"
+        run: ./scripts/setup-dev-drive.ps1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: ${{ env.PREK_WORKSPACE }}
           save-if: ${{ needs.plan.outputs.save-rust-cache == 'true' }}
 
       - name: "Install Rust toolchain"
         run: rustup component add clippy
 
       - name: "Clippy"
-        working-directory: ${{ env.PREK_WORKSPACE }}
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   cargo-shear:
@@ -465,17 +458,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Create Dev Drive
-        run: ${{ github.workspace }}/scripts/setup-dev-drive.ps1
-
-      # actions/checkout does not let us clone into anywhere outside ${{ github.workspace }}, so we have to copy the clone...
-      - name: Copy Git Repo to Dev Drive
-        run: |
-          Copy-Item -Path "${{ github.workspace }}" -Destination "$Env:PREK_WORKSPACE" -Recurse
+      - name: "Set up Windows build directories"
+        run: ./scripts/setup-dev-drive.ps1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: ${{ env.PREK_WORKSPACE }}
           save-if: ${{ needs.plan.outputs.save-rust-cache == 'true' }}
 
       - name: "Install Rust toolchain"
@@ -495,7 +482,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
-          cache-local-path: ${{ env.DEV_DRIVE }}/uv-cache
+          cache-local-path: ${{ runner.temp }}/uv-cache
 
       - name: "Install Python"
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -503,7 +490,6 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: "Cargo test"
-        working-directory: ${{ env.PREK_WORKSPACE }}
         shell: pwsh
         env:
           TEST_GROUP: ${{ matrix.group }}
@@ -547,7 +533,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: ${{ env.PREK_WORKSPACE }}/lcov.info
+          files: lcov.info
 
   language-tests:
     name: "language tests | ${{ matrix.os }} | group ${{ matrix.group }}/${{ matrix.group-total }} (${{ matrix.languages }})"
@@ -565,6 +551,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: "Set up Windows build directories"
+        if: runner.os == 'Windows'
+        run: ./scripts/setup-dev-drive.ps1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
