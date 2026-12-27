@@ -16,9 +16,9 @@ filter = "test(haskell::) or test(julia::) or test(/^r::/)"
 priority = 1
 
 [[profile.ci-language.overrides]]
-# The remote Go hook can take over a minute to download Go and build gofumpt on Windows.
+# Downloading and unpacking the Go toolchain can take over a minute on Windows.
 platform = "cfg(windows)"
-filter = "test(golang::)"
+filter = "test(golang::managed_hooks)"
 priority = 1
 
 [[profile.ci-language.overrides]]
