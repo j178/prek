@@ -25,8 +25,6 @@ env:
   RUBY_VERSION: "3.4"
   LUA_VERSION: "5.4"
   LUAROCKS_VERSION: "3.12.2"
-  GHC_VERSION: "9.14.1" # Preinstalled in ubuntu-24.04 runner image
-  CABAL_VERSION: "3.16.1.0"
   JULIA_VERSION: "1.12.4"
   DOTNET_VERSION: "10.0"
   DENO_VERSION: "2"
@@ -141,7 +139,7 @@ jobs:
         id: nextest
         shell: bash
         run: |
-          python3 scripts/generate-ci-matrix.py --group-size 5 --github-output >> "${GITHUB_OUTPUT}"
+          python3 scripts/generate-ci-matrix.py --github-output >> "${GITHUB_OUTPUT}"
 
   lint:
     timeout-minutes: 10
@@ -181,7 +179,7 @@ jobs:
           cat plan-dist-manifest.json
 
   check-zizmor:
-    name: Run zizmor
+    name: zizmor
     needs: plan
     if: ${{ needs.plan.outputs.run-zizmor == 'true' }}
     runs-on: ubuntu-latest
@@ -194,7 +192,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run zizmor
+      - name: zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
 
   check-docs:
@@ -283,24 +281,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Create Dev Drive
-        run: ${{ github.workspace }}/scripts/setup-dev-drive.ps1
-
-      # actions/checkout does not let us clone into anywhere outside ${{ github.workspace }}, so we have to copy the clone...
-      - name: Copy Git Repo to Dev Drive
-        run: |
-          Copy-Item -Path "${{ github.workspace }}" -Destination "$Env:PREK_WORKSPACE" -Recurse
+      - name: "Set up Windows build directories"
+        run: ./scripts/setup-dev-drive.ps1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: ${{ env.PREK_WORKSPACE }}
           save-if: ${{ needs.plan.outputs.save-rust-cache == 'true' }}
 
       - name: "Install Rust toolchain"
         run: rustup component add clippy
 
       - name: "Clippy"
-        working-directory: ${{ env.PREK_WORKSPACE }}
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   cargo-shear:
@@ -352,23 +343,21 @@ jobs:
 
       - name: "Cargo test without uv"
         run: |
-          echo "::group::Test install uv with auto select"
-          cargo llvm-cov nextest \
-            --profile ci-core \
-            --cargo-profile no-debug \
-            --no-report \
-            -E 'binary_id(prek::run) and test(run_basic)'
-          echo "::endgroup::"
-
           # TODO: Restore aliyun once its PyPI mirror has synced uv 0.13.4.
-          for source in github pypi pip invalid; do
+          for source in auto github pypi pip invalid; do
             echo "::group::Test install uv from $source"
-            export PREK_UV_SOURCE=$source
+            if [[ "$source" == auto ]]; then
+              unset PREK_UV_SOURCE
+            else
+              export PREK_UV_SOURCE=$source
+            fi
             cargo llvm-cov nextest \
+              --test run \
               --profile ci-core \
               --cargo-profile no-debug \
+              --config profile.no-debug.package.prek.opt-level=0 \
               --no-report \
-              -E 'binary_id(prek::run) and test(run_basic)'
+              -E 'test(run_basic)'
             echo "::endgroup::"
           done
 
@@ -384,21 +373,21 @@ jobs:
     needs: plan
     if: ${{ needs.plan.outputs.test-code == 'true' }}
     timeout-minutes: 10
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}-latest
     name: "cargo test | ${{ matrix.os }}"
     strategy:
       fail-fast: false
       matrix:
         os:
-          - ubuntu-latest
-          - macos-latest
+          - ubuntu
+          - macos
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: "Install mold"
-        if: ${{ matrix.os == 'ubuntu-latest' }}
+        if: ${{ runner.os == 'Linux' }}
         run: ./scripts/install-mold.sh
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -439,6 +428,7 @@ jobs:
             --output-path lcov.info \
             --workspace \
             --cargo-profile no-debug \
+            --config profile.no-debug.package.prek.opt-level=0 \
             --profile ci-core \
             --features ci,schemars,self-update \
             -E "${CI_CORE_FILTER}"
@@ -450,27 +440,29 @@ jobs:
           files: lcov.info
 
   cargo-test-windows:
-    name: "cargo test | windows"
+    name: "cargo test | windows | group ${{ matrix.number }}/${{ strategy.job-total }} (${{ matrix.group }})"
     needs: plan
     if: ${{ needs.plan.outputs.test-code == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: slow
+            number: 1
+          - group: remaining
+            number: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Create Dev Drive
-        run: ${{ github.workspace }}/scripts/setup-dev-drive.ps1
-
-      # actions/checkout does not let us clone into anywhere outside ${{ github.workspace }}, so we have to copy the clone...
-      - name: Copy Git Repo to Dev Drive
-        run: |
-          Copy-Item -Path "${{ github.workspace }}" -Destination "$Env:PREK_WORKSPACE" -Recurse
+      - name: "Set up Windows build directories"
+        run: ./scripts/setup-dev-drive.ps1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: ${{ env.PREK_WORKSPACE }}
           save-if: ${{ needs.plan.outputs.save-rust-cache == 'true' }}
 
       - name: "Install Rust toolchain"
@@ -490,7 +482,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
-          cache-local-path: ${{ env.DEV_DRIVE }}/uv-cache
+          cache-local-path: ${{ runner.temp }}/uv-cache
 
       - name: "Install Python"
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -498,19 +490,39 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: "Cargo test"
-        working-directory: ${{ env.PREK_WORKSPACE }}
         shell: pwsh
         env:
+          TEST_GROUP: ${{ matrix.group }}
           CI_CORE_FILTER: ${{ needs.plan.outputs.ci-core-filter }}
         run: |
           # Remove msys64 from PATH for Rust compilation
           $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
 
+          # Select integration targets before compilation. A nextest filter
+          # alone would still build the slow targets in both groups.
+          $slowTests = 'builtin_hooks', 'install', 'install_config', 'run', 'update'
+          $targets = @()
+          if ($env:TEST_GROUP -eq 'slow') {
+            $tests = $slowTests
+          } else {
+            $targets = @('--lib', '--bins')
+            $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $tests = $metadata.packages |
+              ForEach-Object { $_.targets } |
+              Where-Object { $_.test -and $_.kind -contains 'test' -and $_.name -notin $slowTests } |
+              Select-Object -ExpandProperty name -Unique
+          }
+          foreach ($test in $tests) {
+            $targets += '--test', $test
+          }
+
           cargo llvm-cov nextest `
             --lcov `
             --output-path lcov.info `
-            --workspace `
+            --workspace @targets `
             --cargo-profile no-debug `
+            --config profile.no-debug.package.prek.opt-level=0 `
             --features ci,schemars,self-update `
             --profile ci-core `
             -E $env:CI_CORE_FILTER
@@ -521,14 +533,17 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: ${{ env.PREK_WORKSPACE }}/lcov.info
+          files: lcov.info
 
   language-tests:
-    name: "language tests | ${{ matrix.os }} | group ${{ matrix.group }} (${{ matrix.languages }})"
+    name: "language tests | ${{ matrix.os }} | group ${{ matrix.group }}/${{ matrix.group-total }} (${{ matrix.languages }})"
     needs: plan
     if: ${{ needs.plan.outputs.test-code == 'true' }}
     timeout-minutes: 15
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}-latest
+    env:
+      # Make Julia's compiled packages reusable across runner CPU models.
+      JULIA_CPU_TARGET: generic
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.language-test-matrix) }}
@@ -537,12 +552,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: "Install mold"
-        run: ./scripts/install-mold.sh
-        # Swift 6.4's default build system cannot identify mold and fails when
-        # parsing `ld -version_details`. This script replaces the system ld,
-        # so skip it for groups that test Swift.
-        if: ${{ matrix.os == 'ubuntu-latest' && !contains(format(' {0} ', matrix.languages), ' swift ') }}
+      - name: "Set up Windows build directories"
+        if: runner.os == 'Windows'
+        run: ./scripts/setup-dev-drive.ps1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -563,6 +575,98 @@ jobs:
         with:
           tool: cargo-llvm-cov
 
+      # Build while installing the language toolchains. In particular, MSVC
+      # setup for Lua would otherwise change the Rust build environment.
+      # Keep dependencies optimized for the Go and Node extraction tests.
+      - name: "Build language tests"
+        background: true
+        shell: pwsh
+        run: |
+          if ($IsWindows) {
+            $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
+          }
+
+          cargo llvm-cov nextest-archive `
+            --workspace `
+            --test languages `
+            --cargo-profile no-debug `
+            --config profile.no-debug.package.prek.opt-level=0 `
+            --features ci,schemars `
+            --archive-file "$env:RUNNER_TEMP/languages.tar.zst"
+
+      - name: "Check preinstalled Julia and R on Windows"
+        id: preinstalled
+        if: >-
+          runner.os == 'Windows' &&
+          (contains(format(' {0} ', matrix.languages), ' julia ') ||
+           contains(format(' {0} ', matrix.languages), ' r '))
+        shell: pwsh
+        run: |
+          # Keep the configured major and minor versions, allowing patch differences.
+          $versions = @{ julia = $env:JULIA_VERSION; Rscript = $env:R_VERSION }
+          foreach ($tool in $versions.Keys) {
+            if (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue) {
+              $version = & $tool --version 2>&1
+              Write-Host $version
+              $series = ([version]$versions[$tool]).ToString(2)
+              if ("$version" -match '\b(\d+\.\d+\.\d+)\b' -and $Matches[1] -like "$series.*") {
+                "$tool=$($Matches[1])" >> $env:GITHUB_OUTPUT
+              }
+            }
+          }
+
+      - name: "Locate the Cabal package index"
+        id: cabal
+        if: ${{ contains(format(' {0} ', matrix.languages), ' haskell ') }}
+        shell: pwsh
+        run: |
+          $paths = cabal path -v0 --output-format=json | ConvertFrom-Json
+          "index=$($paths.'remote-repo-cache')" >> $env:GITHUB_OUTPUT
+          "version=$($paths.'cabal-version')" >> $env:GITHUB_OUTPUT
+
+      - name: "Cache the Cabal package index"
+        if: ${{ steps.cabal.outputs.index }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.cabal.outputs.index }}
+          key: cabal-index-${{ runner.os }}-${{ steps.cabal.outputs.version }}
+
+      - name: "Update the Cabal package index"
+        if: ${{ contains(format(' {0} ', matrix.languages), ' haskell ') }}
+        background: true
+        # Refresh even a restored index. The tests skip their own updates.
+        run: cabal update
+
+      - name: "Install R"
+        if: ${{ contains(format(' {0} ', matrix.languages), ' r ') && !steps.preinstalled.outputs.Rscript }}
+        uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          r-version: ${{ env.R_VERSION }}
+          use-public-rspm: true
+          # Rtools' link.exe shadows the MSVC linker when Lua shares this job.
+          windows-path-include-rtools: false
+
+      - name: "Cache renv"
+        if: ${{ contains(format(' {0} ', matrix.languages), ' r ') }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/r-library
+          key: renv-${{ runner.os }}-${{ runner.arch }}-${{ steps.preinstalled.outputs.Rscript || env.R_VERSION }}-${{ hashFiles('crates/prek/tests/languages/r.rs') }}
+
+      - name: "Install renv"
+        if: ${{ contains(format(' {0} ', matrix.languages), ' r ') }}
+        background: true
+        shell: Rscript --vanilla {0}
+        run: |
+          # Share renv across the isolated projects, keeping their packages local.
+          lib <- file.path(Sys.getenv("RUNNER_TEMP"), "r-library")
+          if (!dir.exists(file.path(lib, "renv"))) {
+            dir.create(lib, showWarnings = FALSE)
+            install.packages("renv", lib = lib, repos = "https://cran.rstudio.com", type = .Platform$pkgType)
+          }
+          stopifnot(requireNamespace("renv", lib.loc = lib, quietly = TRUE))
+          cat("R_LIBS_USER=", lib, "\n", sep = "", file = Sys.getenv("GITHUB_ENV"), append = TRUE)
+
       - name: "Install cargo-binstall"
         if: ${{ contains(format(' {0} ', matrix.languages), ' rust ') }}
         uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
@@ -571,7 +675,7 @@ jobs:
 
       # LuaRocks may compile native Lua modules, such as luafilesystem, on Windows.
       - name: "Setup MSVC"
-        if: ${{ matrix.os == 'windows-latest' && contains(format(' {0} ', matrix.languages), ' lua ') }}
+        if: ${{ runner.os == 'Windows' && contains(format(' {0} ', matrix.languages), ' lua ') }}
         shell: pwsh
         run: ./scripts/setup-msvc.ps1
 
@@ -597,12 +701,14 @@ jobs:
           cache-dependency-path: LICENSE
 
       - name: "Install Go"
+        id: go
         if: ${{ contains(format(' {0} ', matrix.languages), ' golang ') }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          # Dummy dependency path to satisfy required input while enabling caching
-          cache-dependency-path: LICENSE
+          # Managed Go uses an isolated GOPATH. Pass the restored module cache
+          # to the tests explicitly and key it on the fixture's pinned modules.
+          cache-dependency-path: crates/prek/tests/languages/golang.rs
 
       - name: "Install mise"
         if: ${{ contains(format(' {0} ', matrix.languages), ' mise ') }}
@@ -636,8 +742,14 @@ jobs:
       - name: "Install Swift"
         if: ${{ runner.os == 'Linux' && contains(format(' {0} ', matrix.languages), ' swift ') }}
         shell: bash
-        # Some Ubuntu runner images do not include Swift.
+        # Keep the system linker because Swift 6.4 cannot identify mold as ld.
         run: |
+          # Some Ubuntu images already ship a compatible Swift toolchain.
+          if version=$(swift --version 2>/dev/null) && [[ "$version" == "Swift version ${SWIFT_VERSION%.*}."* ]]; then
+            echo "$version"
+            exit 0
+          fi
+
           platform="ubuntu$(lsb_release -rs)"
           release="swift-${SWIFT_VERSION}-RELEASE"
           url="https://download.swift.org/swift-${SWIFT_VERSION}-release/${platform//./}/${release}/${release}-${platform}.tar.gz"
@@ -702,18 +814,21 @@ jobs:
         with:
           sdk: ${{ env.DART_VERSION }}
 
-      - name: "Install GHC and Cabal"
-        if: ${{ contains(format(' {0} ', matrix.languages), ' haskell ') }}
-        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
-        with:
-          ghc-version: ${{ env.GHC_VERSION }}
-          cabal-version: ${{ env.CABAL_VERSION }}
-
       - name: "Install Julia"
-        if: ${{ contains(format(' {0} ', matrix.languages), ' julia ') }}
+        if: ${{ contains(format(' {0} ', matrix.languages), ' julia ') && !steps.preinstalled.outputs.julia }}
         uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
         with:
           version: ${{ env.JULIA_VERSION }}
+
+      - name: "Cache Julia packages"
+        if: ${{ contains(format(' {0} ', matrix.languages), ' julia ') }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.julia/registries
+            ~/.julia/packages
+            ~/.julia/compiled
+          key: julia-${{ runner.os }}-${{ runner.arch }}-${{ steps.preinstalled.outputs.julia || env.JULIA_VERSION }}-${{ hashFiles('crates/prek/tests/languages/julia.rs') }}
 
       - name: "Install .NET"
         if: ${{ contains(format(' {0} ', matrix.languages), ' dotnet ') }}
@@ -721,17 +836,8 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
-      - name: "Install R"
-        if: ${{ contains(format(' {0} ', matrix.languages), ' r ') }}
-        uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
-        with:
-          r-version: ${{ env.R_VERSION }}
-          use-public-rspm: true
-          # Rtools' link.exe shadows the MSVC linker when Lua shares this job.
-          windows-path-include-rtools: false
-
       - name: "Use Strawberry Perl"
-        if: ${{ matrix.os == 'windows-latest' && contains(format(' {0} ', matrix.languages), ' perl ') }}
+        if: ${{ runner.os == 'Windows' && contains(format(' {0} ', matrix.languages), ' perl ') }}
         shell: pwsh
         # Micromamba puts Git's incomplete Perl ahead of Strawberry Perl.
         run: |
@@ -743,41 +849,33 @@ jobs:
           perl -V:version
           perl -MCPAN -e 'print "CPAN $CPAN::VERSION\n"'
 
+      - name: "Wait for the test build and language setup"
+        wait-all:
+
       - name: "Run language tests"
-        if: ${{ matrix.os != 'windows-latest' }}
+        shell: pwsh
         env:
           # Ruby auto_download test queries the GitHub Releases API; without a
           # token, shared runners quickly hit the 60 req/hour rate limit.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GOMODCACHE: ${{ steps.go.outputs.GOMODCACHE }}
           NEXTEST_FILTER: ${{ matrix.filter }}
           PREK_CONDA_INSTALLER: micromamba
         run: |
-          cargo llvm-cov nextest \
-            --lcov \
-            --output-path lcov.info \
-            --workspace \
-            --cargo-profile no-debug \
-            --features ci,schemars \
-            --profile ci-language \
-            -E "$NEXTEST_FILTER"
+          # setup-ruby adds MSYS2 after the build. Keep it off PATH when
+          # running hooks so Ruby can select its own native build tools.
+          if ($IsWindows) {
+            $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
+          }
 
-      - name: "Run language tests (windows)"
-        if: ${{ matrix.os == 'windows-latest' }}
-        shell: pwsh
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NEXTEST_FILTER: ${{ matrix.filter }}
-          PREK_CONDA_INSTALLER: micromamba
-        run: |
-          # Remove msys64 from PATH for Rust compilation
-          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\msys64\\' }) -join ';'
-
+          # cargo_bin! needs the original binary. The Rust cache may also
+          # contain the previous run's nextest extraction directory.
           cargo llvm-cov nextest `
+            --no-clean `
+            --extract-overwrite `
             --lcov `
             --output-path lcov.info `
-            --workspace `
-            --cargo-profile no-debug `
-            --features ci,schemars `
+            --archive-file "$env:RUNNER_TEMP/languages.tar.zst" `
             --profile ci-language `
             -E $env:NEXTEST_FILTER
 
@@ -835,6 +933,7 @@ jobs:
     name: "all required jobs passed"
     if: always()
     needs:
+      - plan
       - lint
       - check-release
       - check-zizmor
