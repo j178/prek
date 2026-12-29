@@ -62,7 +62,7 @@ hooks = [
 
 [[repos]]
 repo = "https://github.com/tombi-toml/tombi-pre-commit"
-rev = "da554525c80511263760baeff0285b8c4b0810a3"  # frozen: v1.12.0
+rev = "5cc0c4cc287dae6446dfa03319daaa93bce5568f"  # frozen: v1.12.1
 hooks = [
   { id = "tombi-format", args = ["--offline"], files = '\.toml$' },
 ]

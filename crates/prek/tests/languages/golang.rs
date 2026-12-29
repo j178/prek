@@ -5,13 +5,10 @@ use assert_fs::fixture::PathChild;
 
 use crate::common::{TestEnv, cmd_snapshot};
 
-/// Test `language_version` parsing and installation for golang hooks.
-/// We use `setup-go` action to install go 1.24 in CI, so go 1.23 will be auto downloaded.
+// CI provides Go 1.24. Minor versions and aliases should reuse the downloaded Go 1.23.
 #[cfg(feature = "ci")]
-#[test]
-fn language_version() -> anyhow::Result<()> {
-    let context = TestEnv::new()
-        .with_config(indoc::indoc! {r"
+fn check_language_versions(context: &TestEnv) -> anyhow::Result<()> {
+    context.write_config(indoc::indoc! {r"
         repos:
           - repo: local
             hooks:
@@ -33,7 +30,7 @@ fn language_version() -> anyhow::Result<()> {
                 name: golang
                 language: golang
                 entry: go version
-                language_version: '1.23' # will auto download
+                language_version: '1.23'
                 always_run: true
                 pass_filenames: false
               - id: golang
@@ -57,16 +54,8 @@ fn language_version() -> anyhow::Result<()> {
                 language_version: '<1.25'
                 always_run: true
                 pass_filenames: false
-    "})
-        .init_git();
-
-    let go_dir = context.home_dir().child("tools").child("go");
-    go_dir.assert(predicates::path::missing());
-
-    let context = context.with_filter(
-        r"go version (go1\.\d{1,2})\.\d{1,2} ([\w]+/[\w]+)",
-        "go version $1.X [OS]/[ARCH]",
-    );
+    "});
+    context.git().add(".");
 
     cmd_snapshot!(context, context.run().arg("-v"), @r#"
     success: true
@@ -106,7 +95,7 @@ fn language_version() -> anyhow::Result<()> {
     ----- stderr -----
     "#);
 
-    // Check that only go 1.23 is installed.
+    let go_dir = context.home_dir().child("tools").child("go");
     let installed_versions = go_dir
         .read_dir()?
         .flatten()
@@ -120,25 +109,16 @@ fn language_version() -> anyhow::Result<()> {
         })
         .collect::<Vec<_>>();
 
-    assert_eq!(
-        installed_versions.len(),
-        1,
-        "Expected only one Go version to be installed, but found: {installed_versions:?}"
-    );
-    assert!(
-        installed_versions.iter().any(|v| v.contains("1.23")),
-        "Expected Go 1.23 to be installed, but found: {installed_versions:?}"
-    );
+    assert_eq!(installed_versions, ["1.23.11"]);
 
     Ok(())
 }
 
-/// Test a remote go hook.
+/// Install and run a remote hook with the system Go toolchain.
 #[test]
 fn remote_hook() {
     let context = TestEnv::new().init_git();
 
-    // Run hooks with system found go.
     context.write_config(indoc::indoc! {r"
         repos:
           - repo: https://github.com/prek-ci/golang-hooks
@@ -161,8 +141,24 @@ fn remote_hook() {
 
     ----- stderr -----
     ");
+}
 
-    // Test that `additional_dependencies` are installed correctly.
+/// Install both a pinned module and a remote hook with one managed Go toolchain.
+#[test]
+fn managed_hooks() -> anyhow::Result<()> {
+    let context = TestEnv::new()
+        .with_filter(
+            r"go version (go1\.\d{1,2})\.\d{1,2} ([\w]+/[\w]+)",
+            "go version $1.X [OS]/[ARCH]",
+        )
+        .init_git();
+
+    #[cfg(feature = "ci")]
+    context
+        .home_dir()
+        .child("tools/go")
+        .assert(predicates::path::missing());
+
     context.write_config(indoc::indoc! {r#"
         repos:
           - repo: local
@@ -170,16 +166,16 @@ fn remote_hook() {
               - id: golang
                 name: golang
                 language: golang
-                entry: gofumpt -h
-                additional_dependencies: ["mvdan.cc/gofumpt@v0.8.0"]
+                entry: hello prek
+                additional_dependencies: ["golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b"]
                 always_run: true
                 verbose: true
-                language_version: '1.23.11' # will auto download
+                language_version: '1.23.11'
                 pass_filenames: false
     "#});
     context.git().add(".");
 
-    cmd_snapshot!(context, context.run(), @r#"
+    cmd_snapshot!(context, context.run(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -187,22 +183,15 @@ fn remote_hook() {
     - hook id: golang
     - duration: [TIME]
 
-      usage: gofumpt [flags] [path ...]
-      	-version  show version and exit
-
-      	-d        display diffs instead of rewriting files
-      	-e        report all errors (not just the first 10 on different lines)
-      	-l        list files whose formatting differs from gofumpt's
-      	-w        write result to (source) file instead of stdout
-      	-extra    enable extra rules which should be vetted by a human
-
-      	-lang       str    target Go version in the form "go1.X" (default from go.mod)
-      	-modpath    str    Go module path containing the source file (default from go.mod)
+      Hello, prek!
 
     ----- stderr -----
-    "#);
+    ");
 
-    // Run hooks with newly downloaded go.
+    // A separate test would download and unpack a second Go distribution.
+    #[cfg(feature = "ci")]
+    check_language_versions(&context)?;
+
     context.write_config(indoc::indoc! {r"
         repos:
           - repo: https://github.com/prek-ci/golang-hooks
@@ -210,7 +199,7 @@ fn remote_hook() {
             hooks:
               - id: echo
                 verbose: true
-                language_version: '1.23.11' # will auto download
+                language_version: '1.23.11'
         "});
     context.git().add(".");
 
@@ -226,6 +215,8 @@ fn remote_hook() {
 
     ----- stderr -----
     ");
+
+    Ok(())
 }
 
 /// Fix <https://github.com/j178/prek/issues/901>

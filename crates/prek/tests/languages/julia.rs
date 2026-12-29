@@ -55,15 +55,15 @@ fn additional_dependencies() {
               - id: julia-deps
                 name: julia-deps
                 language: julia
-                entry: -e 'using JSON; println("JSON module loaded")'
-                additional_dependencies: ["JSON"]
+                entry: -e 'using Example; println("Example module loaded")'
+                additional_dependencies: ["Example"]
                 always_run: true
                 verbose: true
                 pass_filenames: false
     "#})
         .init_git();
 
-    cmd_snapshot!(context, context.run(), @r"
+    cmd_snapshot!(context, context.run(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -71,7 +71,7 @@ fn additional_dependencies() {
     - hook id: julia-deps
     - duration: [TIME]
 
-      JSON module loaded
+      Example module loaded
 
     ----- stderr -----
     ");
