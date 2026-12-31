@@ -293,7 +293,7 @@ async fn execute(
             .any(|path| path.starts_with(workspace.root()))
     {
         Some(
-            WorktreeStash::save(store, workspace.root(), status)
+            WorktreeStash::save(store, workspace.root(), status, printer)
                 .context("Failed to clean work tree")?,
         )
     } else {
