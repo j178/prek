@@ -49,7 +49,7 @@ etcetera = { workspace = true }
 fancy-regex = { workspace = true }
 fastrand = { workspace = true }
 flate2 = { workspace = true }
-fs-err = { workspace = true }
+fs-err = { workspace = true, features = ["tokio"] }
 futures-util = { workspace = true }
 hex = { workspace = true }
 http = { workspace = true }
