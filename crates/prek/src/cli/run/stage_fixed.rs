@@ -115,9 +115,13 @@ enum HookDiff<'a> {
 
 impl Snapshot {
     async fn read(project: &Path) -> Result<Self> {
+        // Wait for both commands even on error. A worktree diff can refresh
+        // the index, so it must finish before we restore unstaged changes.
+        let (index, worktree) =
+            tokio::join!(git::staged_diff(project), git::worktree_patch(project));
         Ok(Self {
-            index: git::staged_diff(project).await?,
-            worktree: git::worktree_patch(project).await?,
+            index: index?,
+            worktree: worktree?,
         })
     }
 
