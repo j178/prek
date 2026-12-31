@@ -80,7 +80,7 @@ pub(crate) async fn hook_impl(
         }
     };
 
-    // Check if there is config file
+    let mut worktree = None;
     if let Some(ref config) = config {
         if !config.try_exists()? {
             return if allow_missing_config {
@@ -101,8 +101,23 @@ pub(crate) async fn hook_impl(
         }
         writeln!(printer.stdout(), "Using config file: {}", config.display())?;
     } else {
-        // Try to discover a project from current directory (after `--cd`)
-        match Project::discover(config.as_deref(), &CWD) {
+        // Project discovery waits for the Git root. Overlap that wait with the
+        // worktree check only when a local pre-commit config is present and required.
+        let project = if hook_type == HookType::PreCommit
+            && !allow_missing_config
+            && Project::find_config(&CWD).is_some()
+        {
+            let (project, status) = tokio::join!(
+                tokio::task::spawn_blocking(|| Project::discover(None, &CWD)),
+                git::worktree_status(&CWD),
+            );
+            // Report configuration and argument errors before worktree errors.
+            worktree = Some(status);
+            project?
+        } else {
+            Project::discover(None, &CWD)
+        };
+        match project {
             Err(e @ workspace::Error::MissingConfigFile) => {
                 return if allow_missing_config {
                     Ok(legacy_code.into())
@@ -151,7 +166,7 @@ pub(crate) async fn hook_impl(
             stage: Some(hook_type.into()),
             ..RunArgs::default()
         },
-        cli::RunOrigin::GitHook,
+        cli::RunOrigin::GitHook(worktree.transpose()?),
         false,
         false,
         printer,
