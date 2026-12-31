@@ -11,7 +11,7 @@ license = { workspace = true }
 prek-consts = { workspace = true }
 
 anyhow = { workspace = true }
-fs-err = { workspace = true }
+fs-err = { workspace = true, features = ["tokio"] }
 reqwest = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
