@@ -361,8 +361,7 @@ async fn pre_push_run_options(
     }
 
     let from_ref = if !remote_sha.bytes().all(|b| b == b'0')
-        && git::rev_exists(remote_sha).await?
-        && git::is_ancestor(remote_sha, local_sha).await?
+        && git::is_known_ancestor(remote_sha, local_sha).await?
     {
         Some(remote_sha.to_string())
     } else {
