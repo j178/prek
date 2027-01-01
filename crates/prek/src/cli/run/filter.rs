@@ -46,83 +46,6 @@ impl<'a> FilenameFilter<'a> {
     }
 }
 
-/// Filter files by tags.
-pub(crate) struct FileTagFilter<'a> {
-    all: Option<&'a TagSet>,
-    any: Option<&'a TagSet>,
-    exclude: Option<&'a TagSet>,
-}
-
-impl<'a> FileTagFilter<'a> {
-    /// Create a tag filter from a hook's type selectors.
-    pub(crate) fn new(
-        types: Option<&'a TagSet>,
-        types_or: Option<&'a TagSet>,
-        exclude_types: Option<&'a TagSet>,
-    ) -> Self {
-        Self {
-            all: types,
-            any: types_or,
-            exclude: exclude_types,
-        }
-    }
-
-    pub(crate) fn matches(&self, file_types: &TagSet) -> bool {
-        if self.all.is_some_and(|s| !s.is_subset(file_types)) {
-            return false;
-        }
-        if self
-            .any
-            .is_some_and(|s| !s.is_empty() && s.is_disjoint(file_types))
-        {
-            return false;
-        }
-        if self.exclude.is_some_and(|s| !s.is_disjoint(file_types)) {
-            return false;
-        }
-        true
-    }
-}
-
-pub(crate) struct HookFileFilter<'a> {
-    filename: FilenameFilter<'a>,
-    tags: FileTagFilter<'a>,
-    include_deleted: bool,
-}
-
-impl<'a> HookFileFilter<'a> {
-    pub(crate) fn new(hook: &'a Hook) -> Self {
-        Self {
-            include_deleted: hook.include_deleted,
-            filename: FilenameFilter::new(hook.files.as_ref(), hook.exclude.as_ref()),
-            tags: FileTagFilter::new(
-                Some(&hook.types),
-                Some(&hook.types_or),
-                Some(&hook.exclude_types),
-            ),
-        }
-    }
-
-    pub(crate) fn matches_filename(&self, filename: &Path) -> bool {
-        self.filename.matches(filename)
-    }
-
-    pub(crate) fn matches_tags(&self, tags: Option<&TagSet>) -> bool {
-        tags.is_some_and(|tags| self.tags.matches(tags))
-    }
-
-    /// Return whether a project-owned file passes this hook's file and tag filters.
-    pub(crate) fn matches_project_file(
-        &self,
-        file: &ProjectFile<'_>,
-        tag_cache: &FileTagCache,
-    ) -> bool {
-        (self.include_deleted || !file.deleted)
-            && self.matches_filename(file.hook_path)
-            && self.matches_tags(file.tags(tag_cache))
-    }
-}
-
 /// A workspace file after project ownership and project-level filters have been applied.
 pub(crate) struct ProjectFile<'a> {
     file_idx: usize,
@@ -137,6 +60,11 @@ impl<'a> ProjectFile<'a> {
             hook_path,
             deleted: false,
         }
+    }
+
+    pub(crate) fn matches(&self, hook: &Hook, tag_cache: &FileTagCache) -> bool {
+        (hook.include_deleted || !self.deleted)
+            && hook.matches_file(self.hook_path, self.tags(tag_cache))
     }
 
     /// Return the path relative to the owning project, which is what hook patterns match.
@@ -302,10 +230,9 @@ impl<'a> ProjectFiles<'a> {
         hook: &Hook,
         tag_cache: &FileTagCache,
     ) -> Vec<&'a Path> {
-        let hook_filter = HookFileFilter::new(hook);
         let mut filenames = Vec::new();
         for file in &self.files {
-            if hook_filter.matches_project_file(file, tag_cache) {
+            if file.matches(hook, tag_cache) {
                 filenames.push(file.hook_path);
             }
         }
@@ -314,9 +241,8 @@ impl<'a> ProjectFiles<'a> {
 
     /// Return whether at least one file matches a hook without collecting every filename.
     pub(crate) fn has_matching_file(&self, hook: &Hook, tag_cache: &FileTagCache) -> bool {
-        let hook_filter = HookFileFilter::new(hook);
         for file in &self.files {
-            if hook_filter.matches_project_file(file, tag_cache) {
+            if file.matches(hook, tag_cache) {
                 return true;
             }
         }
@@ -397,8 +323,7 @@ impl<'a> RunFileIndex<'a> {
             if hook.always_run && hook.pass_filenames == PassFilenames::None {
                 continue;
             }
-            let mut required = hook.types;
-            required |= &hook.types_or;
+            let mut required = hook.file_rules.required_tags();
             required |= &hook.exclude_types;
             let query = project_queries[hook.project().idx()].get_or_insert_default();
             *query = query.union(TagQuery::from_tags(&required));

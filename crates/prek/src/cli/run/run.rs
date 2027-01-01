@@ -24,8 +24,8 @@ use crate::cli::run::filter::{RunInputMode, stage_uses_message_file_input};
 use crate::cli::run::install::install_hooks;
 use crate::cli::run::stash::{RestoreOutcome, WorktreeStash};
 use crate::cli::run::{
-    CollectOptions, FileSelection, FileTagCache, GroupFilters, HookFileFilter, ProjectFiles,
-    RunFileIndex, RunInput, Selectors, collect_run_input,
+    CollectOptions, FileSelection, FileTagCache, GroupFilters, ProjectFiles, RunFileIndex,
+    RunInput, Selectors, collect_run_input,
 };
 use crate::cli::{ExitStatus, RunArgs, RunExtraArgs, RunOptions, flag};
 use crate::concurrency::HOOK_CONCURRENCY;
@@ -1129,8 +1129,7 @@ impl<'index, 'paths> ProjectHookInput<'index, 'paths> {
                 // `commit-msg` and `prepare-commit-msg` receive Git's special message file,
                 // which can live outside a project root, so it bypasses project ownership
                 // filtering. Hook-level `files`/`exclude`/`types` filters still apply.
-                let hook_filter = HookFileFilter::new(hook);
-                hook_filter.matches_filename(hook_arg) && hook_filter.matches_tags(tags.as_ref())
+                hook.matches_file(hook_arg, tags.as_ref())
             }
         }
     }

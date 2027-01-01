@@ -154,6 +154,43 @@ fn meta_hooks_unknown_hook() {
     "#);
 }
 
+/// The inherited path pattern still requires a regular file. An exclude that
+/// only matches a symlink cannot remove anything from the hook's input.
+#[cfg(unix)]
+#[test]
+fn check_useless_excludes_inherited_rule() -> anyhow::Result<()> {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: builtin
+                hooks:
+                  - id: requirements-txt-fixer
+                    match_any: [default, {files: ^extra$}]
+                    exclude: ^requirements[.]txt$
+              - repo: meta
+                hooks:
+                  - id: check-useless-excludes
+        "})
+        .with_file("extra", "")
+        .init_git();
+    fs_err::os::unix::fs::symlink("extra", context.child("requirements.txt").path())?;
+    context.git().add(".");
+
+    cmd_snapshot!(context, context.run().arg("check-useless-excludes"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    Check useless excludes...................................................Failed
+    - hook id: check-useless-excludes
+    - exit code: 1
+
+      The exclude pattern `regex: ^requirements[.]txt$` for `requirements-txt-fixer` does not match any files
+
+    ----- stderr -----
+    ");
+    Ok(())
+}
+
 #[test]
 fn check_useless_excludes_remote() {
     // When checking useless excludes, remote hooks are not actually cloned,

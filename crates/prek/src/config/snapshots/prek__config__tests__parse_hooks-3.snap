@@ -24,6 +24,7 @@ Config {
                             include_deleted: None,
                             types: None,
                             types_or: None,
+                            match_any: None,
                             exclude_types: None,
                             additional_dependencies: None,
                             args: None,
