@@ -47,7 +47,7 @@ http = { version = "1.1.0" }
 icu_properties = { version = "2.4.0" }
 indicatif = { version = "0.18.0" }
 indoc = { version = "2.0.5" }
-itertools = { version = "0.15.0" }
+itertools = { version = "0.16.0" }
 libc = { version = "0.2.182" }
 memchr = { version = "2.7.5" }
 owo-colors = { version = "4.1.0" }
