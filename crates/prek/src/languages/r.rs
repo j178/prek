@@ -5,7 +5,7 @@ use std::str;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use prek_consts::env_vars::EnvVars;
+use prek_consts::env_vars::{EnvVar, EnvVars};
 use tracing::debug;
 
 use crate::cli::reporter::HookInstallReporter;
@@ -17,6 +17,17 @@ use crate::store::Store;
 
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct R;
+
+// RStudio can export the caller's renv project settings. Even --vanilla
+// inherits them, which can redirect a hook to the caller's library or lockfile.
+const RENV_PROJECT_VARS: &[EnvVar<'static>] = &[
+    EnvVars::RENV_PROJECT,
+    EnvVars::RENV_PROFILE,
+    EnvVars::RENV_PATHS_RENV,
+    EnvVars::RENV_PATHS_LIBRARY,
+    EnvVars::RENV_PATHS_LIBRARY_ROOT,
+    EnvVars::RENV_PATHS_LOCKFILE,
+];
 
 #[async_trait::async_trait(?Send)]
 impl LanguageBackend for R {
@@ -60,6 +71,7 @@ impl LanguageBackend for R {
             fs_err::tokio::write(
                 &activate,
                 indoc::formatdoc! {r#"
+                    options(renv.config.autoloader.enabled = TRUE)
                     suppressWarnings({{
                         old <- setwd({env_dir})
                         source("renv/activate.R")
@@ -125,13 +137,14 @@ impl LanguageBackend for R {
         _store: &Store,
         hook: &InstalledHook,
     ) -> Result<ExecutionEnvironment> {
-        let env_path = hook.env_path().expect("R must have env path");
+        let env_path = hook.env_path().context("Missing R hook environment")?;
         let activate = env_path.join("activate.R");
 
         let mut environment = ExecutionEnvironment::new();
-        environment
-            .env_remove(EnvVars::RENV_PROJECT)
-            .env(EnvVars::R_PROFILE_USER, &activate);
+        for key in RENV_PROJECT_VARS {
+            environment.env_remove(key);
+        }
+        environment.env(EnvVars::R_PROFILE_USER, activate);
         Ok(environment)
     }
 
@@ -143,6 +156,15 @@ impl LanguageBackend for R {
     ) -> Result<PreparedHookEntry> {
         Ok(PreparedHookEntry::argv(r_hook_entry(hook)?))
     }
+}
+
+fn vanilla_rscript(rscript: &Path) -> Cmd {
+    let mut cmd = Cmd::new(rscript);
+    cmd.arg("--vanilla");
+    for key in RENV_PROJECT_VARS {
+        cmd.env_remove(key);
+    }
+    cmd
 }
 
 async fn run_r_code(rscript: &Path, code: &str, args: &[String], cwd: &Path) -> Result<()> {
@@ -160,25 +182,19 @@ async fn run_r_code(rscript: &Path, code: &str, args: &[String], cwd: &Path) -> 
     )
     .await?;
 
-    Cmd::new(rscript)
+    vanilla_rscript(rscript)
         .current_dir(cwd)
-        .arg("--vanilla")
         .arg(script_path)
         .args(args)
-        .env_remove(EnvVars::RENV_PROJECT)
-        .check(true)
         .output()
         .await?;
     Ok(())
 }
 
 async fn query_r_version(rscript: &Path) -> Result<semver::Version> {
-    let output = Cmd::new(rscript)
-        .arg("--vanilla")
+    let output = vanilla_rscript(rscript)
         .arg("-e")
         .arg("cat(as.character(getRversion()))")
-        .env_remove(EnvVars::RENV_PROJECT)
-        .check(true)
         .output()
         .await?;
     let version = str::from_utf8(&output.stdout)?;
@@ -193,7 +209,8 @@ fn renv_project_install_code(repo_path: &Path) -> String {
         repo_dir <- {repo_dir}
         options(
             repos = c(CRAN = "https://cran.rstudio.com"),
-            renv.consent = TRUE
+            renv.consent = TRUE,
+            renv.config.autoloader.enabled = TRUE
         )
 
         source("renv/activate.R")
@@ -241,7 +258,7 @@ fn r_hook_entry(hook: &InstalledHook) -> Result<Vec<OsString>> {
     validate_r_entry(entry)?;
 
     let mut cmd = Vec::with_capacity(entry.len() + 4);
-    cmd.push(entry[0].clone());
+    cmd.push(rscript_executable().into_os_string());
     cmd.extend(
         [
             "--no-save",
