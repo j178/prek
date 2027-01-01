@@ -83,8 +83,13 @@ impl LanguageBackend for Julia {
         } else {
             let julia_code = indoc::indoc! {r#"
                 using Pkg
-                Pkg.instantiate()
-                if !isempty(ARGS)
+                if isempty(ARGS)
+                    Pkg.instantiate()
+                else
+                    # Pkg.add precompiles the final set of dependencies.
+                    withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
+                        Pkg.instantiate()
+                    end
                     Pkg.REPLMode.pkgstr("add " * join(ARGS, " "))
                 end
             "#};
