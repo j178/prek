@@ -470,7 +470,8 @@ async fn resolve_commit_with(mut cmd: Cmd, rev: &str) -> Result<String, Error> {
     Ok(str::from_utf8(output.stdout.trim_ascii())?.to_owned())
 }
 
-/// Return false if the proposed ancestor is missing locally or is not an ancestor of `commit`.
+/// Return false if the proposed ancestor does not resolve to a local commit
+/// or is not an ancestor of `commit`.
 pub(crate) async fn is_known_ancestor(ancestor: &str, commit: &str) -> Result<bool, Error> {
     let mut cmd = git_cmd()?;
     let output = cmd
@@ -485,9 +486,9 @@ pub(crate) async fn is_known_ancestor(ancestor: &str, commit: &str) -> Result<bo
     if output.status.code() == Some(1) {
         return Ok(false);
     }
-    // A remote tip we haven't fetched is a normal reason to infer the push range.
-    // Only probe for it when merge-base couldn't answer the ancestry question.
-    if !output.status.success() && !rev_exists(ancestor).await? {
+    // An unfetched tip or a tag pointing to a blob can't serve as a diff base.
+    // Only probe the tip when merge-base couldn't answer the ancestry question.
+    if !output.status.success() && !rev_exists(&format!("{ancestor}^{{commit}}")).await? {
         return Ok(false);
     }
 

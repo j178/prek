@@ -247,6 +247,8 @@ fn hook_impl_pre_push_uses_first_ref_with_commits() -> anyhow::Result<()> {
     // Deletions and refs with no new commits must not prevent a later ref from
     // being checked. Of the two remaining refs, only `a` supplies hook input.
     let zero = "0".repeat(base.len());
+    // Moving a tag from a blob to an already-pushed commit has no outgoing commits.
+    let blob = context.git().rev_parse("HEAD:push_info.py")?;
     // The remote tip of `a` hasn't been fetched. Infer the base from origin/master
     // without printing Git's error about the missing commit.
     let unfetched = "f".repeat(base.len());
@@ -254,6 +256,7 @@ fn hook_impl_pre_push_uses_first_ref_with_commits() -> anyhow::Result<()> {
         "malformed\n\
          (delete) {zero} refs/heads/deleted {base}\n\
          refs/heads/known {base} refs/heads/known {zero}\n\
+         refs/tags/moved {base} refs/tags/moved {blob}\n\
          refs/heads/a {a} refs/heads/remote-a {unfetched}\n\
          refs/heads/b {b} refs/heads/b {zero}\n"
     );
