@@ -1786,6 +1786,7 @@ fn check_added_large_files_workspace_mode_respects_project_relative_lfs_paths() 
     // nested project root, not the workspace root.
     // Use `--enforce-all` so this regression isolates git-lfs attribute lookup in workspace
     // mode instead of depending on the separate staged-file path filtering behavior.
+    // The LFS exemption also applies when a configured file is absent from the checkout.
     let context = TestEnv::new()
         .with_config("repos: []\n")
         .with_project_config(
@@ -1795,7 +1796,7 @@ fn check_added_large_files_workspace_mode_respects_project_relative_lfs_paths() 
           - repo: builtin
             hooks:
               - id: check-added-large-files
-                args: ['--maxkb', '1', '--enforce-all']
+                args: ['--maxkb', '1', '--enforce-all', 'missing.dat']
     "},
         )
         .with_file(

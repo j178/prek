@@ -1,17 +1,17 @@
 [build-system]
-requires = ["maturin>=1.16.0,<2.0"]
+requires = ["maturin>=1.17.0,<2.0"]
 build-backend = "maturin"
 
 [project]
 name = "prek"
-version = "0.6.1"
+version = "0.6.2"
 description = "A fast Git hook manager written in Rust, designed as a drop-in alternative to pre-commit, reimagined."
 authors = [{ name = "j178", email = "hi@j178.dev" }]
 requires-python = ">=3.8"
 keywords = ["pre-commit", "git", "hooks"]
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE", "licenses/*"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Environment :: Console",
@@ -31,7 +31,7 @@ Homepage = "https://prek.j178.dev/"
 dev = ["rooster"]
 docs = [
   "mike",
-  "zensical>=0.1.6",
+  "zensical>=0.1.8",
 ]
 
 [tool.uv.sources]

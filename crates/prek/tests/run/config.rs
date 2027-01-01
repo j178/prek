@@ -8,7 +8,7 @@ use predicates::prelude::predicate;
 use prek_consts::env_vars::EnvVars;
 use prek_consts::{PRE_COMMIT_CONFIG_YAML, PRE_COMMIT_CONFIG_YML, PREK_TOML};
 
-use crate::common::{TestEnv, cmd_snapshot};
+use crate::common::{TestEnv, cmd_snapshot, set_mtime};
 
 #[test]
 fn run_does_not_rewrite_unchanged_config_tracking_file() -> Result<()> {
@@ -31,10 +31,7 @@ fn run_does_not_rewrite_unchanged_config_tracking_file() -> Result<()> {
     tracking_file.assert(predicate::path::is_file());
     let original_content = fs_err::read_to_string(tracking_file.path())?;
 
-    fs_err::OpenOptions::new()
-        .write(true)
-        .open(tracking_file.path())?
-        .set_modified(SystemTime::UNIX_EPOCH)?;
+    set_mtime(&tracking_file, SystemTime::UNIX_EPOCH)?;
     let original_modified = fs_err::metadata(tracking_file.path())?.modified()?;
 
     context.run().arg("--all-files").assert().success();

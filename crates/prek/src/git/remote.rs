@@ -1,40 +1,16 @@
-//! Cloning remote repositories and updating their submodules.
+//! Temporary Git worktrees and remote repository cloning.
 
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use anyhow::Result;
 use prek_consts::env_vars::EnvVars;
+use tempfile::TempDir;
 use tracing::{debug, warn};
 
-use super::{Error, GitCommandExt, git_cmd, resolve_commit};
-use crate::process::{self, StatusError};
-
-async fn init_repo(url: &str, path: &Path) -> Result<(), Error> {
-    git_cmd()?
-        // Unset `extensions.objectFormat` if set, just follow what hash the remote uses.
-        .arg("-c")
-        .arg("init.defaultObjectFormat=")
-        .arg("init")
-        .arg("--template=")
-        .arg(path)
-        .sanitize_git_repo_env()
-        .check(true)
-        .output()
-        .await?;
-
-    git_cmd()?
-        .current_dir(path)
-        .arg("remote")
-        .arg("add")
-        .arg("origin")
-        .arg(url)
-        .sanitize_git_repo_env()
-        .check(true)
-        .output()
-        .await?;
-
-    Ok(())
-}
+use super::{Error, git_cmd_at, resolve_commit_with};
+use crate::fs::normalize_path;
+use crate::process::{self, Cmd, StatusError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TerminalPrompt {
@@ -79,166 +55,196 @@ pub(crate) fn is_auth_error(err: &Error) -> bool {
     .any(|needle| error.contains(needle))
 }
 
-/// Import only the cached commit and its tree, leaving the two object stores independent.
-async fn fetch_cached_tip(path: &Path, cached: &Path) -> Result<String, Error> {
-    git_cmd()?
-        .current_dir(path)
-        .args(["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules"])
-        .arg(cached)
-        .arg("HEAD")
-        .sanitize_git_repo_env()
-        .env(EnvVars::GIT_TERMINAL_PROMPT, "0")
-        .output()
-        .await?;
-
-    resolve_commit(path, "FETCH_HEAD").await
+/// A worktree created and owned by prek. Users cannot allowlist its random
+/// path in advance, so only commands on this worktree get a Git ownership exception.
+pub(crate) struct TempRepo {
+    dir: TempDir,
+    safe_directory: OsString,
 }
 
-async fn fetch_shallow(
-    rev: &str,
-    path: &Path,
-    terminal_prompt: TerminalPrompt,
-    cached_repo: Option<&Path>,
-) -> Result<(), Error> {
-    let mut fetch = git_cmd()?;
-    fetch
-        .current_dir(path)
-        .hidden_args(["-c", "protocol.version=2"])
-        .arg("fetch");
+impl TempRepo {
+    pub(crate) fn new_in(parent: &Path) -> Result<Self, Error> {
+        let dir = tempfile::tempdir_in(parent)?;
+        // Git before 2.47 compares the configured path literally, even through symlinks.
+        let mut safe_directory = OsString::from("safe.directory=");
+        safe_directory.push(normalize_path(dunce::canonicalize(dir.path())?));
+        Ok(Self {
+            dir,
+            safe_directory,
+        })
+    }
 
-    if let Some(cached_repo) = cached_repo {
-        match fetch_cached_tip(path, cached_repo).await {
-            // The local fetch already set FETCH_HEAD to the requested commit.
-            Ok(tip) if tip.eq_ignore_ascii_case(rev) => return Ok(()),
-            Ok(tip) => {
-                // The imported commit has no local ref. Advertise it during negotiation.
-                fetch.arg(format!("--negotiation-tip={tip}"));
-            }
-            Err(err) => debug!(?err, "Could not import the cached checkout"),
+    pub(crate) fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub(crate) fn command(&self) -> Result<Cmd, Error> {
+        let mut cmd = git_cmd_at(self.path())?;
+        cmd.hidden_args([OsStr::new("-c"), &self.safe_directory]);
+        Ok(cmd)
+    }
+
+    pub(crate) async fn resolve_commit(&self, rev: &str) -> Result<String, Error> {
+        resolve_commit_with(self.command()?, rev).await
+    }
+
+    pub(crate) async fn init(&self, separate_git_dir: Option<&Path>) -> Result<(), Error> {
+        let mut cmd = self.command()?;
+        // Let the first fetch determine the object format from the remote.
+        cmd.hidden_args(["-c", "init.defaultObjectFormat="]).args([
+            "init",
+            "--quiet",
+            "--template=",
+        ]);
+        if let Some(git_dir) = separate_git_dir {
+            cmd.arg("--separate-git-dir").arg(git_dir);
         }
+        cmd.output().await?;
+        Ok(())
     }
 
-    fetch
-        .arg("--depth=1")
-        // Only resolve the requested rev. For a full SHA, Git can skip ls-refs entirely.
-        .arg("--no-tags")
-        // Avoid inflating and rewriting each object in a small pack.
-        .arg("--keep")
-        .arg("origin")
-        .arg(rev)
-        .sanitize_git_repo_env()
-        .env(EnvVars::LC_ALL, "C")
-        .env(EnvVars::GIT_TERMINAL_PROMPT, terminal_prompt.env_value())
-        .output()
-        .await?;
+    async fn init_remote(parent: &Path, url: &str) -> Result<Self, Error> {
+        let repo = Self::new_in(parent)?;
+        repo.init(None).await?;
+        repo.command()?
+            .args(["remote", "add", "origin"])
+            .arg(url)
+            .output()
+            .await?;
 
-    Ok(())
-}
-
-async fn shallow_clone(
-    rev: &str,
-    path: &Path,
-    terminal_prompt: TerminalPrompt,
-    cached_repo: Option<&Path>,
-) -> Result<(), Error> {
-    fetch_shallow(rev, path, terminal_prompt, cached_repo).await?;
-
-    git_cmd()?
-        .current_dir(path)
-        .arg("checkout")
-        .arg("FETCH_HEAD")
-        .sanitize_git_repo_env()
-        .env(EnvVars::PREK_INTERNAL__SKIP_POST_CHECKOUT, "1")
-        .env(EnvVars::LC_ALL, "C")
-        .env(EnvVars::GIT_TERMINAL_PROMPT, terminal_prompt.env_value())
-        .check(true)
-        .output()
-        .await?;
-
-    update_submodules(path, terminal_prompt, true).await?;
-
-    Ok(())
-}
-
-async fn full_clone(rev: &str, path: &Path, terminal_prompt: TerminalPrompt) -> Result<(), Error> {
-    git_cmd()?
-        .current_dir(path)
-        .arg("fetch")
-        .arg("origin")
-        .arg("--tags")
-        .sanitize_git_repo_env()
-        .env(EnvVars::LC_ALL, "C")
-        .env(EnvVars::GIT_TERMINAL_PROMPT, terminal_prompt.env_value())
-        .check(true)
-        .output()
-        .await?;
-
-    git_cmd()?
-        .current_dir(path)
-        .arg("checkout")
-        .arg(rev)
-        .sanitize_git_repo_env()
-        .env(EnvVars::PREK_INTERNAL__SKIP_POST_CHECKOUT, "1")
-        .env(EnvVars::LC_ALL, "C")
-        .env(EnvVars::GIT_TERMINAL_PROMPT, terminal_prompt.env_value())
-        .check(true)
-        .output()
-        .await?;
-
-    update_submodules(path, terminal_prompt, false).await?;
-
-    Ok(())
-}
-
-pub(crate) async fn update_submodules(
-    path: &Path,
-    terminal_prompt: TerminalPrompt,
-    shallow: bool,
-) -> Result<(), Error> {
-    if !should_update_submodules(path).await? {
-        return Ok(());
+        Ok(repo)
     }
 
-    let mut cmd = git_cmd()?;
-    cmd.current_dir(path)
-        .hidden_args(["-c", "protocol.version=2"]);
-    cmd.arg("submodule")
-        .arg("update")
-        .arg("--init")
-        .arg("--recursive");
-    if shallow {
-        cmd.arg("--depth=1");
-    }
-    cmd.sanitize_git_repo_env()
-        .env(EnvVars::LC_ALL, "C")
-        .env(EnvVars::GIT_TERMINAL_PROMPT, terminal_prompt.env_value())
-        .check(true)
-        .output()
-        .await?;
+    /// Import only the cached commit and its tree, leaving the two object stores independent.
+    async fn fetch_cached_tip(&self, cached: &Path) -> Result<String, Error> {
+        self.command()?
+            .args(["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules"])
+            .arg(cached)
+            .arg("HEAD")
+            .env(EnvVars::GIT_TERMINAL_PROMPT, "0")
+            .output()
+            .await?;
 
-    Ok(())
-}
-
-async fn should_update_submodules(path: &Path) -> Result<bool, Error> {
-    if path.join(".gitmodules").try_exists()? {
-        return Ok(true);
+        self.resolve_commit("FETCH_HEAD").await
     }
 
-    let output = git_cmd()?
-        .current_dir(path)
-        .arg("ls-files")
-        .arg("-z")
-        .arg("-s")
-        .sanitize_git_repo_env()
-        .env(EnvVars::LC_ALL, "C")
-        .check(true)
-        .output()
-        .await?;
+    async fn fetch_shallow(
+        &self,
+        rev: &str,
+        terminal_prompt: TerminalPrompt,
+        cached_repo: Option<&Path>,
+    ) -> Result<(), Error> {
+        let mut fetch = self.command()?;
+        fetch.hidden_args(["-c", "protocol.version=2"]).arg("fetch");
 
-    Ok(output
-        .stdout
-        .split(|&byte| byte == b'\0')
-        .any(|entry| entry.starts_with(b"160000 ")))
+        if let Some(cached_repo) = cached_repo {
+            match self.fetch_cached_tip(cached_repo).await {
+                // The local fetch already set FETCH_HEAD to the requested commit.
+                Ok(tip) if tip.eq_ignore_ascii_case(rev) => return Ok(()),
+                Ok(tip) => {
+                    // The imported commit has no local ref. Advertise it during negotiation.
+                    fetch.arg(format!("--negotiation-tip={tip}"));
+                }
+                Err(err) => debug!(?err, "Could not import the cached checkout"),
+            }
+        }
+
+        fetch
+            .arg("--depth=1")
+            // Only resolve the requested rev. For a full SHA, Git can skip ls-refs entirely.
+            .arg("--no-tags")
+            // Avoid inflating and rewriting each object in a small pack.
+            .arg("--keep")
+            .arg("origin")
+            .arg(rev)
+            .env(EnvVars::LC_ALL, "C")
+            .env(EnvVars::GIT_TERMINAL_PROMPT, terminal_prompt.env_value())
+            .output()
+            .await?;
+
+        Ok(())
+    }
+
+    async fn shallow_clone(
+        &self,
+        rev: &str,
+        terminal_prompt: TerminalPrompt,
+        cached_repo: Option<&Path>,
+    ) -> Result<(), Error> {
+        self.fetch_shallow(rev, terminal_prompt, cached_repo)
+            .await?;
+        self.checkout("FETCH_HEAD", terminal_prompt).await?;
+        self.update_submodules(terminal_prompt, true).await
+    }
+
+    async fn full_clone(&self, rev: &str, terminal_prompt: TerminalPrompt) -> Result<(), Error> {
+        self.command()?
+            .args(["fetch", "origin", "--tags"])
+            .env(EnvVars::LC_ALL, "C")
+            .env(EnvVars::GIT_TERMINAL_PROMPT, terminal_prompt.env_value())
+            .output()
+            .await?;
+
+        self.checkout(rev, terminal_prompt).await?;
+        self.update_submodules(terminal_prompt, false).await
+    }
+
+    async fn checkout(&self, rev: &str, terminal_prompt: TerminalPrompt) -> Result<(), Error> {
+        self.command()?
+            .args(["checkout", rev])
+            .env(EnvVars::PREK_INTERNAL__SKIP_POST_CHECKOUT, "1")
+            .env(EnvVars::LC_ALL, "C")
+            .env(EnvVars::GIT_TERMINAL_PROMPT, terminal_prompt.env_value())
+            .output()
+            .await?;
+
+        Ok(())
+    }
+
+    pub(crate) async fn update_submodules(
+        &self,
+        terminal_prompt: TerminalPrompt,
+        shallow: bool,
+    ) -> Result<(), Error> {
+        if !self.should_update_submodules().await? {
+            return Ok(());
+        }
+
+        let mut cmd = self.command()?;
+        cmd.hidden_args(["-c", "protocol.version=2"]).args([
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+        ]);
+        if shallow {
+            cmd.arg("--depth=1");
+        }
+        cmd.env(EnvVars::LC_ALL, "C")
+            .env(EnvVars::GIT_TERMINAL_PROMPT, terminal_prompt.env_value())
+            .output()
+            .await?;
+
+        Ok(())
+    }
+
+    async fn should_update_submodules(&self) -> Result<bool, Error> {
+        if self.path().join(".gitmodules").try_exists()? {
+            return Ok(true);
+        }
+
+        let output = self
+            .command()?
+            .args(["ls-files", "-z", "-s"])
+            .env(EnvVars::LC_ALL, "C")
+            .output()
+            .await?;
+
+        Ok(output
+            .stdout
+            .split(|&byte| byte == b'\0')
+            .any(|entry| entry.starts_with(b"160000 ")))
+    }
 }
 
 /// Clone a repository, optionally using a previous checkout of the same source.
@@ -248,17 +254,11 @@ pub(crate) async fn clone_repo(
     scratch: &Path,
     terminal_prompt: TerminalPrompt,
     cached_repo: Option<&Path>,
-) -> Result<tempfile::TempDir, Error> {
+) -> Result<TempRepo, Error> {
     debug!(source = url, rev, ?terminal_prompt, cached = ?cached_repo, "Cloning repo");
-    let init = async || {
-        let temp = tempfile::tempdir_in(scratch)?;
-        init_repo(url, temp.path()).await?;
-        Ok::<_, Error>(temp)
-    };
-
-    let temp = init().await?;
-    let Err(err) = shallow_clone(rev, temp.path(), terminal_prompt, cached_repo).await else {
-        return Ok(temp);
+    let repo = TempRepo::init_remote(scratch, url).await?;
+    let Err(err) = repo.shallow_clone(rev, terminal_prompt, cached_repo).await else {
+        return Ok(repo);
     };
     if is_auth_error(&err) {
         warn!(?err, "Failed to shallow clone due to authentication error");
@@ -268,37 +268,35 @@ pub(crate) async fn clone_repo(
     warn!(?err, "Failed to shallow clone, falling back to full clone");
     // An imported shallow commit can cut off the ancestry needed by a rev
     // such as origin/main~2. Fetch the full history into a fresh repository.
-    drop(temp);
-    let temp = init().await?;
-    full_clone(rev, temp.path(), terminal_prompt).await?;
-    Ok(temp)
+    drop(repo);
+    let repo = TempRepo::init_remote(scratch, url).await?;
+    repo.full_clone(rev, terminal_prompt).await?;
+    Ok(repo)
 }
 
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::process::Command;
 
-    use super::{
-        TerminalPrompt, full_clone, init_repo, should_update_submodules, update_submodules,
-    };
+    use super::{TempRepo, TerminalPrompt};
     use crate::git::tests::run_git;
-    use crate::git::{Error, GIT};
+    use crate::git::{Error, resolve_commit};
 
     #[tokio::test]
-    async fn should_update_submodules_when_gitmodules_exists() {
-        let tmp = tempfile::tempdir().unwrap();
-        run_git(tmp.path(), &["init"]);
-        fs_err::write(tmp.path().join(".gitmodules"), "").unwrap();
+    async fn should_update_submodules_when_gitmodules_exists() -> anyhow::Result<()> {
+        let repo = TempRepo::new_in(&std::env::temp_dir())?;
+        repo.init(None).await?;
+        fs_err::write(repo.path().join(".gitmodules"), "")?;
 
-        assert!(should_update_submodules(tmp.path()).await.unwrap());
+        assert!(repo.should_update_submodules().await?);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn full_clone_skips_submodule_update_when_repo_has_no_submodules() {
-        let remote = tempfile::tempdir().unwrap();
+    async fn full_clone_skips_submodule_update_when_repo_has_no_submodules() -> anyhow::Result<()> {
+        let remote = tempfile::tempdir()?;
         run_git(remote.path(), &["init"]);
-        fs_err::write(remote.path().join("file.txt"), "content\n").unwrap();
+        fs_err::write(remote.path().join("file.txt"), "content\n")?;
         run_git(remote.path(), &["add", "."]);
         run_git(
             remote.path(),
@@ -312,31 +310,19 @@ mod tests {
                 "initial commit",
             ],
         );
-        let output = Command::new(GIT.as_ref().unwrap())
-            .current_dir(remote.path())
-            .arg("rev-parse")
-            .arg("HEAD")
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let rev = String::from_utf8_lossy(&output.stdout);
-
-        let clone = tempfile::tempdir().unwrap();
-        init_repo(remote.path().to_str().unwrap(), clone.path())
-            .await
-            .unwrap();
-
-        full_clone(rev.trim(), clone.path(), TerminalPrompt::Disabled)
-            .await
-            .unwrap();
+        let rev = resolve_commit(remote.path(), "HEAD").await?;
+        let repo =
+            TempRepo::init_remote(&std::env::temp_dir(), &remote.path().to_string_lossy()).await?;
+        repo.full_clone(&rev, TerminalPrompt::Disabled).await?;
+        Ok(())
     }
 
     #[tokio::test]
-    async fn update_submodules_runs_when_gitlinks_exist_without_gitmodules() {
-        let tmp = tempfile::tempdir().unwrap();
-        run_git(tmp.path(), &["init"]);
+    async fn update_submodules_runs_when_gitlinks_exist_without_gitmodules() -> anyhow::Result<()> {
+        let repo = TempRepo::new_in(&std::env::temp_dir())?;
+        repo.init(None).await?;
         run_git(
-            tmp.path(),
+            repo.path(),
             &[
                 "update-index",
                 "--add",
@@ -345,9 +331,10 @@ mod tests {
             ],
         );
 
-        assert!(should_update_submodules(tmp.path()).await.unwrap());
+        assert!(repo.should_update_submodules().await?);
 
-        let err = update_submodules(tmp.path(), TerminalPrompt::Disabled, true)
+        let err = repo
+            .update_submodules(TerminalPrompt::Disabled, true)
             .await
             .unwrap_err();
 
@@ -356,7 +343,8 @@ mod tests {
         assert!(message.contains("submodule update --init --recursive"));
         assert!(message.contains("--depth=1"));
 
-        let err = update_submodules(tmp.path(), TerminalPrompt::Disabled, false)
+        let err = repo
+            .update_submodules(TerminalPrompt::Disabled, false)
             .await
             .unwrap_err();
 
@@ -364,5 +352,6 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains("submodule update --init --recursive"));
         assert!(!message.contains("--depth=1"));
+        Ok(())
     }
 }

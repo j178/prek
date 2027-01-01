@@ -3,7 +3,7 @@ FROM --platform=$BUILDPLATFORM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef8
 # Keep the snapshot at least as recent as the Ubuntu base image.
 ARG UBUNTU_SNAPSHOT=20261215T000000Z
 # renovate: datasource=github-tags depName=rust-lang/rustup
-ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_VERSION=1.29.4
 
 ENV HOME="/root"
 WORKDIR $HOME
@@ -36,18 +36,16 @@ RUN rustup toolchain install
 COPY scripts/install-cargo-tools.sh scripts/install-cargo-tools.sh
 RUN scripts/install-cargo-tools.sh cargo-portable cargo-auditable rust-audit-info
 
-ARG TARGETPLATFORM
-RUN case "$TARGETPLATFORM" in \
-  "linux/arm64") echo "aarch64-unknown-linux-musl" > rust_target.txt ;; \
-  "linux/amd64") echo "x86_64-unknown-linux-musl" > rust_target.txt ;; \
-  *) exit 1 ;; \
-  esac && rustup target add "$(cat rust_target.txt)"
-
 # Build
 COPY ./Cargo.toml Cargo.toml
 COPY ./Cargo.lock Cargo.lock
 COPY crates crates
-RUN target="$(cat rust_target.txt)" \
+ARG TARGETPLATFORM
+RUN case "$TARGETPLATFORM" in \
+  "linux/arm64") target="aarch64-unknown-linux-musl" ;; \
+  "linux/amd64") target="x86_64-unknown-linux-musl" ;; \
+  *) exit 1 ;; \
+  esac \
   && cargo portable auditable build --locked --bin prek --release --target "$target" \
   && cp "target/$target/release/prek" /prek \
   && rust-audit-info /prek > /dev/null
@@ -57,5 +55,6 @@ RUN readelf -l -d /prek > headers.txt && ! grep -E 'INTERP|NEEDED' headers.txt
 
 FROM scratch
 COPY --from=build /prek /
+COPY LICENSE THIRD_PARTY_NOTICES /usr/share/licenses/prek/
 WORKDIR /io
 ENTRYPOINT ["/prek"]

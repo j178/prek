@@ -17,7 +17,6 @@ pub(crate) async fn extract_metadata(hook: &mut Hook) -> Result<()> {
     pep723::extract_pep723_metadata(hook).await
 }
 
-pub(crate) use python::Python;
-pub(crate) use python::{python_exec, query_python_info_cached};
+pub(crate) use python::{Python, python_exec, query_python_info};
 pub(crate) use uv::Uv;
 pub(crate) use version::PythonRequest;

@@ -54,8 +54,8 @@ trait LanguageBackend: Sync {
     /// Provisions the environment required by `hook` and returns the prepared hook.
     ///
     /// `install_cwd` is the cloned repository for remote hooks and an empty temporary directory
-    /// for local hooks. Installer arguments that depend on the process working directory should
-    /// resolve from it rather than the user's work tree.
+    /// for local hooks. Resolve project files and relative installer arguments from this
+    /// directory. Local hooks can share an environment across unrelated working trees.
     async fn install(
         &self,
         store: &Store,
@@ -65,7 +65,7 @@ trait LanguageBackend: Sync {
     ) -> Result<InstalledHook>;
 
     /// Checks whether the installed environment described by `info` can be reused.
-    async fn check_health(&self, info: &InstallInfo) -> Result<()>;
+    async fn check_health(&self, store: &Store, info: &InstallInfo) -> Result<()>;
 
     /// Builds the language-specific base environment for hook commands.
     ///
@@ -553,9 +553,10 @@ impl Language {
 
     pub(crate) fn check_health<'a>(
         &'a self,
+        store: &'a Store,
         info: &'a InstallInfo,
     ) -> impl Future<Output = Result<()>> + 'a {
-        self.backend().check_health(info)
+        self.backend().check_health(store, info)
     }
 
     pub(crate) async fn run(

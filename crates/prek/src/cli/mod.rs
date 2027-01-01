@@ -13,18 +13,13 @@ use serde::{Deserialize, Serialize};
 use crate::config::{HideStatus, HookType, Language, Stage};
 use crate::fs::expand_tilde;
 
-mod cache_clean;
-mod cache_config_hash;
-mod cache_gc;
-mod cache_size;
+pub(crate) mod cache;
 mod completion;
 mod exec;
 mod hook_impl;
-mod identify;
 mod init;
 mod install;
 mod list;
-mod list_builtins;
 pub mod reporter;
 pub mod run;
 mod sample_config;
@@ -32,24 +27,15 @@ mod sample_config;
 mod self_update;
 mod try_repo;
 mod update;
+pub(crate) mod util;
 mod validate;
-mod yaml_to_toml;
 
-pub(crate) use cache_clean::cache_clean;
-pub(crate) use cache_config_hash::cache_config_hash;
-pub(crate) use cache_gc::{GcMode, cache_gc};
-pub(crate) use cache_size::cache_size;
-pub(crate) use completion::generate_shell_completion;
 use completion::selector_completer;
 pub(crate) use exec::exec;
 pub(crate) use hook_impl::hook_impl;
-pub(crate) use identify::identify;
 pub(crate) use init::init;
-pub(crate) use install::{
-    HookCommand, HookTarget, init_template_dir, install, prepare_hooks, uninstall,
-};
+pub(crate) use install::{HookCommand, HookTarget, install, prepare_hooks, uninstall};
 pub(crate) use list::list;
-pub(crate) use list_builtins::list_builtins;
 pub(crate) use run::{RunOrigin, run};
 pub(crate) use sample_config::sample_config;
 #[cfg(feature = "self-update")]
@@ -57,7 +43,6 @@ pub(crate) use self_update::self_update;
 pub(crate) use try_repo::try_repo;
 pub(crate) use update::update;
 pub(crate) use validate::{validate_configs, validate_manifest};
-pub(crate) use yaml_to_toml::yaml_to_toml;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum ExitStatus {
@@ -74,14 +59,20 @@ pub(crate) enum ExitStatus {
     External(u8),
 }
 
+impl ExitStatus {
+    fn code(self) -> u8 {
+        match self {
+            Self::Success => 0,
+            Self::Failure => 1,
+            Self::Error => 2,
+            Self::External(code) => code,
+        }
+    }
+}
+
 impl From<ExitStatus> for ExitCode {
     fn from(status: ExitStatus) -> Self {
-        match status {
-            ExitStatus::Success => Self::from(0),
-            ExitStatus::Failure => Self::from(1),
-            ExitStatus::Error => Self::from(2),
-            ExitStatus::External(code) => Self::from(code),
-        }
+        Self::from(status.code())
     }
 }
 
@@ -207,8 +198,7 @@ pub(crate) struct GlobalArgs {
 
     /// Use quiet output.
     ///
-    /// Repeating this option, e.g., `-qq`, will enable a silent mode in which
-    /// prek will write no output to stdout.
+    /// Repeat this option (`-qq`) to suppress normal output on stdout.
     #[arg(global = true, short, long, env = EnvVars::PREK_QUIET.name(), conflicts_with = "verbose", action = ArgAction::Count)]
     pub quiet: u8,
 
@@ -742,10 +732,43 @@ pub(crate) struct RunOptions {
     pub(crate) extra: RunExtraArgs,
 }
 
+#[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
+pub(crate) enum RunOutputFormat {
+    /// Show hook names and right-aligned results.
+    #[default]
+    PreCommit,
+    /// Show the result before each hook name, without padding. Implies `--no-progress`.
+    Concise,
+}
+
 #[derive(Debug, Clone, Default, Args)]
 pub(crate) struct RunArgs {
     #[command(flatten)]
     pub(crate) options: RunOptions,
+
+    /// Set the text format for hook reports.
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = RunOutputFormat::PreCommit,
+        help_heading = "Run options"
+    )]
+    pub(crate) output_format: RunOutputFormat,
+
+    /// Export a JSON report to a file or append it to stdout with `-`.
+    ///
+    /// The report includes all selected hooks regardless of verbosity or
+    /// `--hide-status`. Use `-qq --export-json -` to write only JSON to stdout.
+    /// Relative paths start in the current directory after `--cd`. The file
+    /// is replaced after the run, including when hooks fail.
+    #[arg(
+        long,
+        value_name = "FILE",
+        value_hint = ValueHint::FilePath,
+        value_parser = PathBufValueParser::new().map(expand_tilde),
+        help_heading = "Run options"
+    )]
+    pub(crate) export_json: Option<PathBuf>,
 
     /// The stage during which the hook is fired.
     ///
@@ -1267,7 +1290,7 @@ pub(crate) struct SelfUpdateArgs {
 pub(crate) struct GenerateShellCompletionArgs {
     /// The shell to generate the completion script for.
     #[arg(value_enum)]
-    pub shell: completion::CompletionShell,
+    pub shell: util::CompletionShell,
 }
 
 #[derive(Debug, Args)]

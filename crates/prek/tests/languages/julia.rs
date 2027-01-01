@@ -60,8 +60,8 @@ fn additional_dependencies() {
               - id: julia-deps
                 name: julia-deps
                 language: julia
-                entry: -e 'using JSON; println("JSON module loaded")'
-                additional_dependencies: ["JSON"]
+                entry: -e 'using Example; println("Example module loaded")'
+                additional_dependencies: ["Example"]
                 env:
                   JULIA_DEPOT_PATH: other-depot
                 always_run: true
@@ -70,7 +70,7 @@ fn additional_dependencies() {
     "#})
         .init_git();
 
-    cmd_snapshot!(context, context.run(), @r"
+    cmd_snapshot!(context, context.run(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -78,7 +78,7 @@ fn additional_dependencies() {
     - hook id: julia-deps
     - duration: [TIME]
 
-      JSON module loaded
+      Example module loaded
 
     ----- stderr -----
     ");
@@ -86,19 +86,15 @@ fn additional_dependencies() {
     // An active Julia environment still needs its packages after garbage collection.
     context.command().args(["cache", "gc"]).assert().success();
     let depot = context.home_dir().join("cache/julia");
-    assert!(depot.join("packages/JSON").is_dir());
+    assert!(depot.join("packages/Example").is_dir());
 }
 
 #[test]
 fn additional_dependencies_with_specifiers() {
+    // An unrelated project with broken metadata must not affect a local hook.
     let context = TestEnv::new()
-        .with_file(
-            "Project.toml",
-            indoc::indoc! {r#"
-            [deps]
-            Example = "7876af07-990d-54b4-ab0e-23690620f79a"
-        "#},
-        )
+        .with_file("Project.toml", "[deps]\nExample = \"not a UUID\"")
+        .with_file("Manifest.toml", "invalid manifest")
         .with_config(indoc::indoc! {r#"
         repos:
           - repo: local
@@ -133,7 +129,21 @@ fn additional_dependencies_with_specifiers() {
 
 #[test]
 fn project_toml() {
-    let context = TestEnv::new()
+    let context = TestEnv::new();
+    let config = context
+        .create_hook_repo(
+            "julia-hook",
+            indoc::indoc! {r"
+            - id: julia-project
+              name: julia-project
+              language: julia
+              entry: hook.jl
+        "},
+        )
+        .with_file(
+            "hook.jl",
+            r#"using Example; println("Example module loaded")"#,
+        )
         .with_file(
             "Project.toml",
             indoc::indoc! {r#"
@@ -141,22 +151,8 @@ fn project_toml() {
             Example = "7876af07-990d-54b4-ab0e-23690620f79a"
         "#},
         )
-        .init_git();
-
-    context.write_config(indoc::indoc! {r#"
-        repos:
-          - repo: local
-            hooks:
-              - id: julia-project
-                name: julia-project
-                language: julia
-                entry: -e 'using Example; println("Example module loaded")'
-                always_run: true
-                verbose: true
-                pass_filenames: false
-    "#});
-
-    context.git().add(".");
+        .build_hook_config("julia-project");
+    let context = context.with_config(config).init_git();
 
     cmd_snapshot!(context, context.run(), @r"
     success: true

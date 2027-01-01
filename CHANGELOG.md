@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.6.2
+
+Released on 2026-12-21.
+
+### Highlights
+
+#### Faster JSON validation and formatting
+
+We replaced the separate parsers behind `check-json`, `check-jsonc`,
+`check-json5`, and `pretty-format-json` with a single new parser, `prek-json`.
+The rewrite makes these built-in hooks faster on large files. They also handle
+invalid input more consistently and report errors more precisely. For example,
+`check-json` pinpoints trailing commas, and `pretty-format-json --autofix`
+reports duplicate keys without rewriting the file.
+
+On a 5.7 MB array of JSON objects, `check-json` took **19% less time** and
+`pretty-format-json` took **61% less time** than in 0.6.1. Peak memory use for
+the formatting check fell from **82 MiB to 18 MiB**. These are medians from
+30 CLI runs on an already formatted file. Small files saw little change. ([#3185](https://github.com/j178/prek/pull/3185), [#3186](https://github.com/j178/prek/pull/3186), [#3187](https://github.com/j178/prek/pull/3187), [#3189](https://github.com/j178/prek/pull/3189), [#3200](https://github.com/j178/prek/pull/3200), [#3201](https://github.com/j178/prek/pull/3201))
+
+### Enhancements
+
+- `prek validate-config` now catches unknown hook IDs and invalid hook settings. By default, it skips remote revisions that aren't cached. Use `prek validate-config --full` to fetch missing revisions and check every hook without installing or running it. ([#3144](https://github.com/j178/prek/pull/3144))
+- prek can now better infer which Python version a hook needs, even when the requirement comes from a dependency. ([#2396](https://github.com/j178/prek/pull/2396))
+- Use `types = ["just"]` to match justfiles and `.just` modules. ([#3183](https://github.com/j178/prek/pull/3183))
+
+### Bug fixes
+
+- prek now ignores your project's manifest when installing local Julia, Dart, and Haskell hooks. ([#3190](https://github.com/j178/prek/pull/3190))
+- prek now sets `safe.directory` for Git commands it runs in its own temporary worktrees. ([#3198](https://github.com/j178/prek/pull/3198))
+- On Linux, prek can now download `uv` from PyPI and its mirrors even when the wheel lists its platform tags in a different order. ([#3151](https://github.com/j178/prek/pull/3151))
+- Remote Node.js hooks install correctly with npm versions older than 7.18.0. ([#3179](https://github.com/j178/prek/pull/3179))
+
+### Other changes
+
+- Document when [Rust hooks](https://prek.j178.dev/reference/language-support/#rust) can run the wrong binary in a Cargo workspace. ([#3192](https://github.com/j178/prek/pull/3192))
+- Release archives, PyPI and npm packages, and Docker images now include `THIRD_PARTY_NOTICES` alongside `LICENSE`. ([#3204](https://github.com/j178/prek/pull/3204))
+- Thank you to [Gwyneth Peña-Siguenza](https://github.com/madebygps) for sponsoring prek! ([#3172](https://github.com/j178/prek/pull/3172))
+
+### Contributors
+
+- @nikosavola
+- @j178
+
 ## 0.6.1
 
 Released on 2026-12-07.

@@ -12,7 +12,7 @@ use crate::printer::Printer;
 use crate::store::Store;
 use crate::workspace::Workspace;
 
-pub(crate) fn cache_config_hash(
+pub(crate) fn config_hash(
     store: &Store,
     base: &Path,
     config: Option<PathBuf>,

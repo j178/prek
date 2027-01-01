@@ -10,27 +10,47 @@ inherits = "ci-core"
 default-filter = "binary_id(prek::languages)"
 
 [[profile.ci-language.overrides]]
+# Start long Cabal builds, Julia installs and the serial R tests early so
+# shorter tests can run alongside them.
+filter = "test(haskell::) or test(julia::) or test(/^r::/)"
+priority = 1
+
+[[profile.ci-language.overrides]]
+# Downloading and unpacking the Go toolchain can take over a minute on Windows.
+platform = "cfg(windows)"
+filter = "test(golang::managed_hooks)"
+priority = 1
+
+[[profile.ci-language.overrides]]
 # LuaRocks can hit a race condition when multiple processes are installing the same package.
 filter = "test(lua::)"
-threads-required = "num-test-threads"
+test-group = "lua"
 
 [[profile.ci-language.overrides]]
 # .NET named mutexes share /tmp/.dotnet/shm state between test processes on Unix.
 platform = "cfg(unix)"
 filter = "test(dotnet::)"
-threads-required = "num-test-threads"
+test-group = "dotnet"
 
 [[profile.ci-language.overrides]]
 # Conda package operations can share user-level cache and lock state.
 filter = "test(conda::)"
-threads-required = "num-test-threads"
+test-group = "conda"
 
 [[profile.ci-language.overrides]]
 platform = "cfg(windows)"
 filter = "test(perl::)"
-threads-required = "num-test-threads"
+test-group = "perl"
 
 [[profile.ci-language.overrides]]
 # R package installs can share user-level cache and lock state.
 filter = "test(/^r::/)"
-threads-required = "num-test-threads"
+test-group = "r"
+
+# Serialize tests that share package manager state without blocking other languages.
+[test-groups]
+lua = { max-threads = 1 }
+dotnet = { max-threads = 1 }
+conda = { max-threads = 1 }
+perl = { max-threads = 1 }
+r = { max-threads = 1 }

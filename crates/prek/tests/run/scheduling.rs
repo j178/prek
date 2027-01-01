@@ -1,4 +1,6 @@
-use crate::common::{TestEnv, cmd_snapshot};
+use insta::assert_snapshot;
+
+use crate::common::{TestEnv, cmd_snapshot, run_report_snapshot};
 
 /// Native, fast-path, and annotated external hooks must all reach Git before
 /// any can finish, even with a skipped fail-fast hook between them.
@@ -457,7 +459,7 @@ fn explicitly_skipped_hook_does_not_affect_priority_group_outcome() {
 }
 
 #[test]
-fn priority_group_modified_files_is_group_failure_and_output_is_indented() {
+fn priority_group_modified_files_is_group_failure_and_output_is_indented() -> anyhow::Result<()> {
     // Read-only peers must not suppress the shared diff or the group's failure.
     let context = TestEnv::new().with_file("file.txt", "hello\n").init_git();
 
@@ -528,7 +530,7 @@ fn priority_group_modified_files_is_group_failure_and_output_is_indented() {
     ");
 
     context.write_file("file.txt", "hello\n");
-    cmd_snapshot!(context, context.run().arg("--skip").arg("skipped").arg("--hide-status").arg("passed"), @r#"
+    cmd_snapshot!(context, context.run().args(["--skip", "skipped", "--hide-status", "passed", "--export-json=.git/report.json"]), @r#"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -537,6 +539,20 @@ fn priority_group_modified_files_is_group_failure_and_output_is_indented() {
 
     ----- stderr -----
     "#);
+
+    // The report must preserve individual exit statuses without attributing
+    // the shared diff to one hook, the skipped peer, or a later group.
+    let report = run_report_snapshot(context.read(".git/report.json"), &["modification_scope"])?;
+    assert_snapshot!(report, @r#"
+    run: {"exit_code":1,"stage":"pre-commit","file_selection":"default","dry_run":false,"input_file_count":2,"changes_reverted":false}
+    summary: {"passed":4,"failed":0,"fixed":0,"skipped":1,"dry_run":0,"not_run":0}
+    {"project":".","id":"skipped","status":"skipped"}
+    {"project":".","id":"modify","status":"passed","modification_scope":"group"}
+    {"project":".","id":"loud","status":"passed","modification_scope":"group"}
+    {"project":".","id":"quiet","status":"passed","modification_scope":"group"}
+    {"project":".","id":"later","status":"passed","modification_scope":null}
+    "#);
+    Ok(())
 }
 
 /// Hook-level fail-fast lets every read-only group member run, even with one

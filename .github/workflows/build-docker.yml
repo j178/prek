@@ -17,7 +17,7 @@ env:
   ACTIONS_CACHE_MODE: none
   PREK_BASE_IMG: ghcr.io/${{ github.repository_owner }}/prek
   # renovate: datasource=docker depName=alpine versioning=docker
-  ALPINE_VERSION: "3.24"
+  ALPINE_VERSION: "3.25"
 
 permissions: {}
 
@@ -154,12 +154,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Installing Alpine packages executes target-architecture binaries.
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          platforms: arm64
-          cache-image: false
-
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           cache-binary: false
@@ -185,6 +179,7 @@ jobs:
             && git config --system --add safe.directory /io
 
           COPY --from=prek /prek /usr/local/bin/prek
+          COPY LICENSE THIRD_PARTY_NOTICES /usr/share/licenses/prek/
           WORKDIR /io
           ENTRYPOINT ["/usr/local/bin/prek"]
           EOF

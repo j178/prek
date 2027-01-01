@@ -106,7 +106,7 @@ impl LanguageBackend for Golang {
         })
     }
 
-    async fn check_health(&self, _info: &InstallInfo) -> anyhow::Result<()> {
+    async fn check_health(&self, _store: &Store, _info: &InstallInfo) -> anyhow::Result<()> {
         Ok(())
     }
 

@@ -7,7 +7,7 @@ use serde_json::json;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use crate::common::{TestEnv, cmd_snapshot};
+use crate::common::{TestEnv, cmd_snapshot, set_mtime};
 
 mod common;
 
@@ -818,11 +818,7 @@ fn write_config_tracking_file(
 
 fn write_patch_file(path: &ChildPath, content: &str, modified: SystemTime) -> anyhow::Result<()> {
     path.write_str(content)?;
-    fs_err::OpenOptions::new()
-        .write(true)
-        .open(path.path())?
-        .set_modified(modified)?;
-    Ok(())
+    set_mtime(path, modified)
 }
 
 #[test]

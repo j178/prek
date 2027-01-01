@@ -9,7 +9,7 @@ use crate::printer::Printer;
 use crate::store::Store;
 
 /// Display the total size of the cache.
-pub(crate) fn cache_size(
+pub(crate) fn size(
     store: &Store,
     output_format: CacheSizeOutputFormat,
     printer: Printer,
@@ -41,7 +41,7 @@ pub(crate) fn cache_size(
     clippy::cast_precision_loss,
     clippy::cast_sign_loss
 )]
-pub(crate) fn human_readable_bytes(bytes: u64) -> (f32, &'static str) {
+pub(super) fn human_readable_bytes(bytes: u64) -> (f32, &'static str) {
     const UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
 
     let bytes_f32 = bytes as f32;
@@ -49,7 +49,7 @@ pub(crate) fn human_readable_bytes(bytes: u64) -> (f32, &'static str) {
     (bytes_f32 / 1024_f32.powi(i as i32), UNITS[i])
 }
 
-pub(crate) fn dir_size_bytes(path: &Path) -> u64 {
+pub(super) fn dir_size_bytes(path: &Path) -> u64 {
     if !path.exists() {
         return 0;
     }

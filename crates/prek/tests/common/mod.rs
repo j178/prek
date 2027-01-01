@@ -4,10 +4,13 @@
 )]
 
 use std::ffi::{OsStr, OsString};
+use std::fs::{self, FileTimes};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
+use anyhow::Context;
 use assert_cmd::assert::OutputAssertExt;
 use assert_fs::fixture::{ChildPath, FileWriteBin, PathChild, PathCreateDir};
 use etcetera::BaseStrategy;
@@ -33,6 +36,12 @@ pub fn make_executable(path: impl AsRef<Path>) -> std::io::Result<()> {
 )]
 pub fn make_executable(_path: impl AsRef<Path>) -> std::io::Result<()> {
     Ok(())
+}
+
+pub fn set_mtime(path: impl AsRef<Path>, modified: SystemTime) -> anyhow::Result<()> {
+    let path = path.as_ref();
+    fs::set_times(path, FileTimes::new().set_modified(modified))
+        .with_context(|| format!("Failed to set modification time for `{}`", path.display()))
 }
 
 fn write_test_file(root: &ChildPath, file: &Path, content: &[u8]) {
@@ -191,6 +200,21 @@ impl TestRepo {
     pub fn build(self) -> String {
         self.git().add(".").commit("Initial commit").tag("v1.0.0");
         self.path().to_string_lossy().replace('\\', "/")
+    }
+
+    /// Commit the fixture and configure one verbose hook to run without filenames.
+    pub fn build_hook_config(self, id: &str) -> String {
+        let repo = self.build();
+        indoc::formatdoc! {r"
+            repos:
+              - repo: {repo}
+                rev: v1.0.0
+                hooks:
+                  - id: {id}
+                    always_run: true
+                    verbose: true
+                    pass_filenames: false
+        "}
     }
 }
 
@@ -637,6 +661,30 @@ macro_rules! snapshot {
 
 #[allow(unused_imports)]
 pub(crate) use snapshot;
+
+/// Keep scheduling snapshots to one line per hook. The output tests cover the
+/// full schema, including the build version and per-hook timings.
+pub fn run_report_snapshot(json: impl AsRef<[u8]>, hook_fields: &[&str]) -> anyhow::Result<String> {
+    let mut report: serde_json::Value = serde_json::from_slice(json.as_ref())?;
+    let run = &mut report["run"];
+    run.as_object_mut()
+        .context("missing run")?
+        .shift_remove("duration_secs");
+    let mut lines = vec![
+        format!("run: {run}"),
+        format!("summary: {}", report["summary"]),
+    ];
+    for hook in report["hooks"].as_array_mut().context("missing hooks")? {
+        hook.as_object_mut()
+            .context("invalid hook")?
+            .retain(|key, _| {
+                matches!(key.as_str(), "project" | "id" | "status")
+                    || hook_fields.contains(&key.as_str())
+            });
+        lines.push(hook.to_string());
+    }
+    Ok(lines.join("\n"))
+}
 
 pub fn remove_bin_from_path(bin: &str, path: Option<OsString>) -> anyhow::Result<OsString> {
     let path = path.unwrap_or(EnvVars::PATH.os_str().expect("Path must be set"));

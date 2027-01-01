@@ -16,7 +16,7 @@ use tracing::warn;
 use crate::concurrency::INTERNAL_CONCURRENCY;
 use crate::config::{RemoteRepo, RemoteRepoKey};
 use crate::fs::{LockedFile, expand_tilde};
-use crate::git::{self, TerminalPrompt};
+use crate::git::{self, TempRepo, TerminalPrompt};
 use crate::warn_user;
 use crate::workspace::HookInitReporter;
 
@@ -46,7 +46,7 @@ impl RepoMarker {
 enum FirstClonePass<'a> {
     Ready {
         repo: &'a RemoteRepo,
-        temp: tempfile::TempDir,
+        temp: TempRepo,
         progress: Option<usize>,
     },
     AuthFailed {
@@ -429,7 +429,7 @@ impl StoreWriteGuard<'_> {
         source: &str,
         rev: &str,
         prompt: TerminalPrompt,
-    ) -> Result<tempfile::TempDir, git::Error> {
+    ) -> Result<TempRepo, git::Error> {
         let cached = self.cached_revisions([source]);
         let previous = cached.get(source).map(|entry| entry.path.as_path());
         git::clone_repo(source, rev, &self.scratch_path(), prompt, previous).await
@@ -439,7 +439,7 @@ impl StoreWriteGuard<'_> {
         &self,
         source: &str,
         rev: &str,
-        temp: tempfile::TempDir,
+        temp: TempRepo,
     ) -> Result<PathBuf, Error> {
         if let Some(path) = self.cached_repo(source, rev)? {
             return Ok(path);
@@ -455,7 +455,7 @@ impl StoreWriteGuard<'_> {
         if target.try_exists()? {
             fs_err::tokio::remove_dir_all(&target).await?;
         }
-        crate::fs::rename_with_retry(temp, &target).await?;
+        crate::fs::rename_with_retry(temp.path(), &target).await?;
 
         Ok(target)
     }
@@ -589,7 +589,7 @@ impl StoreWriteGuard<'_> {
         rev: &str,
         display: &str,
         error: git::Error,
-    ) -> Result<tempfile::TempDir, Error> {
+    ) -> Result<TempRepo, Error> {
         let clone_error = |error| Error::CloneRepo {
             repo: display.to_owned(),
             error,

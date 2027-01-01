@@ -2,10 +2,11 @@ mod common;
 
 use anyhow::Result;
 use indoc::indoc;
+use insta::assert_snapshot;
 use prek_consts::PRE_COMMIT_CONFIG_YAML;
 use prek_consts::env_vars::EnvVars;
 
-use crate::common::{TestEnv, cmd_snapshot};
+use crate::common::{TestEnv, cmd_snapshot, run_report_snapshot};
 
 #[test]
 fn basic_discovery() {
@@ -250,7 +251,7 @@ fn same_depth_project_concurrency_has_stable_output() {
 }
 
 #[test]
-fn fail_fast_stops_after_current_project_level() {
+fn fail_fast_stops_after_current_project_level() -> Result<()> {
     let root_config = indoc::indoc! {r#"
     repos:
       - repo: local
@@ -291,7 +292,7 @@ fn fail_fast_stops_after_current_project_level() {
         .init_git();
 
     let mut run = context.run();
-    run.arg("--all-files")
+    run.args(["--all-files", "--export-json=.git/report.json"])
         .env(EnvVars::PREK_CONCURRENT_HOOKS, "2");
     cmd_snapshot!(context, run, @r#"
     success: false
@@ -306,6 +307,18 @@ fn fail_fast_stops_after_current_project_level() {
 
     ----- stderr -----
     "#);
+
+    // A failure in one project leaves its sibling's output intact. Only the
+    // parent project was prevented from starting.
+    let report = run_report_snapshot(context.read(".git/report.json"), &["output", "reason"])?;
+    assert_snapshot!(report, @r#"
+    run: {"exit_code":1,"stage":"pre-commit","file_selection":"all","dry_run":false,"input_file_count":3,"changes_reverted":false}
+    summary: {"passed":1,"failed":1,"fixed":0,"skipped":0,"dry_run":0,"not_run":1}
+    {"project":"a","id":"failing-hook","status":"failed","output":""}
+    {"project":"b","id":"passing-hook","status":"passed","output":"sibling ran\n"}
+    {"project":".","id":"root-hook","status":"not-run","reason":"fail-fast"}
+    "#);
+    Ok(())
 }
 
 #[test]

@@ -234,7 +234,7 @@ fn hook_impl_pre_push_uses_first_ref_with_commits() -> anyhow::Result<()> {
         .git()
         .run(["update-ref", "refs/remotes/origin/master", &base]);
 
-    // The hook must include files from both commits on the new branch.
+    // The hook must include files from both outgoing commits.
     context.write_file("early.txt", "early");
     context.git().add(".").commit("Add early file");
     context.write_file("a.txt", "a");
@@ -247,11 +247,14 @@ fn hook_impl_pre_push_uses_first_ref_with_commits() -> anyhow::Result<()> {
     // Deletions and refs with no new commits must not prevent a later ref from
     // being checked. Of the two remaining refs, only `a` supplies hook input.
     let zero = "0".repeat(base.len());
+    // The remote tip of `a` hasn't been fetched. Infer the base from origin/master
+    // without printing Git's error about the missing commit.
+    let unfetched = "f".repeat(base.len());
     let stdin = format!(
         "malformed\n\
          (delete) {zero} refs/heads/deleted {base}\n\
          refs/heads/known {base} refs/heads/known {zero}\n\
-         refs/heads/a {a} refs/heads/remote-a {zero}\n\
+         refs/heads/a {a} refs/heads/remote-a {unfetched}\n\
          refs/heads/b {b} refs/heads/b {zero}\n"
     );
     cmd_snapshot!(context, context.command()

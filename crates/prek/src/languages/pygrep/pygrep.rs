@@ -14,7 +14,7 @@ use crate::concurrency::INTERNAL_CONCURRENCY;
 use crate::hook::{Hook, InstallInfo, InstalledHook};
 use crate::hooks::HookOutput;
 use crate::languages::LanguageBackend;
-use crate::languages::python::{Uv, python_exec, query_python_info_cached};
+use crate::languages::python::{Uv, python_exec, query_python_info};
 use crate::process::Cmd;
 use crate::store::{CacheBucket, Store, ToolBucket};
 
@@ -174,11 +174,8 @@ impl LanguageBackend for Pygrep {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
-        query_python_info_cached(&info.toolchain)
-            .await
-            .context("Failed to query Python info")?;
-
+    async fn check_health(&self, store: &Store, info: &InstallInfo) -> Result<()> {
+        query_python_info(store, &info.toolchain).await?;
         Ok(())
     }
 

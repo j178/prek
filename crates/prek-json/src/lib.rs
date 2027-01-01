@@ -221,7 +221,25 @@ impl<'a, S: Syntax> Parser<'a, S> {
 
     #[cold]
     fn error(&self, kind: ErrorKind, offset: usize) -> Error {
-        let prefix = &self.input[..offset];
+        let (line, line_start) = Self::line_number_and_start(&self.input[..offset]);
+        Error {
+            kind,
+            offset,
+            line,
+            column: offset - line_start + usize::from(offset < self.input.len()),
+        }
+    }
+
+    fn line_number_and_start(prefix: &str) -> (usize, usize) {
+        // Count LF in bulk unless we need to handle CRLF, bare CR, or
+        // JSON5's Unicode line separators.
+        let bytes = prefix.as_bytes();
+        if (!S::JSON5 || prefix.is_ascii()) && memchr::memchr(b'\r', bytes).is_none() {
+            let line = memchr::memchr_iter(b'\n', bytes).count() + 1;
+            let start = memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1);
+            return (line, start);
+        }
+
         let mut line = 1;
         let mut line_start = 0;
         for (i, ch) in prefix.char_indices() {
@@ -233,12 +251,7 @@ impl<'a, S: Syntax> Parser<'a, S> {
             }
             line_start = i + ch.len_utf8();
         }
-        Error {
-            kind,
-            offset,
-            line,
-            column: offset - line_start + usize::from(offset < self.input.len()),
-        }
+        (line, line_start)
     }
 
     fn peek(&self) -> Option<u8> {
@@ -347,12 +360,13 @@ impl<'a, S: Syntax> Parser<'a, S> {
         Ok(None)
     }
 
+    #[inline]
     fn next_member(&mut self, close: u8) -> Result<bool, Error> {
-        if self.eat(close) {
-            return Ok(false);
-        }
         let comma = self.pos;
         if !self.eat(b',') {
+            if self.eat(close) {
+                return Ok(false);
+            }
             return Err(self.error(ErrorKind::ExpectedSeparator(close.into()), self.pos));
         }
         self.whitespace()?;
@@ -372,7 +386,17 @@ impl<'a, S: Syntax> Parser<'a, S> {
         visitor: &mut V,
     ) -> Result<(), Error> {
         let start = self.pos;
-        let key = if self.peek().is_some_and(S::is_quote) {
+        // A borrowed JSON5 key can contain a literal double quote, so it
+        // cannot safely be matched as the contents of a double-quoted key.
+        let reused = if S::JSON5 {
+            None
+        } else {
+            self.keys.reuse(keys, &self.input.as_bytes()[start..])
+        };
+        let key = if let Some(name) = reused {
+            self.pos += name.len() + 2;
+            Cow::Borrowed(name)
+        } else if self.peek().is_some_and(S::is_quote) {
             self.string(self.duplicates == DuplicateKeys::Reject)?
         } else if S::JSON5 {
             self.identifier()?
@@ -383,15 +407,18 @@ impl<'a, S: Syntax> Parser<'a, S> {
         if visitor.active() {
             visitor.key(layout, &key);
         }
-        if self.duplicates == DuplicateKeys::Reject
+        if reused.is_none()
+            && self.duplicates == DuplicateKeys::Reject
             && let Some(duplicate) = self.keys.insert(keys, key)
         {
             return Err(self.error(ErrorKind::DuplicateKey(duplicate.into_owned()), start));
         }
 
-        self.whitespace()?;
         if !self.eat(b':') {
-            return Err(self.error(ErrorKind::ExpectedColon, self.pos));
+            self.whitespace()?;
+            if !self.eat(b':') {
+                return Err(self.error(ErrorKind::ExpectedColon, self.pos));
+            }
         }
         self.whitespace()
     }

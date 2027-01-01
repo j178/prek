@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,7 +13,7 @@ use tracing::{debug, trace};
 
 use crate::cli::update::{RevisionSelection, SkippedDowngrade, TagTimestamp};
 use crate::fs::LockedFile;
-use crate::git::{GitCommandExt, GitOid};
+use crate::git::{GitOid, TempRepo};
 use crate::process::Cmd;
 use crate::store::{REPO_MARKER, Store};
 use crate::{config, git};
@@ -23,28 +22,27 @@ use crate::{config, git};
 /// refs survive until cache GC. A source lock keeps those refs stable throughout
 /// selection and manifest validation, even when two update processes overlap.
 pub(super) struct UpdateRepository<'a> {
-    worktree: PathBuf,
-    scratch: &'a Path,
+    worktree: TempRepo,
+    scratch: tempfile::TempDir,
     source: &'a str,
 }
 
 impl<'a> UpdateRepository<'a> {
-    pub(super) fn new(scratch: &'a Path, source: &'a str) -> Self {
-        Self {
-            worktree: scratch.join("worktree"),
+    pub(super) fn new(source: &'a str) -> Result<Self> {
+        let scratch = tempfile::tempdir()?;
+        Ok(Self {
+            worktree: TempRepo::new_in(scratch.path())?,
             scratch,
             source,
-        }
+        })
     }
 
     fn command(&self) -> Result<Cmd> {
-        let mut cmd = git::git_cmd()?;
+        let mut cmd = self.worktree.command()?;
         // Manifest checkout can also fetch missing blobs. Supply the URL to
         // every command so credentials stay out of the cached Git config.
         cmd.hidden_args(["-c", &format!("remote.origin.url={}", self.source)])
-            .current_dir(&self.worktree)
-            .sanitize_git_repo_env()
-            .env(EnvVars::GIT_INDEX_FILE, self.scratch.join("index"));
+            .env(EnvVars::GIT_INDEX_FILE, self.scratch.path().join("index"));
         Ok(cmd)
     }
 
@@ -69,14 +67,7 @@ impl<'a> UpdateRepository<'a> {
         let cold = !git_dir.try_exists()?;
         fs_err::write(&incomplete, [])?;
 
-        git::git_cmd()?
-            .hidden_args(["-c", "init.defaultObjectFormat="])
-            .args(["init", "--quiet", "--template=", "--separate-git-dir"])
-            .arg(&git_dir)
-            .arg(&self.worktree)
-            .sanitize_git_repo_env()
-            .output()
-            .await?;
+        self.worktree.init(Some(&git_dir)).await?;
 
         self.command()?
             .args([
@@ -118,10 +109,8 @@ impl<'a> UpdateRepository<'a> {
         }
 
         // Hook installation may have modified the working copy. Read the committed bytes.
-        let manifest = tempfile::NamedTempFile::new_in(self.scratch)?;
-        git::git_cmd()?
-            .current_dir(checkout)
-            .sanitize_git_repo_env()
+        let manifest = tempfile::NamedTempFile::new_in(self.scratch.path())?;
+        git::git_cmd_at(&checkout)?
             .args(["--no-lazy-fetch", "cat-file", "blob"])
             .arg(format!("HEAD:{PRE_COMMIT_HOOKS_YAML}"))
             .stdout(manifest.reopen()?)
@@ -463,7 +452,7 @@ pub(super) async fn checkout_and_validate_manifest(
         .status()
         .await?;
 
-    let manifest = config::read_manifest(&repo.worktree.join(PRE_COMMIT_HOOKS_YAML))?;
+    let manifest = config::read_manifest(&repo.worktree.path().join(PRE_COMMIT_HOOKS_YAML))?;
     let new_hook_ids = manifest
         .hooks
         .into_iter()
@@ -493,75 +482,35 @@ mod tests {
         select_best_tag, select_update_revision,
     };
     use crate::cli::update::{RevisionSelection, SkippedDowngrade};
-    use crate::git;
-    use crate::git::GitCommandExt;
     use crate::process::Cmd;
-    use std::path::Path;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    async fn setup_test_repo() -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        let repo = &tmp.path().join("worktree");
-
-        git::git_cmd()
-            .unwrap()
-            .arg("init")
-            .arg(repo)
-            .sanitize_git_repo_env()
-            .output()
-            .await
-            .unwrap();
-
-        git::git_cmd()
-            .unwrap()
+    async fn setup_test_repo() -> UpdateRepository<'static> {
+        let repo = UpdateRepository::new(".").unwrap();
+        repo.worktree.init(None).await.unwrap();
+        git_cmd(&repo)
             .args(["config", "user.email", "test@test.com"])
-            .current_dir(repo)
-            .sanitize_git_repo_env()
             .output()
             .await
             .unwrap();
-
-        git::git_cmd()
-            .unwrap()
+        git_cmd(&repo)
             .args(["config", "user.name", "Test"])
-            .current_dir(repo)
-            .sanitize_git_repo_env()
             .output()
             .await
             .unwrap();
 
-        git::git_cmd()
-            .unwrap()
-            .args([
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--allow-empty",
-                "-m",
-                "initial",
-            ])
-            .current_dir(repo)
-            .sanitize_git_repo_env()
-            .output()
-            .await
-            .unwrap();
-
-        git::git_cmd()
-            .unwrap()
+        create_commit(&repo, "initial").await;
+        git_cmd(&repo)
             .args(["branch", "-M", "trunk"])
-            .current_dir(repo)
-            .sanitize_git_repo_env()
             .output()
             .await
             .unwrap();
-
-        tmp
+        repo
     }
 
-    fn git_cmd(dir: impl AsRef<Path>) -> Cmd {
-        let mut cmd = git::git_cmd().unwrap();
-        cmd.current_dir(dir)
-            .args(["-c", "commit.gpgsign=false"])
+    fn git_cmd(repo: &UpdateRepository<'_>) -> Cmd {
+        let mut cmd = repo.worktree.command().unwrap();
+        cmd.args(["-c", "commit.gpgsign=false"])
             .args(["-c", "tag.gpgsign=false"]);
         cmd
     }
@@ -583,16 +532,15 @@ mod tests {
         assert_eq!(select_best_tag(&tags, "v1.0.0", false), Some("v1.1.0"));
     }
 
-    async fn create_commit(repo: &Path, message: &str) {
+    async fn create_commit(repo: &UpdateRepository<'_>, message: &str) {
         git_cmd(repo)
             .args(["commit", "--allow-empty", "-m", message])
-            .sanitize_git_repo_env()
             .output()
             .await
             .unwrap();
     }
 
-    async fn create_backdated_commit(repo: &Path, message: &str, days_ago: u64) {
+    async fn create_backdated_commit(repo: &UpdateRepository<'_>, message: &str, days_ago: u64) {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -605,23 +553,16 @@ mod tests {
             .args(["commit", "--allow-empty", "-m", message])
             .env("GIT_AUTHOR_DATE", &date_str)
             .env("GIT_COMMITTER_DATE", &date_str)
-            .sanitize_git_repo_env()
             .output()
             .await
             .unwrap();
     }
 
-    async fn create_lightweight_tag(repo: &Path, tag: &str) {
-        git_cmd(repo)
-            .arg("tag")
-            .arg(tag)
-            .sanitize_git_repo_env()
-            .output()
-            .await
-            .unwrap();
+    async fn create_lightweight_tag(repo: &UpdateRepository<'_>, tag: &str) {
+        git_cmd(repo).arg("tag").arg(tag).output().await.unwrap();
     }
 
-    async fn create_annotated_tag(repo: &Path, tag: &str, days_ago: u64) {
+    async fn create_annotated_tag(repo: &UpdateRepository<'_>, tag: &str, days_ago: u64) {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -637,7 +578,6 @@ mod tests {
             .arg(tag)
             .env("GIT_AUTHOR_DATE", &date_str)
             .env("GIT_COMMITTER_DATE", &date_str)
-            .sanitize_git_repo_env()
             .output()
             .await
             .unwrap();
@@ -645,8 +585,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_tag_metadata() {
-        let tmp = setup_test_repo().await;
-        let repo = &tmp.path().join("worktree");
+        let repo = &setup_test_repo().await;
 
         create_backdated_commit(repo, "old", 5).await;
         create_lightweight_tag(repo, "v0.1.0").await;
@@ -655,9 +594,7 @@ mod tests {
         create_lightweight_tag(repo, "v0.2.0").await;
         create_annotated_tag(repo, "alias-v0.2.0", 0).await;
 
-        let timestamps = list_tag_metadata(&UpdateRepository::new(tmp.path(), "."))
-            .await
-            .unwrap();
+        let timestamps = list_tag_metadata(repo).await.unwrap();
         assert_eq!(timestamps.len(), 3);
         assert_eq!(timestamps[0].tag, "alias-v0.2.0");
         assert_eq!(timestamps[1].tag, "v0.2.0");
@@ -667,61 +604,43 @@ mod tests {
 
     #[tokio::test]
     async fn test_resolve_bleeding_edge_prefers_exact_tag() {
-        let tmp = setup_test_repo().await;
-        let repo = &tmp.path().join("worktree");
+        let repo = &setup_test_repo().await;
 
         create_commit(repo, "tagged").await;
         create_lightweight_tag(repo, "v1.2.3").await;
 
         git_cmd(repo)
             .args(["fetch", ".", "HEAD"])
-            .sanitize_git_repo_env()
             .output()
             .await
             .unwrap();
 
-        let rev = resolve_bleeding_edge(&UpdateRepository::new(tmp.path(), "."))
-            .await
-            .unwrap();
+        let rev = resolve_bleeding_edge(repo).await.unwrap();
         assert_eq!(rev, Some("v1.2.3".to_string()));
     }
 
     #[tokio::test]
     async fn test_resolve_bleeding_edge_falls_back_to_rev_parse() {
-        let tmp = setup_test_repo().await;
-        let repo = &tmp.path().join("worktree");
+        let repo = &setup_test_repo().await;
 
         create_commit(repo, "untagged").await;
 
         git_cmd(repo)
             .args(["fetch", ".", "HEAD"])
-            .sanitize_git_repo_env()
             .output()
             .await
             .unwrap();
 
-        let rev = resolve_bleeding_edge(&UpdateRepository::new(tmp.path(), "."))
-            .await
-            .unwrap();
+        let rev = resolve_bleeding_edge(repo).await.unwrap();
 
-        let head = git::git_cmd()
-            .unwrap()
-            .args(["rev-parse", "HEAD"])
-            .current_dir(repo)
-            .sanitize_git_repo_env()
-            .output()
-            .await
-            .unwrap()
-            .stdout;
-        let head = String::from_utf8_lossy(&head).trim().to_string();
+        let head = repo.worktree.resolve_commit("HEAD").await.unwrap();
 
         assert_eq!(rev, Some(head));
     }
 
     #[tokio::test]
     async fn test_select_update_revision_uses_cooldown_bucket() {
-        let tmp = setup_test_repo().await;
-        let repo = &tmp.path().join("worktree");
+        let repo = &setup_test_repo().await;
 
         create_backdated_commit(repo, "current", 10).await;
         create_lightweight_tag(repo, "v1.0.0").await;
@@ -733,7 +652,6 @@ mod tests {
         create_backdated_commit(repo, "latest", 1).await;
         create_lightweight_tag(repo, "v2.0.0").await;
 
-        let repo = &UpdateRepository::new(tmp.path(), ".");
         let tag_timestamps = list_tag_metadata(repo).await.unwrap();
         let rev =
             select_update_revision(repo, "v1.0.0", false, 3, &tag_timestamps, &tag_timestamps)
@@ -745,8 +663,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_select_update_revision_skips_cooldown_downgrade() {
-        let tmp = setup_test_repo().await;
-        let repo = &tmp.path().join("worktree");
+        let repo = &setup_test_repo().await;
 
         create_backdated_commit(repo, "candidate", 5).await;
         create_lightweight_tag(repo, "v2.0.0-rc1").await;
@@ -754,7 +671,6 @@ mod tests {
         create_backdated_commit(repo, "current", 1).await;
         create_lightweight_tag(repo, "v2.0.0").await;
 
-        let repo = &UpdateRepository::new(tmp.path(), ".");
         let tag_timestamps = list_tag_metadata(repo).await.unwrap();
         let rev =
             select_update_revision(repo, "v2.0.0", false, 3, &tag_timestamps, &tag_timestamps)
@@ -773,8 +689,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_select_update_revision_returns_none_when_all_tags_too_new() {
-        let tmp = setup_test_repo().await;
-        let repo = &tmp.path().join("worktree");
+        let repo = &setup_test_repo().await;
 
         create_backdated_commit(repo, "recent-1", 2).await;
         create_lightweight_tag(repo, "v1.0.0").await;
@@ -782,7 +697,6 @@ mod tests {
         create_backdated_commit(repo, "recent-2", 1).await;
         create_lightweight_tag(repo, "v1.1.0").await;
 
-        let repo = &UpdateRepository::new(tmp.path(), ".");
         let tag_timestamps = list_tag_metadata(repo).await.unwrap();
         let rev =
             select_update_revision(repo, "v1.1.0", false, 5, &tag_timestamps, &tag_timestamps)
@@ -794,8 +708,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_select_update_revision_skips_older_eligible_bucket() {
-        let tmp = setup_test_repo().await;
-        let repo = &tmp.path().join("worktree");
+        let repo = &setup_test_repo().await;
 
         create_backdated_commit(repo, "oldest", 10).await;
         create_lightweight_tag(repo, "v1.0.0").await;
@@ -806,7 +719,6 @@ mod tests {
         create_backdated_commit(repo, "newest", 1).await;
         create_lightweight_tag(repo, "v1.2.0").await;
 
-        let repo = &UpdateRepository::new(tmp.path(), ".");
         let tag_timestamps = list_tag_metadata(repo).await.unwrap();
         let rev =
             select_update_revision(repo, "v1.2.0", false, 5, &tag_timestamps, &tag_timestamps)
@@ -825,14 +737,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_select_update_revision_prefers_version_like_tags() {
-        let tmp = setup_test_repo().await;
-        let repo = &tmp.path().join("worktree");
+        let repo = &setup_test_repo().await;
 
         create_backdated_commit(repo, "eligible", 2).await;
         create_lightweight_tag(repo, "moving-tag").await;
         create_lightweight_tag(repo, "v1.0.0").await;
 
-        let repo = &UpdateRepository::new(tmp.path(), ".");
         let tag_timestamps = list_tag_metadata(repo).await.unwrap();
         let rev = select_update_revision(
             repo,
@@ -850,15 +760,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_select_update_revision_picks_closest_version_string() {
-        let tmp = setup_test_repo().await;
-        let repo = &tmp.path().join("worktree");
+        let repo = &setup_test_repo().await;
 
         create_backdated_commit(repo, "eligible", 3).await;
         create_lightweight_tag(repo, "v1.2.0").await;
         create_lightweight_tag(repo, "foo-1.2.0").await;
         create_lightweight_tag(repo, "v2.0.0").await;
 
-        let repo = &UpdateRepository::new(tmp.path(), ".");
         let tag_timestamps = list_tag_metadata(repo).await.unwrap();
         let rev =
             select_update_revision(repo, "v1.2.3", false, 1, &tag_timestamps, &tag_timestamps)
@@ -870,8 +778,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_tag_metadata_stable_order_for_equal_timestamps() {
-        let tmp = setup_test_repo().await;
-        let repo = &tmp.path().join("worktree");
+        let repo = &setup_test_repo().await;
 
         create_backdated_commit(repo, "release", 5).await;
         create_lightweight_tag(repo, "v1.0.0").await;
@@ -879,9 +786,7 @@ mod tests {
         create_lightweight_tag(repo, "v1.0.5").await;
         create_lightweight_tag(repo, "v1.0.2").await;
 
-        let timestamps = list_tag_metadata(&UpdateRepository::new(tmp.path(), "."))
-            .await
-            .unwrap();
+        let timestamps = list_tag_metadata(repo).await.unwrap();
 
         let tags: Vec<&str> = timestamps.iter().map(|tag| tag.tag.as_str()).collect();
         assert_eq!(tags, vec!["v1.0.5", "v1.0.3", "v1.0.2", "v1.0.0"]);
@@ -889,17 +794,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_tag_metadata_deterministic_order_for_equal_timestamp_non_semver() {
-        let tmp = setup_test_repo().await;
-        let repo = &tmp.path().join("worktree");
+        let repo = &setup_test_repo().await;
 
         create_backdated_commit(repo, "release", 5).await;
         create_lightweight_tag(repo, "beta").await;
         create_lightweight_tag(repo, "alpha").await;
         create_lightweight_tag(repo, "gamma").await;
 
-        let timestamps = list_tag_metadata(&UpdateRepository::new(tmp.path(), "."))
-            .await
-            .unwrap();
+        let timestamps = list_tag_metadata(repo).await.unwrap();
         let tags: Vec<&str> = timestamps.iter().map(|tag| tag.tag.as_str()).collect();
         assert_eq!(tags, vec!["alpha", "beta", "gamma"]);
     }

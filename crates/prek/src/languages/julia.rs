@@ -51,13 +51,10 @@ impl LanguageBackend for Julia {
 
         debug!(%hook, target = %info.env_path.display(), "Installing Julia environment");
 
-        fs_err::tokio::create_dir_all(&info.env_path).await?;
-        let search_path = hook.repo_path().unwrap_or_else(|| hook.work_dir());
-
         let find_src = |names: &[&str]| {
             names
                 .iter()
-                .map(|n| search_path.join(n))
+                .map(|n| install_cwd.join(n))
                 .find(|p| p.exists())
         };
 
@@ -113,7 +110,7 @@ impl LanguageBackend for Julia {
         })
     }
 
-    async fn check_health(&self, _info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, _info: &InstallInfo) -> Result<()> {
         Cmd::new("julia")
             .arg("--version")
             .check(true)

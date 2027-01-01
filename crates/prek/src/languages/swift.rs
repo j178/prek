@@ -138,11 +138,10 @@ impl LanguageBackend for Swift {
                     .output()
                     .await
                     .context("Failed to get Swift bin path")?;
-                let bin_path = String::from_utf8_lossy(&bin_path_output.stdout)
-                    .trim()
-                    .to_string();
+                let bin_path = String::from_utf8_lossy_owned(bin_path_output.stdout);
+                let bin_path = bin_path.trim();
                 debug!(%hook, %bin_path, "Swift bin path");
-                info.with_extra(BIN_PATH_KEY, &bin_path);
+                info.with_extra(BIN_PATH_KEY, bin_path);
             } else {
                 debug!(%hook, "No Package.swift found, skipping build");
             }
@@ -161,7 +160,7 @@ impl LanguageBackend for Swift {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, info: &InstallInfo) -> Result<()> {
         // Verify swift still exists at the stored path
         if !info.toolchain.exists() {
             anyhow::bail!(

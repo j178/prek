@@ -17,6 +17,48 @@ fn with_remote_fetch_error_filters(context: TestEnv) -> TestEnv {
     ])
 }
 
+/// Cloning and updating can use temporary worktrees, but trying the source
+/// directory directly must still respect the user's ownership checks.
+#[test]
+fn trust_only_temporary_worktrees() -> Result<()> {
+    let context = TestEnv::new();
+    let hooks = context.create_hook_repo(
+        "hooks",
+        "- {id: check, name: Check, entry: git rev-parse --show-toplevel, language: system}",
+    );
+    let source = hooks.path().to_path_buf();
+    let context = context
+        .with_config(hooks.build_hook_config("check"))
+        .init_git();
+    let project = context.git().rev_parse("--show-toplevel")?;
+    let env = [
+        ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1"),
+        ("GIT_CONFIG_COUNT", "2"),
+        ("GIT_CONFIG_KEY_0", "safe.directory"),
+        ("GIT_CONFIG_VALUE_0", ""),
+        ("GIT_CONFIG_KEY_1", "safe.directory"),
+        ("GIT_CONFIG_VALUE_1", project.as_str()),
+    ];
+
+    // Older Git versions ignore either the simulated ownership or the command-scoped exception.
+    let mut probe = context.git().command();
+    probe.envs(env).args(["rev-parse", "--git-dir"]);
+    if !probe.output()?.status.success() || probe.current_dir(&source).output()?.status.success() {
+        return Ok(());
+    }
+
+    context.run().envs(env).assert().success();
+    context.update().envs(env).assert().success();
+    context
+        .try_repo()
+        .arg(source)
+        .args(["--rev", "HEAD"])
+        .envs(env)
+        .assert()
+        .code(2);
+    Ok(())
+}
+
 /// Use same repo multiple times, with same or different revisions.
 #[test]
 fn same_repo() {

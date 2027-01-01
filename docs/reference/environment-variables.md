@@ -16,8 +16,9 @@ Control colored output: auto (default), always, or never.
 
 ### `PREK_QUIET`
 
-Control quiet output mode.
-Set to `1` for quiet mode (equivalent to `-q`, only shows failed hooks), or `2` for silent mode (equivalent to `-qq`, no output to stdout).
+Set to `1` (`-q`) to show only failed hooks or `2` (`-qq`) to suppress normal
+output on stdout. With `PREK_QUIET=2`, `prek run --export-json -` still writes
+the JSON report to stdout.
 
 ### `PREK_SKIP`
 

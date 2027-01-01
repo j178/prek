@@ -96,7 +96,7 @@ impl LanguageBackend for Lua {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, info: &InstallInfo) -> Result<()> {
         let current_lua_info = query_lua_info()
             .await
             .context("Failed to query current Lua info")?;

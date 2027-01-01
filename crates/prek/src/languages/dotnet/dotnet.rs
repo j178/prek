@@ -79,7 +79,7 @@ impl LanguageBackend for Dotnet {
         })
     }
 
-    async fn check_health(&self, info: &InstallInfo) -> Result<()> {
+    async fn check_health(&self, _store: &Store, info: &InstallInfo) -> Result<()> {
         let current_version = DotnetResult::from_executable(info.toolchain.clone())
             .await
             .context("Failed to query current dotnet info")?;

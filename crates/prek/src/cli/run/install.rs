@@ -196,11 +196,11 @@ impl CachedInstallInfo {
         &self.info
     }
 
-    async fn ensure_healthy(&self) -> bool {
+    async fn ensure_healthy(&self, store: &Store) -> bool {
         let info = self.info.clone();
         *self
             .health
-            .get_or_init(async move || match info.check_health().await {
+            .get_or_init(async move || match info.check_health(store).await {
                 Ok(()) => true,
                 Err(err) => {
                     warn!(
@@ -283,7 +283,7 @@ impl InstallCache {
     ) -> Option<InstalledHook> {
         let requirement = hook.environment_requirement()?;
         for env in self.installed_hooks(store).await {
-            if requirement.is_satisfied_by(env.info_ref()) && env.ensure_healthy().await {
+            if requirement.is_satisfied_by(env.info_ref()) && env.ensure_healthy(store).await {
                 return Some(InstalledHook::Installed {
                     hook,
                     info: env.info(),

@@ -7,7 +7,7 @@ fn nested_sort_uses_decoded_names_and_preserves_unranked_order() -> Result<(), E
         sort_keys: false,
         ..FormatOptions::default()
     };
-    let input = r#"{"z":[],"name":"outer","a":[{"z":1,"name":2,"a":{},"\u0069d":3}],"id":4}"#;
+    let input = r#"{"z":[],"name":"outer","a":[{"z":1,"name":2,"a":{},"\u0069d":3},{"z":5,"name":6}],"id":4}"#;
     let expected = r#"{
   "id": 4,
   "name": "outer",
@@ -18,6 +18,10 @@ fn nested_sort_uses_decoded_names_and_preserves_unranked_order() -> Result<(), E
       "name": 2,
       "z": 1,
       "a": {}
+    },
+    {
+      "name": 6,
+      "z": 5
     }
   ]
 }
