@@ -206,6 +206,122 @@ fn conflicted_stash_preserves_changes_hidden_by_clean_filter() {
     assert_eq!(context.read("settings.txt"), "shared\nLOCAL=keep\n");
 }
 
+/// Untracked files can take the place of tracked ones: a directory replaces a file, or a file
+/// replaces a directory. Clearing the worktree would delete them and the saved patch does not
+/// contain them, so the run must stop with the worktree and the index unchanged.
+#[test]
+fn stash_refuses_to_delete_untracked_replacements() -> Result<()> {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: local
+                hooks:
+                  - id: check
+                    name: check
+                    language: system
+                    entry: python3 -c 'pass'
+        "})
+        .with_file("file.txt", "tracked\n")
+        .with_file("dir/a.txt", "tracked\n")
+        .with_file("dir/b.txt", "tracked\n")
+        .with_file("staged.txt", "tracked\n")
+        .init_git();
+    context.git().commit("Initial commit");
+
+    fs_err::remove_file(context.work_dir().join("file.txt"))?;
+    context.write_file("file.txt/new.txt", "untracked\n");
+    fs_err::remove_dir_all(context.work_dir().join("dir"))?;
+    context.write_file("dir", "untracked\n");
+    context.write_file("staged.txt", "staged\n");
+    context.git().add("staged.txt");
+
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to clean work tree
+      caused by: Cannot temporarily save unstaged changes because untracked files would be lost.
+    These paths replace tracked files:
+      dir
+      file.txt
+    Stage them or move them away, then try again
+    ");
+
+    assert_eq!(context.read("file.txt/new.txt"), "untracked\n");
+    assert_eq!(context.read("dir"), "untracked\n");
+
+    // Staging the replacements leaves nothing to clear.
+    context.git().add(".");
+    cmd_snapshot!(context, context.run(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    check....................................................................Passed
+
+    ----- stderr -----
+    ");
+    assert_eq!(context.read("file.txt/new.txt"), "untracked\n");
+    assert_eq!(context.read("dir"), "untracked\n");
+
+    Ok(())
+}
+
+/// A symlink can replace a tracked directory, or be replaced by one. Neither the new link nor
+/// the files in the new directory are in the saved patch.
+#[cfg(unix)]
+#[test]
+fn stash_refuses_to_delete_untracked_symlink_replacements() -> Result<()> {
+    let context = TestEnv::new()
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: local
+                hooks:
+                  - id: check
+                    name: check
+                    language: system
+                    entry: python3 -c 'pass'
+        "})
+        .with_file("dir/a.txt", "tracked\n")
+        .with_file("staged.txt", "tracked\n");
+    fs_err::os::unix::fs::symlink("dir", context.work_dir().join("link"))?;
+    let context = context.init_git();
+    context.git().commit("Initial commit");
+
+    fs_err::remove_file(context.work_dir().join("link"))?;
+    context.write_file("link/new.txt", "untracked\n");
+    fs_err::rename(
+        context.work_dir().join("dir"),
+        context.work_dir().join("moved"),
+    )?;
+    fs_err::os::unix::fs::symlink("moved", context.work_dir().join("dir"))?;
+    context.write_file("staged.txt", "staged\n");
+    context.git().add("staged.txt");
+
+    cmd_snapshot!(context, context.run(), @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    error: Failed to clean work tree
+      caused by: Cannot temporarily save unstaged changes because untracked files would be lost.
+    These paths replace tracked files:
+      dir
+      link
+    Stage them or move them away, then try again
+    ");
+
+    assert_eq!(context.read("link/new.txt"), "untracked\n");
+    assert_eq!(
+        fs_err::read_link(context.work_dir().join("dir"))?,
+        std::path::Path::new("moved")
+    );
+
+    Ok(())
+}
+
 #[test]
 fn intent_to_add_file_survives_conflicted_stash_restore() -> Result<()> {
     let context = TestEnv::new()
