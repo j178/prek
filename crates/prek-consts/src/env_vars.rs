@@ -284,6 +284,11 @@ impl EnvVars {
     pub const R_HOME: EnvVar<'static> = EnvVar::new("R_HOME");
     pub const R_PROFILE_USER: EnvVar<'static> = EnvVar::new("R_PROFILE_USER");
     pub const RENV_PROJECT: EnvVar<'static> = EnvVar::new("RENV_PROJECT");
+    pub const RENV_PROFILE: EnvVar<'static> = EnvVar::new("RENV_PROFILE");
+    pub const RENV_PATHS_RENV: EnvVar<'static> = EnvVar::new("RENV_PATHS_RENV");
+    pub const RENV_PATHS_LIBRARY: EnvVar<'static> = EnvVar::new("RENV_PATHS_LIBRARY");
+    pub const RENV_PATHS_LIBRARY_ROOT: EnvVar<'static> = EnvVar::new("RENV_PATHS_LIBRARY_ROOT");
+    pub const RENV_PATHS_LOCKFILE: EnvVar<'static> = EnvVar::new("RENV_PATHS_LOCKFILE");
 
     // Conda related
     pub const CONDA_PREFIX: EnvVar<'static> = EnvVar::new("CONDA_PREFIX");
