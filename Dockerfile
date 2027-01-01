@@ -3,7 +3,7 @@ FROM --platform=$BUILDPLATFORM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef8
 # Keep the snapshot at least as recent as the Ubuntu base image.
 ARG UBUNTU_SNAPSHOT=20261215T000000Z
 # renovate: datasource=github-tags depName=rust-lang/rustup
-ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_VERSION=1.29.4
 
 ENV HOME="/root"
 WORKDIR $HOME
