@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.16.0,<2.0"]
+requires = ["maturin>=1.17.0,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -31,7 +31,7 @@ Homepage = "https://prek.j178.dev/"
 dev = ["rooster"]
 docs = [
   "mike",
-  "zensical>=0.1.6",
+  "zensical>=0.1.8",
 ]
 
 [tool.uv.sources]
