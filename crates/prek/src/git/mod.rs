@@ -470,27 +470,29 @@ async fn resolve_commit_with(mut cmd: Cmd, rev: &str) -> Result<String, Error> {
     Ok(str::from_utf8(output.stdout.trim_ascii())?.to_owned())
 }
 
-/// Check if `ancestor` is an ancestor of `commit`.
-pub(crate) async fn is_ancestor(ancestor: &str, commit: &str) -> Result<bool, Error> {
+/// Return false if the proposed ancestor is missing locally or is not an ancestor of `commit`.
+pub(crate) async fn is_known_ancestor(ancestor: &str, commit: &str) -> Result<bool, Error> {
     let mut cmd = git_cmd()?;
-    let status = cmd
+    let output = cmd
         .arg("merge-base")
         .arg("--is-ancestor")
         .arg(ancestor)
         .arg(commit)
         .check(false)
-        .status()
+        .output()
         .await?;
 
-    if status.success() {
-        return Ok(true);
+    if output.status.code() == Some(1) {
+        return Ok(false);
     }
-    if status.code() == Some(1) {
+    // A remote tip we haven't fetched is a normal reason to infer the push range.
+    // Only probe for it when merge-base couldn't answer the ancestry question.
+    if !output.status.success() && !rev_exists(ancestor).await? {
         return Ok(false);
     }
 
-    cmd.check_status(status)?;
-    Ok(false)
+    cmd.check_output(output)?;
+    Ok(true)
 }
 
 #[cfg(test)]
