@@ -889,9 +889,10 @@ fn restore_on_interrupt() -> Result<()> {
     Ok(())
 }
 
-/// When in merge conflict, runs on files that have conflicts fixed.
+/// Git 2.31+ can report each unmerged path once for `--all-files`. Staged runs
+/// must wait for resolution and handle filenames that are also revisions.
 #[test]
-fn merge_conflicts() {
+fn merge_conflicts() -> Result<()> {
     let context = TestEnv::new()
         .with_file("file.txt", "Hello, world!")
         .init_git();
@@ -936,9 +937,30 @@ fn merge_conflicts() {
     error: Found unresolved merge conflicts. Resolve the conflicts, stage the files with `git add`, and try again
     "#);
 
-    // Fix the conflict and run again.
+    let probe = context
+        .git()
+        .command()
+        .args(["ls-files", "--deduplicate"])
+        .output()?;
+    if probe.status.success() {
+        cmd_snapshot!(context, context.run().arg("--all-files"), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+        trailing-whitespace......................................................Passed
+        - hook id: trailing-whitespace
+        - duration: [TIME]
+
+          ['file.txt']
+
+        ----- stderr -----
+        ");
+    }
+
+    context.write_file("file.txt", "Resolved");
+    context.write_file("HEAD", "A file named like a revision");
     context.git().add(".");
-    cmd_snapshot!(context, context.run(), @r"
+    cmd_snapshot!(context, context.run(), @"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -946,10 +968,12 @@ fn merge_conflicts() {
     - hook id: trailing-whitespace
     - duration: [TIME]
 
-      ['.pre-commit-config.yaml', 'file.txt']
+      ['.pre-commit-config.yaml', 'HEAD', 'file.txt']
 
     ----- stderr -----
     ");
+
+    Ok(())
 }
 
 #[test]
