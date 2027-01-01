@@ -7221,9 +7221,9 @@ main()
 
 ### r
 
-prek runs R hooks with a system-installed `Rscript` executable. It does not download or manage R toolchains.
+When `R_HOME` is set, prek uses the `Rscript` executable in `$R_HOME/bin` to install, check, and run R hooks. Otherwise, it looks up `Rscript` on `PATH`. prek does not download or manage R toolchains.
 
-Remote R hook repositories should include `renv.lock` and a `renv/` directory. prek restores that `renv` project into the hook environment and runs entries through that environment. If the remote repository is an R package with a `DESCRIPTION` file, prek installs the repository package into the same environment.
+Remote R hook repositories should include `renv.lock` and a `renv/` directory. prek restores that `renv` project into the hook environment and runs entries through that environment. If the remote repository is an R package with a `DESCRIPTION` file, prek installs the repository package into the same environment. To keep the hook's project separate from yours, prek clears inherited renv settings for the project, profile, library, and lockfile.
 
 The hook `entry` must use one of these forms:
 
