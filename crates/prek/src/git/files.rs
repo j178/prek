@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::RwLock;
 use tracing::{debug, instrument};
 
-use super::{Error, GIT, apply_git_work_tree, git_cmd, git_dir, root};
+use super::{Error, GIT, GIT_VERSION, apply_git_work_tree, git_cmd, git_dir, root};
 use crate::fs::path_from_bytes;
 use crate::process::{self, Cmd, StatusError};
 
@@ -211,10 +211,15 @@ where
 {
     let mut cmd = git_cmd()?;
     cmd.current_dir(cwd)
-        .arg("--literal-pathspecs")
-        .arg("ls-files")
-        .arg("-z")
-        .arg("--");
+        .args(["--literal-pathspecs", "ls-files"]);
+    // A conflicted path can have up to three index entries.
+    if GIT_VERSION
+        .as_ref()
+        .is_some_and(|version| (version.major, version.minor) >= (2, 31))
+    {
+        cmd.arg("--deduplicate");
+    }
+    cmd.args(["-z", "--"]);
     for path in paths {
         cmd.arg(path.as_ref());
     }
@@ -365,6 +370,7 @@ pub(crate) async fn conflicted_files(root: &Path) -> Result<Vec<PathBuf>> {
         .arg(str::from_utf8(&tree.stdout)?.trim_ascii())
         .arg("HEAD")
         .arg("MERGE_HEAD")
+        .arg("--")
         .check(true)
         .output()
         .await?;
