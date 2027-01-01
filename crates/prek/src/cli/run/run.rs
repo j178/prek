@@ -74,12 +74,11 @@ where
 type SelectedHook = HookPlan<Arc<Hook>>;
 pub(super) type ScheduledHook = HookPlan<InstalledHook>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunOrigin {
     /// A direct CLI run leaves fixes for review, even with `--stage pre-commit`.
     Command,
-    /// An installed Git hook. Only `pre-commit` may stage fixes.
-    GitHook,
+    /// An installed Git hook, with the worktree status if read during project discovery.
+    GitHook(Option<git::WorktreeStatus>),
 }
 
 pub(crate) async fn run(
@@ -145,16 +144,20 @@ async fn execute(
         return Ok(ExitStatus::Success);
     }
 
+    let git_hook = matches!(origin, RunOrigin::GitHook(_));
     let requires_clean_worktree = selection.requires_clean_worktree();
     let worktree = if requires_clean_worktree {
-        // Status paths are repository-relative, so the worktree query can start
-        // before repository discovery finishes. Preserve discovery errors first.
-        let (root, status) = tokio::join!(
-            tokio::task::spawn_blocking(git::root),
-            git::worktree_status(&CWD),
-        );
-        let root = root??;
-        let mut status = status?;
+        let (root, mut status) = if let RunOrigin::GitHook(Some(status)) = origin {
+            (git::root()?, status)
+        } else {
+            // Status paths are repository-relative, so the worktree query can start
+            // before repository discovery finishes. Preserve discovery errors first.
+            let (root, status) = tokio::join!(
+                tokio::task::spawn_blocking(git::root),
+                git::worktree_status(&CWD),
+            );
+            (root??, status?)
+        };
         if status.unmerged {
             anyhow::bail!(
                 "Found unresolved merge conflicts. Resolve the conflicts, stage the files with `git add`, and try again"
@@ -246,7 +249,7 @@ async fn execute(
 
     if selected_hooks.is_empty() {
         if let Some(stage) = hook_stage
-            && origin == RunOrigin::Command
+            && !git_hook
             && selectors.includes_only_hook_targets()
         {
             writeln!(
@@ -275,7 +278,7 @@ async fn execute(
         selected_hooks.iter().map(|h| &h.id).collect::<Vec<_>>()
     );
 
-    let stage_fixes = origin == RunOrigin::GitHook
+    let stage_fixes = git_hook
         && hook_stage == Some(Stage::PreCommit)
         && matches!(selection, FileSelection::Default)
         && !dry_run
