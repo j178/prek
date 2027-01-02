@@ -234,7 +234,7 @@ fn hook_impl_pre_push_uses_first_ref_with_commits() -> anyhow::Result<()> {
         .git()
         .run(["update-ref", "refs/remotes/origin/master", &base]);
 
-    // The hook must include files from both commits on the new branch.
+    // The hook must include files from both outgoing commits.
     context.write_file("early.txt", "early");
     context.git().add(".").commit("Add early file");
     context.write_file("a.txt", "a");
@@ -247,11 +247,17 @@ fn hook_impl_pre_push_uses_first_ref_with_commits() -> anyhow::Result<()> {
     // Deletions and refs with no new commits must not prevent a later ref from
     // being checked. Of the two remaining refs, only `a` supplies hook input.
     let zero = "0".repeat(base.len());
+    // Moving a tag from a blob to an already-pushed commit has no outgoing commits.
+    let blob = context.git().rev_parse("HEAD:push_info.py")?;
+    // The remote tip of `a` hasn't been fetched. Infer the base from origin/master
+    // without printing Git's error about the missing commit.
+    let unfetched = "f".repeat(base.len());
     let stdin = format!(
         "malformed\n\
          (delete) {zero} refs/heads/deleted {base}\n\
          refs/heads/known {base} refs/heads/known {zero}\n\
-         refs/heads/a {a} refs/heads/remote-a {zero}\n\
+         refs/tags/moved {base} refs/tags/moved {blob}\n\
+         refs/heads/a {a} refs/heads/remote-a {unfetched}\n\
          refs/heads/b {b} refs/heads/b {zero}\n"
     );
     cmd_snapshot!(context, context.command()
@@ -390,23 +396,18 @@ fn hook_impl_pre_push_force_push_after_rebase() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Run the legacy hook first so its edits stay unstaged. Its failure still
+/// stops the commit after prek checks the staged version successfully.
 #[test]
 fn hook_impl_runs_legacy_hook() {
     let context = TestEnv::new()
-        .with_file(
-            PRE_COMMIT_CONFIG_YAML,
-            indoc! {r"
+        .with_config(indoc! {r"
         repos:
-          - repo: local
+          - repo: builtin
             hooks:
-              - id: manual-only
-                name: manual-only
-                language: system
-                entry: echo manual-only
-                stages: [ manual ]
-      "},
-        )
-        .with_file("file.txt", "x")
+              - id: end-of-file-fixer
+        "})
+        .with_file("file.txt", "staged\n")
         .init_git();
 
     cmd_snapshot!(context, context.install_shims(), @r#"
@@ -422,7 +423,8 @@ fn hook_impl_runs_legacy_hook() {
         ".git/hooks/pre-commit.legacy",
         indoc::indoc! {r#"
         #!/bin/sh
-        python3 -c 'print("legacy pre-commit ran")'
+        echo "legacy pre-commit ran"
+        printf unstaged > file.txt
         exit 1
     "#},
     );
@@ -436,7 +438,11 @@ fn hook_impl_runs_legacy_hook() {
 
     ----- stderr -----
     legacy pre-commit ran
+    Unstaged changes detected. Temporarily saving them to `[HOME]/patches/[TIME]-[PID].patch`
+    fix end of files.........................................................Passed
+    Restored unstaged changes from `[HOME]/patches/[TIME]-[PID].patch`
     ");
+    assert_eq!(context.read("file.txt"), "unstaged");
 }
 
 #[test]

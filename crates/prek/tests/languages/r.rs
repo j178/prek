@@ -2,6 +2,45 @@ use assert_fs::fixture::{ChildPath, FileWriteStr, PathChild, PathCreateDir};
 
 use crate::common::{TestEnv, cmd_snapshot};
 
+/// The hook must use the R installation selected by `R_HOME` even when
+/// `PATH` points to a different one.
+#[cfg(unix)]
+#[test]
+fn r_home_overrides_path() -> anyhow::Result<()> {
+    let context = TestEnv::new()
+        .with_executable_file("custom/bin/Rscript", "#!/bin/sh\necho 4.6.0\n")
+        .with_executable_file("bin/Rscript", "#!/bin/sh\necho 4.5.0\n")
+        .with_config(indoc::indoc! {r"
+            repos:
+              - repo: local
+                hooks:
+                  - id: r-version
+                    name: r-version
+                    language: r
+                    entry: Rscript -e 'cat(as.character(getRversion()))'
+                    pass_filenames: false
+                    verbose: true
+        "})
+        .init_git();
+
+    let path = prek_consts::prepend_paths(&[context.child("bin").path()])?;
+    cmd_snapshot!(context, context.run()
+        .env("R_HOME", context.child("custom").path())
+        .env("PATH", path), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    r-version................................................................Passed
+    - hook id: r-version
+    - duration: [TIME]
+
+      4.6.0
+
+    ----- stderr -----
+    ");
+    Ok(())
+}
+
 #[test]
 fn local_hook() {
     let context = TestEnv::new()
@@ -94,6 +133,8 @@ fn local_hook_with_absolute_additional_dependency() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A parent renv project must not redirect the hook's library or lockfile
+/// during installation or activation.
 #[test]
 fn remote_repo_install() -> anyhow::Result<()> {
     let context = TestEnv::new().init_git();
@@ -127,7 +168,11 @@ fn remote_repo_install() -> anyhow::Result<()> {
 
     context.git().add(".");
 
-    cmd_snapshot!(context, context.run(), @r"
+    let mut run = context.run();
+    run.env("RENV_PROFILE", "parent")
+        .env("RENV_PATHS_LIBRARY", context.child("parent-library").path())
+        .env("RENV_PATHS_LOCKFILE", context.child("parent.lock").path());
+    cmd_snapshot!(context, run, @r"
     success: true
     exit_code: 0
     ----- stdout -----
@@ -226,6 +271,8 @@ fn write_renv_project(work_dir: &ChildPath) -> anyhow::Result<()> {
     let renv_dir = work_dir.child("renv");
     renv_dir.create_dir_all()?;
     renv_dir.child("activate.R").write_str(indoc::indoc! {r#"
+            stopifnot(isTRUE(getOption("renv.config.autoloader.enabled")))
+            stopifnot(!nzchar(Sys.getenv("RENV_PROFILE")))
             lib_dir <- file.path(getwd(), "library")
             dir.create(lib_dir, recursive = TRUE, showWarnings = FALSE)
             .libPaths(c(lib_dir, .libPaths()))

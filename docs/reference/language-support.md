@@ -442,6 +442,10 @@ The hook `entry` should point at an executable installed by `cabal`.
 
 prek installs Julia hooks into an isolated environment using Julia's built-in package manager (`Pkg`).
 
+Julia hook environments share downloaded packages and precompiled code in `$PREK_HOME/cache/julia`.
+prek sets [`JULIA_DEPOT_PATH`](https://docs.julialang.org/en/v1/manual/environment-variables/#JULIA_DEPOT_PATH)
+during installation and execution, overriding values from the shell and the hook's `env`.
+
 The hook repository can include a `Project.toml` (or `JuliaProject.toml`) and optionally a `Manifest.toml` (or `JuliaManifest.toml`). If these files are present, prek will use them to instantiate the environment. If no project file is found, an empty one is created to ensure the environment is correctly initialized.
 
 For `repo: local`, prek starts with an empty Julia project and installs only
@@ -686,14 +690,16 @@ main()
 
 ### r
 
-prek runs R hooks with a system-installed `Rscript` executable. It does not
-download or manage R toolchains.
+When `R_HOME` is set, prek uses the `Rscript` executable in `$R_HOME/bin` to
+install, check, and run R hooks. Otherwise, it looks up `Rscript` on `PATH`.
+prek does not download or manage R toolchains.
 
 Remote R hook repositories should include `renv.lock` and a `renv/` directory.
 prek restores that `renv` project into the hook environment and runs entries
 through that environment. If the remote repository is an R package with a
 `DESCRIPTION` file, prek installs the repository package into the same
-environment.
+environment. To keep the hook's project separate from yours, prek clears
+inherited renv settings for the project, profile, library, and lockfile.
 
 The hook `entry` must use one of these forms:
 

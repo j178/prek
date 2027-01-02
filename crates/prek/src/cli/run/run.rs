@@ -75,12 +75,32 @@ where
 type SelectedHook = HookPlan<Arc<Hook>>;
 pub(super) type ScheduledHook = HookPlan<InstalledHook>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunOrigin {
     /// A direct CLI run leaves fixes for review, even with `--stage pre-commit`.
     Command,
-    /// An installed Git hook. Only `pre-commit` may stage fixes.
-    GitHook,
+    /// An installed Git hook, with the worktree check if read during project discovery.
+    GitHook(Option<WorktreeCheck>),
+}
+
+/// What a run on staged files needs to know from Git before it discovers the workspace.
+pub(crate) struct WorktreeCheck {
+    status: git::WorktreeStatus,
+    /// The workspace cache does not notice new configs. Without a rescan, the commit that
+    /// adds a project would pass without running its hooks.
+    config_staged: bool,
+}
+
+impl WorktreeCheck {
+    pub(crate) async fn read(cwd: &Path) -> Result<Self, git::Error> {
+        let (status, config_staged) = tokio::join!(
+            git::worktree_status(cwd),
+            git::has_staged_file_named(cwd, CONFIG_FILENAMES),
+        );
+        Ok(Self {
+            status: status?,
+            config_staged: config_staged?,
+        })
+    }
 }
 
 pub(crate) async fn run(
@@ -146,21 +166,23 @@ async fn execute(
         return Ok(ExitStatus::Success);
     }
 
+    let git_hook = matches!(origin, RunOrigin::GitHook(_));
     let requires_clean_worktree = selection.requires_clean_worktree();
     let mut refresh = refresh;
     let worktree = if requires_clean_worktree {
-        // Status paths are repository-relative, so the worktree query can start
-        // before repository discovery finishes. Preserve discovery errors first.
-        let (root, status, config_staged) = tokio::join!(
-            tokio::task::spawn_blocking(git::root),
-            git::worktree_status(&CWD),
-            git::has_staged_file_named(&CWD, CONFIG_FILENAMES),
-        );
-        let root = root??;
-        // The workspace cache does not notice new configs. Without a rescan, the commit that
-        // adds a project would pass without running its hooks.
-        refresh |= config_staged?;
-        let mut status = status?;
+        let (root, check) = if let RunOrigin::GitHook(Some(check)) = origin {
+            (git::root()?, check)
+        } else {
+            // Status paths are repository-relative, so the worktree query can start
+            // before repository discovery finishes. Preserve discovery errors first.
+            let (root, check) = tokio::join!(
+                tokio::task::spawn_blocking(git::root),
+                WorktreeCheck::read(&CWD),
+            );
+            (root??, check?)
+        };
+        refresh |= check.config_staged;
+        let mut status = check.status;
         if status.unmerged {
             anyhow::bail!(
                 "Found unresolved merge conflicts. Resolve the conflicts, stage the files with `git add`, and try again"
@@ -252,7 +274,7 @@ async fn execute(
 
     if selected_hooks.is_empty() {
         if let Some(stage) = hook_stage
-            && origin == RunOrigin::Command
+            && !git_hook
             && selectors.includes_only_hook_targets()
         {
             writeln!(
@@ -281,7 +303,7 @@ async fn execute(
         selected_hooks.iter().map(|h| &h.id).collect::<Vec<_>>()
     );
 
-    let stage_fixes = origin == RunOrigin::GitHook
+    let stage_fixes = git_hook
         && hook_stage == Some(Stage::PreCommit)
         && matches!(selection, FileSelection::Default)
         && !dry_run
@@ -299,7 +321,7 @@ async fn execute(
             .any(|path| path.starts_with(workspace.root()))
     {
         Some(
-            WorktreeStash::save(store, workspace.root(), status)
+            WorktreeStash::save(store, workspace.root(), status, printer)
                 .context("Failed to clean work tree")?,
         )
     } else {

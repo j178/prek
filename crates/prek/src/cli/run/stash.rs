@@ -1,4 +1,5 @@
-use std::io::Write;
+use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -11,6 +12,7 @@ use tracing::{debug, error, trace};
 use crate::cleanup::add_cleanup;
 use crate::fs::Simplified;
 use crate::git::{self, git_cmd};
+use crate::printer::Printer;
 use crate::process::Cmd;
 use crate::store::Store;
 
@@ -42,7 +44,7 @@ fn git_command() -> Result<Cmd> {
 }
 
 impl SavedPatch {
-    fn save(root: &Path, patch_dir: &Path) -> Result<Option<Self>> {
+    fn save(root: &Path, patch_dir: &Path, printer: Printer) -> Result<Option<Self>> {
         let tree = git::write_tree()?;
 
         let output = git_command()?
@@ -89,15 +91,16 @@ impl SavedPatch {
         ensure_patches_dir(patch_dir)?;
         let patch_path = patch_dir.join(&patch_name);
 
-        eprintln!(
+        writeln!(
+            printer.stderr(),
             "{}",
-            format!(
+            format_args!(
                 "Unstaged changes detected. Temporarily saving them to `{}`",
                 patch_path.user_display()
             )
             .yellow()
             .bold()
-        );
+        )?;
         let mut patch_file = fs_err::File::create(&patch_path)?;
         // Keep the baseline discoverable even if the run's log is overwritten.
         writeln!(patch_file, "# prek pre-hook index tree: {tree}")?;
@@ -146,7 +149,7 @@ impl SavedPatch {
         Ok(())
     }
 
-    fn restore(&self) -> Result<RestoreOutcome> {
+    fn restore(&self, printer: Printer) -> Result<RestoreOutcome> {
         let outcome = if let Err(e) = self.apply() {
             error!("{e}");
             eprintln!(
@@ -168,15 +171,16 @@ impl SavedPatch {
             RestoreOutcome::Restored
         };
 
-        eprintln!(
+        writeln!(
+            printer.stderr(),
             "{}",
-            format!(
+            format_args!(
                 "Restored unstaged changes from `{}`",
                 self.path.user_display()
             )
             .yellow()
             .bold()
-        );
+        )?;
 
         Ok(outcome)
     }
@@ -195,6 +199,7 @@ pub(super) struct WorktreeStash {
 }
 
 struct PendingChanges {
+    printer: Printer,
     intent_to_add: Vec<PathBuf>,
     // Recorded before checkout, so a failed checkout is also recoverable.
     patch: Option<SavedPatch>,
@@ -210,7 +215,7 @@ impl PendingChanges {
                 .context("Failed to clear intent-to-add changes")?;
         }
 
-        self.patch = SavedPatch::save(root, patch_dir)?;
+        self.patch = SavedPatch::save(root, patch_dir, self.printer)?;
         if self.patch.is_some() {
             debug!("Cleaning working tree");
             git::checkout_files(git::root()?, unstaged)
@@ -222,7 +227,7 @@ impl PendingChanges {
 
     fn restore(self) -> Result<RestoreOutcome> {
         let unstaged = match &self.patch {
-            Some(patch) => patch.restore(),
+            Some(patch) => patch.restore(self.printer),
             None => Ok(RestoreOutcome::Restored),
         };
 
@@ -278,7 +283,12 @@ impl WorktreeStash {
     /// Save unstaged changes and intent-to-add markers, then prepare the worktree for hooks.
     ///
     /// Paths in `status` must be absolute; only paths under `root` are cleared.
-    pub fn save(store: &Store, root: &Path, mut status: git::WorktreeStatus) -> Result<Self> {
+    pub fn save(
+        store: &Store,
+        root: &Path,
+        mut status: git::WorktreeStatus,
+        printer: Printer,
+    ) -> Result<Self> {
         status.intent_to_add.retain(|path| path.starts_with(root));
         let intent_paths = status.intent_to_add.iter().collect::<FxHashSet<_>>();
 
@@ -290,6 +300,7 @@ impl WorktreeStash {
 
         let stash = Self {
             state: Arc::new(Mutex::new(Some(PendingChanges {
+                printer,
                 intent_to_add: status.intent_to_add,
                 patch: None,
             }))),

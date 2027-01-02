@@ -10,8 +10,8 @@ inherits = "ci-core"
 default-filter = "binary_id(prek::languages)"
 
 [[profile.ci-language.overrides]]
-# Start long Cabal builds and the serial Julia and R tests early so shorter
-# tests can run alongside them.
+# Start long Cabal builds, Julia installs and the serial R tests early so
+# shorter tests can run alongside them.
 filter = "test(haskell::) or test(julia::) or test(/^r::/)"
 priority = 1
 
@@ -38,11 +38,6 @@ filter = "test(conda::)"
 test-group = "conda"
 
 [[profile.ci-language.overrides]]
-# Julia package operations share user-level depot and registry state.
-filter = "test(julia::)"
-test-group = "julia"
-
-[[profile.ci-language.overrides]]
 platform = "cfg(windows)"
 filter = "test(perl::)"
 test-group = "perl"
@@ -57,6 +52,5 @@ test-group = "r"
 lua = { max-threads = 1 }
 dotnet = { max-threads = 1 }
 conda = { max-threads = 1 }
-julia = { max-threads = 1 }
 perl = { max-threads = 1 }
 r = { max-threads = 1 }

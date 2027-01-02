@@ -766,6 +766,7 @@ fn show_diff_on_failure_reverted_changes() {
     ");
 }
 
+/// Both quiet levels should suppress stash messages even when a hook fails.
 #[test]
 fn run_quiet() {
     let context = TestEnv::new()
@@ -782,10 +783,12 @@ fn run_quiet() {
                 entry: fail
                 language: fail
     "})
-        .init_git();
+        .with_file("file.txt", "staged\n")
+        .init_git()
+        .with_file("file.txt", "unstaged\n");
 
     // Run with `--quiet`, only print failed hooks.
-    cmd_snapshot!(context, context.run().arg("--quiet"), @r"
+    cmd_snapshot!(context, context.run().arg("--quiet"), @"
     success: false
     exit_code: 1
     ----- stdout -----
@@ -796,6 +799,7 @@ fn run_quiet() {
       fail
 
       .pre-commit-config.yaml
+      file.txt
 
     ----- stderr -----
     ");

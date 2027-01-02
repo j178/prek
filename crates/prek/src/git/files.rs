@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::RwLock;
 use tracing::{debug, instrument};
 
-use super::{Error, GIT, apply_git_work_tree, git_cmd, git_dir, root};
+use super::{Error, GIT, GIT_VERSION, apply_git_work_tree, git_cmd, git_dir, root};
 use crate::fs::path_from_bytes;
 use crate::process::{self, Cmd, StatusError};
 
@@ -144,8 +144,9 @@ fn raw_diff_cmd() -> Result<Cmd, Error> {
     let mut cmd = git_cmd()?;
     // Each record has one repository-relative path. Renames become independent
     // additions and deletions, regardless of Git's similarity heuristics.
+    // Full IDs spare Git the object lookups needed to find unique abbreviations.
     cmd.args(["diff", "--raw", "--no-renames", "--no-relative", "-z"])
-        .hidden_args(["--no-ext-diff"]);
+        .hidden_args(["--no-ext-diff", "--no-abbrev"]);
     Ok(cmd)
 }
 
@@ -226,10 +227,15 @@ where
 {
     let mut cmd = git_cmd()?;
     cmd.current_dir(cwd)
-        .arg("--literal-pathspecs")
-        .arg("ls-files")
-        .arg("-z")
-        .arg("--");
+        .args(["--literal-pathspecs", "ls-files"]);
+    // A conflicted path can have up to three index entries.
+    if GIT_VERSION
+        .as_ref()
+        .is_some_and(|version| (version.major, version.minor) >= (2, 31))
+    {
+        cmd.arg("--deduplicate");
+    }
+    cmd.args(["-z", "--"]);
     for path in paths {
         cmd.arg(path.as_ref());
     }
@@ -380,6 +386,7 @@ pub(crate) async fn conflicted_files(root: &Path) -> Result<Vec<PathBuf>> {
         .arg(str::from_utf8(&tree.stdout)?.trim_ascii())
         .arg("HEAD")
         .arg("MERGE_HEAD")
+        .arg("--")
         .check(true)
         .output()
         .await?;
@@ -453,7 +460,7 @@ pub(crate) async fn diff_worktree(path: &Path) -> Result<Vec<u8>, Error> {
 pub(crate) async fn staged_diff(project: &Path) -> Result<Vec<u8>, Error> {
     let output = raw_diff_cmd()?
         .current_dir(project)
-        .args(["--cached", "--no-abbrev", "--ignore-submodules=none"])
+        .args(["--cached", "--ignore-submodules=none"])
         .args(["--", "."])
         .output()
         .await?;
@@ -466,7 +473,7 @@ pub(crate) async fn worktree_patch(project: &Path) -> Result<Vec<u8>, Error> {
     // A user's diff.context may be zero. git apply needs context for interior hunks.
     let output = raw_diff_cmd()?
         .current_dir(project)
-        .args(["--unified=3", "--binary", "--no-abbrev"])
+        .args(["--unified=3", "--binary"])
         .args(["--no-textconv", "--no-color"])
         .args(["--src-prefix=a/", "--dst-prefix=b/"])
         .args(["--submodule=short", "--ignore-submodules=none", "--", "."])

@@ -6,7 +6,7 @@ pub(crate) use filter::{
 };
 pub(crate) use install::{InstallCache, install_hooks};
 pub(crate) use reporter::{HookRunReporter, project_status_marker};
-pub(crate) use run::{RunOrigin, run};
+pub(crate) use run::{RunOrigin, WorktreeCheck, run};
 pub(crate) use selector::{ConfiguredHook, GroupFilters, SelectorSource, Selectors};
 
 mod diff;
