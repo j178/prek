@@ -1067,6 +1067,35 @@ fn staged_config_is_discovered_despite_cache() {
     ");
 }
 
+/// An installed hook checks the worktree before it starts the run, so `git commit` must also
+/// notice a staged config that the cached workspace does not know.
+#[test]
+fn staged_config_is_discovered_by_installed_hook_despite_cache() {
+    let context = TestEnv::new().with_config(PASSING_CONFIG).init_git();
+    context.git().add(".").commit("Initial commit");
+    context.install_shims().assert().success();
+    context.run().assert().success();
+
+    context.write_file("sub/.pre-commit-config.yaml", FAILING_CONFIG);
+    context.git().add("sub");
+
+    let mut commit = context.git().command();
+    commit.args(["commit", "-m", "Add project"]);
+    cmd_snapshot!(context, commit, @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    ----- stderr -----
+    × sub
+      sub....................................................................Failed
+      - hook id: sub
+      - exit code: 1
+    ✓ <workspace>
+      root...................................................................Passed
+    ");
+}
+
 /// Looking for staged configs must not read blobs, which a partial clone may be missing.
 #[test]
 fn staged_config_check_does_not_read_blobs() -> Result<()> {
