@@ -107,12 +107,12 @@ pub(crate) async fn hook_impl(
             && !allow_missing_config
             && Project::find_config(&CWD).is_some()
         {
-            let (project, status) = tokio::join!(
+            let (project, check) = tokio::join!(
                 tokio::task::spawn_blocking(|| Project::discover(None, &CWD)),
-                git::worktree_status(&CWD),
+                cli::WorktreeCheck::read(&CWD),
             );
             // Report configuration and argument errors before worktree errors.
-            worktree = Some(status);
+            worktree = Some(check);
             project?
         } else {
             Project::discover(None, &CWD)

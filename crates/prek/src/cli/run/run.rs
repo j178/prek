@@ -13,6 +13,7 @@ use futures_util::TryStreamExt;
 use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 use owo_colors::OwoColorize;
+use prek_consts::CONFIG_FILENAMES;
 use prek_consts::env_vars::EnvVars;
 use prek_identify::{TagSet, tags_from_path};
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -77,8 +78,29 @@ pub(super) type ScheduledHook = HookPlan<InstalledHook>;
 pub(crate) enum RunOrigin {
     /// A direct CLI run leaves fixes for review, even with `--stage pre-commit`.
     Command,
-    /// An installed Git hook, with the worktree status if read during project discovery.
-    GitHook(Option<git::WorktreeStatus>),
+    /// An installed Git hook, with the worktree check if read during project discovery.
+    GitHook(Option<WorktreeCheck>),
+}
+
+/// What a run on staged files needs to know from Git before it discovers the workspace.
+pub(crate) struct WorktreeCheck {
+    status: git::WorktreeStatus,
+    /// The workspace cache does not notice new configs. Without a rescan, the commit that
+    /// adds a project would pass without running its hooks.
+    config_staged: bool,
+}
+
+impl WorktreeCheck {
+    pub(crate) async fn read(cwd: &Path) -> Result<Self, git::Error> {
+        let (status, config_staged) = tokio::join!(
+            git::worktree_status(cwd),
+            git::has_staged_file_named(cwd, CONFIG_FILENAMES),
+        );
+        Ok(Self {
+            status: status?,
+            config_staged: config_staged?,
+        })
+    }
 }
 
 pub(crate) async fn run(
@@ -146,18 +168,21 @@ async fn execute(
 
     let git_hook = matches!(origin, RunOrigin::GitHook(_));
     let requires_clean_worktree = selection.requires_clean_worktree();
+    let mut refresh = refresh;
     let worktree = if requires_clean_worktree {
-        let (root, mut status) = if let RunOrigin::GitHook(Some(status)) = origin {
-            (git::root()?, status)
+        let (root, check) = if let RunOrigin::GitHook(Some(check)) = origin {
+            (git::root()?, check)
         } else {
             // Status paths are repository-relative, so the worktree query can start
             // before repository discovery finishes. Preserve discovery errors first.
-            let (root, status) = tokio::join!(
+            let (root, check) = tokio::join!(
                 tokio::task::spawn_blocking(git::root),
-                git::worktree_status(&CWD),
+                WorktreeCheck::read(&CWD),
             );
-            (root??, status?)
+            (root??, check?)
         };
+        refresh |= check.config_staged;
+        let mut status = check.status;
         if status.unmerged {
             anyhow::bail!(
                 "Found unresolved merge conflicts. Resolve the conflicts, stage the files with `git add`, and try again"

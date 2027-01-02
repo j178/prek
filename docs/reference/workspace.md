@@ -38,9 +38,10 @@ type filters to control the files passed to that project's hooks.
 ### Refreshing discovery
 
 prek caches discovered projects. Changes to or removal of known config files
-invalidate the cache. New configs and changes to `.prekignore` may need an
-explicit refresh. Adding a prek table to an existing manifest also counts as a
-new config.
+invalidate the cache. Runs on staged files also rediscover projects when a
+config file is staged. Otherwise, new configs and changes to `.prekignore` may
+need an explicit refresh. Adding a prek table to an existing manifest also counts
+as a new config.
 
 ```bash
 prek list --refresh

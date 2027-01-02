@@ -36,7 +36,7 @@ pub(crate) use hook_impl::hook_impl;
 pub(crate) use init::init;
 pub(crate) use install::{HookCommand, HookTarget, install, prepare_hooks, uninstall};
 pub(crate) use list::list;
-pub(crate) use run::{RunOrigin, run};
+pub(crate) use run::{RunOrigin, WorktreeCheck, run};
 pub(crate) use sample_config::sample_config;
 #[cfg(feature = "self-update")]
 pub(crate) use self_update::self_update;

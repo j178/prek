@@ -496,6 +496,17 @@ struct CachedConfigFile {
     size: u64,
 }
 
+impl CachedConfigFile {
+    fn new(path: &Path) -> Option<Self> {
+        let metadata = fs_err::metadata(path).ok()?;
+        Some(Self {
+            path: path.to_path_buf(),
+            modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            size: metadata.len(),
+        })
+    }
+}
+
 /// Workspace discovery cache
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct WorkspaceCache {
@@ -507,32 +518,31 @@ pub(crate) struct WorkspaceCache {
     created_at: SystemTime,
     /// Configuration files with their metadata
     config_files: Vec<CachedConfigFile>,
+    /// Invalid configs that discovery skipped. Fixing one must trigger rediscovery, or its hooks
+    /// would silently not run.
+    skipped_config_files: Vec<CachedConfigFile>,
 }
 
 impl WorkspaceCache {
-    const CURRENT_VERSION: u32 = 2;
+    const CURRENT_VERSION: u32 = 3;
     /// Maximum cache age before forcing rediscovery (1 hour)
     const MAX_CACHE_AGE: u64 = 60 * 60;
 
     /// Create a new cache from workspace discovery results
-    fn new(workspace_root: PathBuf, projects: &[Project]) -> Self {
-        let mut config_files = Vec::new();
-
-        for project in projects {
-            if let Ok(metadata) = fs_err::metadata(&project.config_path) {
-                config_files.push(CachedConfigFile {
-                    path: project.config_path.clone(),
-                    modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                    size: metadata.len(),
-                });
-            }
-        }
-
+    fn new(
+        workspace_root: PathBuf,
+        projects: &[Project],
+        skipped_config_files: Vec<CachedConfigFile>,
+    ) -> Self {
         Self {
             version: Self::CURRENT_VERSION,
             created_at: SystemTime::now(),
             workspace_root,
-            config_files,
+            config_files: projects
+                .iter()
+                .filter_map(|project| CachedConfigFile::new(&project.config_path))
+                .collect(),
+            skipped_config_files,
         }
     }
 
@@ -551,7 +561,7 @@ impl WorkspaceCache {
         }
 
         // Check if all config files still exist and haven't been modified
-        for cached_file in &self.config_files {
+        for cached_file in self.config_files.iter().chain(&self.skipped_config_files) {
             if let Ok(metadata) = fs_err::metadata(&cached_file.path) {
                 let current_modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 let current_size = metadata.len();
@@ -745,10 +755,10 @@ impl Workspace {
         } else {
             // Cache miss or invalid, perform fresh discovery
             debug!("Performing fresh workspace discovery");
-            let projects = Self::discover_fresh(&root, selectors)?;
+            let (projects, skipped) = Self::discover_fresh(&root, selectors)?;
 
             // Save to cache
-            let cache = WorkspaceCache::new(root.clone(), &projects);
+            let cache = WorkspaceCache::new(root.clone(), &projects, skipped);
             if let Err(e) = cache.save(store) {
                 debug!("Failed to save workspace cache: {}", e);
             }
@@ -783,9 +793,14 @@ impl Workspace {
         })
     }
 
-    /// Perform fresh workspace discovery without cache
-    fn discover_fresh(root: &Path, selectors: Option<&Selectors>) -> Result<Vec<Project>, Error> {
+    /// Perform fresh workspace discovery without cache.
+    /// Also returns the invalid configs of unselected projects, which are skipped.
+    fn discover_fresh(
+        root: &Path,
+        selectors: Option<&Selectors>,
+    ) -> Result<(Vec<Project>, Vec<CachedConfigFile>), Error> {
         let projects = Mutex::new(Ok(Vec::new()));
+        let skipped = Mutex::new(Vec::new());
 
         let git_root = git::root().map_err(|e| Error::Git(e.into()))?;
         let submodules = git::list_submodules(git_root).unwrap_or_else(|e| {
@@ -848,6 +863,11 @@ impl Workspace {
                         }
                     }
                     // Otherwise, just log the error and continue
+                    let config = Project::find_configs(path, entries).next();
+                    skipped
+                        .lock()
+                        .unwrap()
+                        .extend(config.and_then(|(_, config)| CachedConfigFile::new(&config)));
                     error!(
                         path = %path.user_display(),
                         "Skipping project due to error: {e}"
@@ -864,7 +884,7 @@ impl Workspace {
             return Err(Error::MissingConfigFile);
         }
 
-        Ok(projects)
+        Ok((projects, skipped.into_inner().unwrap()))
     }
 
     /// Sort projects by depth and assign indices
